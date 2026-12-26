@@ -1,0 +1,5 @@
+dist/
+*.res
+*.exe
+estado.txt
+estado.tmp

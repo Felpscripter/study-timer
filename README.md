@@ -1,0 +1,36 @@
+# Study Timer
+
+A project I developed to time my study sessions. Currently available for Windows.
+
+## Features
+
+- Stopwatch with laps
+- Countdown timer with a duration set by the user
+- Alarm sound when the countdown ends
+- Light and dark themes
+- Fullscreen mode
+- The current time is saved, so closing the app does not lose it
+
+Keyboard shortcuts are listed in the app, under **Ajuda** (Help) at the top.
+
+## Build
+
+Native C++ (Win32 + GDI+), no external dependencies. With the mingw-w64
+compiler and Python with Pillow installed:
+
+```bash
+python3 tools/make_icon.py
+mkdir -p dist
+x86_64-w64-mingw32-windres src/app.rc -O coff -o src/app.res
+x86_64-w64-mingw32-g++ -O2 -std=c++17 -mwindows -static \
+  src/main.cpp src/app.res -o dist/Cronometro.exe \
+  -lgdiplus -lcomdlg32 -lshell32 -ldwmapi -lwinmm -luser32 -lgdi32 -ladvapi32
+makensis installer.nsi
+```
+
+The last step is optional and generates the installer,
+`dist/Cronometro-Setup.exe`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

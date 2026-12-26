@@ -1,0 +1,1742 @@
+// Cronometro - aplicativo nativo para Windows (Win32 + GDI+)
+// Design minimalista monocromatico inspirado na linguagem visual da Vercel.
+// Sem dependencias externas: um unico .exe leve, com estado salvo em disco
+// para nunca perder o tempo, as voltas ou o tema ao fechar o programa.
+
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#define _WIN32_WINNT 0x0A00
+#define UNICODE
+#define _UNICODE
+#include <windows.h>
+#include <windowsx.h>
+#include <commdlg.h>
+#include <shlobj.h>
+#include <shellapi.h>
+#include <mmsystem.h>
+#include <dwmapi.h>
+#include <gdiplus.h>
+#include <algorithm>
+#include <atomic>
+#include <thread>
+#include <chrono>
+#include <climits>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+
+using namespace Gdiplus;
+using Clock = std::chrono::steady_clock;
+
+// ---------------------------------------------------------------- estado ---
+static HWND g_hwnd = nullptr;
+static bool g_dark = true;
+static bool g_running = false;
+static bool g_alwaysTop = false;
+static long long g_accumMs = 0;                 // tempo acumulado (pausado)
+static Clock::time_point g_steadyStart;         // inicio do trecho atual
+static std::vector<long long> g_laps;           // tempos totais de cada volta
+static float g_scale = 1.0f;                    // escala efetiva da interface
+static float g_baseScale = 1.0f;                // escala DPI do monitor
+static bool g_fullscreen = false;
+static RECT g_preFullRect = {0, 0, 0, 0};       // janela antes da tela cheia
+static float g_scrollPx = 0.0f;                 // rolagem da lista de voltas
+static RECT g_savedRect = {0, 0, 0, 0};
+static bool g_hasSavedRect = false;
+static long long g_lastSaveMs = 0;
+
+// modo temporizador (contagem regressiva)
+enum AppMode { MODE_STOPWATCH = 0, MODE_TIMER = 1 };
+static int g_mode = MODE_STOPWATCH;
+static long long g_timerDurationMs = 25LL * 60 * 1000;  // padrao: 25 min
+static long long g_timerRemainingMs = 25LL * 60 * 1000; // restante (pausado)
+static bool g_timerRunning = false;
+static Clock::time_point g_timerSteadyStart;
+static bool g_timerFinished = false;
+static bool g_alarmOn = true;
+static bool g_alarmRinging = false;
+static bool g_flashPhase = false;
+static long long g_lastFlashMs = 0;
+static int g_selectedField = 1;   // 0=horas 1=minutos 2=segundos
+static bool g_fieldFresh = true;  // proximo digito substitui o valor
+static std::atomic<bool> g_alarmStop{false};
+static std::atomic<bool> g_alarmPlaying{false};
+
+// backbuffer reutilizado (sem alocacao por frame)
+static HDC g_memDC = nullptr;
+static HBITMAP g_memBmp = nullptr;
+static HBITMAP g_memOld = nullptr;
+static int g_memW = 0, g_memH = 0;
+
+enum BtnId {
+    BTN_NONE = 0, BTN_THEME, BTN_PIN, BTN_MIN, BTN_CLOSE,
+    BTN_LAP, BTN_MAIN, BTN_RESTART, BTN_RESET, BTN_EXPORT, BTN_COPY,
+    BTN_CLEAR_LAPS, BTN_FULL, BTN_GITHUB,
+    BTN_MODE_SW, BTN_MODE_TIMER, BTN_ALARM_TOGGLE, BTN_TEST_SOUND,
+    BTN_FIELD_H, BTN_FIELD_M, BTN_FIELD_S, BTN_HELP, BTN_HELP_CLOSE
+};
+static bool g_helpOpen = false;
+static int g_hoverBtn = BTN_NONE;
+static int g_pressedBtn = BTN_NONE;
+static bool g_trackingMouse = false;
+
+// ------------------------------------------------------------------ tema ---
+struct Palette {
+    Color bg, surface, border, text, secondary, tertiary;
+    Color primaryBg, primaryText, primaryHover, track, dot, hoverBg;
+    Color green, red;
+};
+static Palette GetPalette() {
+    Palette p;
+    if (g_dark) {
+        p.bg = Color(255, 0, 0, 0);
+        p.surface = Color(255, 10, 10, 10);
+        p.border = Color(255, 38, 38, 38);
+        p.text = Color(255, 237, 237, 237);
+        p.secondary = Color(255, 161, 161, 161);
+        p.tertiary = Color(255, 115, 115, 115);
+        p.primaryBg = Color(255, 237, 237, 237);
+        p.primaryText = Color(255, 0, 0, 0);
+        p.primaryHover = Color(255, 204, 204, 204);
+        p.track = Color(255, 38, 38, 38);
+        p.dot = Color(46, 255, 255, 255);
+        p.hoverBg = Color(255, 26, 26, 26);
+        p.green = Color(255, 80, 227, 194);
+        p.red = Color(255, 255, 99, 99);
+    } else {
+        p.bg = Color(255, 250, 250, 250);
+        p.surface = Color(255, 255, 255, 255);
+        p.border = Color(255, 234, 234, 234);
+        p.text = Color(255, 0, 0, 0);
+        p.secondary = Color(255, 102, 102, 102);
+        p.tertiary = Color(255, 153, 153, 153);
+        p.primaryBg = Color(255, 0, 0, 0);
+        p.primaryText = Color(255, 255, 255, 255);
+        p.primaryHover = Color(255, 51, 51, 51);
+        p.track = Color(255, 234, 234, 234);
+        p.dot = Color(30, 0, 0, 0);
+        p.hoverBg = Color(255, 245, 245, 245);
+        p.green = Color(255, 0, 150, 110);
+        p.red = Color(255, 220, 38, 38);
+    }
+    return p;
+}
+
+// ----------------------------------------------------------------- tempo ---
+static long long EpochMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::system_clock::now().time_since_epoch()).count();
+}
+static long long ElapsedMs() {
+    long long total = g_accumMs;
+    if (g_running) {
+        total += std::chrono::duration_cast<std::chrono::milliseconds>(
+                     Clock::now() - g_steadyStart).count();
+    }
+    return total < 0 ? 0 : total;
+}
+// "01:23:45" + ".67"
+static void FormatParts(long long ms, std::wstring& main, std::wstring& centis) {
+    long long cs = (ms / 10) % 100;
+    long long s = (ms / 1000) % 60;
+    long long m = (ms / 60000) % 60;
+    long long h = ms / 3600000;
+    wchar_t buf[64];
+    swprintf(buf, 64, L"%02lld:%02lld:%02lld", h, m, s);
+    main = buf;
+    swprintf(buf, 64, L".%02lld", cs);
+    centis = buf;
+}
+static std::wstring FormatFull(long long ms) {
+    std::wstring a, b;
+    FormatParts(ms, a, b);
+    return a + b;
+}
+
+static long long TimerRemainingMs() {
+    if (!g_timerRunning) return g_timerRemainingMs < 0 ? 0 : g_timerRemainingMs;
+    long long used = std::chrono::duration_cast<std::chrono::milliseconds>(
+                         Clock::now() - g_timerSteadyStart).count();
+    long long left = g_timerRemainingMs - used;
+    return left < 0 ? 0 : left;
+}
+static bool TimerExpiredWhileClosed = false;
+
+// ------------------------------------------------------------ persistencia -
+static std::wstring StateDir() {
+    wchar_t path[MAX_PATH] = {0};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, path))) {
+        std::wstring dir = std::wstring(path) + L"\\Cronometro";
+        CreateDirectoryW(dir.c_str(), nullptr);
+        return dir;
+    }
+    return L".";
+}
+static void SaveState() {
+    g_lastSaveMs = EpochMs();
+    std::wstring dir = StateDir();
+    std::wstring tmp = dir + L"\\estado.tmp";
+    std::wstring dst = dir + L"\\estado.txt";
+    std::wofstream f(tmp.c_str(), std::ios::trunc);
+    if (!f) return;
+    RECT rc = {0, 0, 0, 0};
+    if (g_fullscreen) rc = g_preFullRect;
+    else if (g_hwnd) GetWindowRect(g_hwnd, &rc);
+    f << L"dark=" << (g_dark ? 1 : 0) << L"\n";
+    f << L"top=" << (g_alwaysTop ? 1 : 0) << L"\n";
+    f << L"running=" << (g_running ? 1 : 0) << L"\n";
+    f << L"elapsed=" << ElapsedMs() << L"\n";
+    f << L"savedAt=" << EpochMs() << L"\n";
+    f << L"win=" << rc.left << L"," << rc.top << L"," << rc.right << L"," << rc.bottom << L"\n";
+    f << L"mode=" << g_mode << L"\n";
+    f << L"timerDuration=" << g_timerDurationMs << L"\n";
+    f << L"timerRemaining=" << TimerRemainingMs() << L"\n";
+    f << L"timerRunning=" << (g_timerRunning ? 1 : 0) << L"\n";
+    f << L"timerFinished=" << (g_timerFinished ? 1 : 0) << L"\n";
+    f << L"alarmOn=" << (g_alarmOn ? 1 : 0) << L"\n";
+    f << L"laps=";
+    for (size_t i = 0; i < g_laps.size(); ++i) {
+        if (i) f << L",";
+        f << g_laps[i];
+    }
+    f << L"\n";
+    f.close();
+    // escrita atomica: nunca corrompe o estado se o PC desligar no meio
+    MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+}
+static bool SystemPrefersDark() {
+    DWORD value = 0, size = sizeof(value);
+    if (RegGetValueW(HKEY_CURRENT_USER,
+                     L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                     L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS) {
+        return value == 0;
+    }
+    return true;
+}
+static void LoadState() {
+    g_dark = SystemPrefersDark();
+    std::wstring path = StateDir() + L"\\estado.txt";
+    std::wifstream f(path.c_str());
+    if (!f) return;
+    std::wstring line;
+    long long elapsed = 0, savedAt = 0;
+    bool wasRunning = false;
+    bool timerWasRunning = false;
+    while (std::getline(f, line)) {
+        size_t eq = line.find(L'=');
+        if (eq == std::wstring::npos) continue;
+        std::wstring key = line.substr(0, eq);
+        std::wstring val = line.substr(eq + 1);
+        try {
+            if (key == L"dark") g_dark = std::stoi(val) != 0;
+            else if (key == L"top") g_alwaysTop = std::stoi(val) != 0;
+            else if (key == L"running") wasRunning = std::stoi(val) != 0;
+            else if (key == L"elapsed") elapsed = std::stoll(val);
+            else if (key == L"savedAt") savedAt = std::stoll(val);
+            else if (key == L"mode") g_mode = std::stoi(val) == 1 ? MODE_TIMER : MODE_STOPWATCH;
+            else if (key == L"timerDuration") g_timerDurationMs = std::stoll(val);
+            else if (key == L"timerRemaining") g_timerRemainingMs = std::stoll(val);
+            else if (key == L"timerRunning") timerWasRunning = std::stoi(val) != 0;
+            else if (key == L"timerFinished") g_timerFinished = std::stoi(val) != 0;
+            else if (key == L"alarmOn") g_alarmOn = std::stoi(val) != 0;
+            else if (key == L"laps" && !val.empty()) {
+                std::wstringstream ss(val);
+                std::wstring item;
+                while (std::getline(ss, item, L',')) {
+                    if (!item.empty()) g_laps.push_back(std::stoll(item));
+                }
+            } else if (key == L"win") {
+                std::wstringstream ss(val);
+                std::wstring item;
+                long v[4] = {0, 0, 0, 0};
+                int i = 0;
+                while (i < 4 && std::getline(ss, item, L',')) v[i++] = std::stol(item);
+                if (i == 4 && v[2] > v[0] && v[3] > v[1]) {
+                    g_savedRect = {v[0], v[1], v[2], v[3]};
+                    g_hasSavedRect = true;
+                }
+            }
+        } catch (...) { /* linha invalida: ignora */ }
+    }
+    if (wasRunning && savedAt > 0) {
+        // continua contando o tempo em que o programa ficou fechado
+        long long extra = EpochMs() - savedAt;
+        if (extra > 0) elapsed += extra;
+        g_running = true;
+        g_steadyStart = Clock::now();
+    }
+    g_accumMs = elapsed < 0 ? 0 : elapsed;
+    if (g_timerDurationMs < 0) g_timerDurationMs = 0;
+    if (timerWasRunning && savedAt > 0) {
+        long long extra = EpochMs() - savedAt;
+        if (extra > 0) g_timerRemainingMs -= extra;
+        if (g_timerRemainingMs <= 0) {
+            g_timerRemainingMs = 0;
+            g_timerFinished = true;
+            TimerExpiredWhileClosed = true;
+            g_mode = MODE_TIMER;
+        } else {
+            g_timerRunning = true;
+            g_timerSteadyStart = Clock::now();
+        }
+    }
+    if (g_timerRemainingMs < 0) g_timerRemainingMs = 0;
+}
+
+// ---------------------------------------------------------------- layout ---
+struct Layout {
+    float w, h, pad, titleH;
+    RectF themeBtn, pinBtn, fullBtn, minBtn, closeBtn;
+    RectF githubLink;
+    RectF modeSeg, modeSwBtn, modeTimerBtn;
+    RectF fieldRect[3];
+    RectF helpBtn, helpCard, helpCloseBtn;
+    RectF ring;
+    RectF lapBtn, mainBtn, restartBtn;
+    RectF resetLink, exportLink, copyLink;
+    RectF lapsCard, clearLapsBtn;
+};
+static Layout ComputeLayout(float w, float h) {
+    float s = g_scale;
+    Layout L;
+    L.w = w; L.h = h; L.pad = 24 * s; L.titleH = 48 * s;
+    float btnY = 10 * s, btnH = 28 * s;
+    L.closeBtn = RectF(w - 12 * s - 36 * s, btnY, 36 * s, btnH);
+    L.minBtn = RectF(L.closeBtn.X - 4 * s - 36 * s, btnY, 36 * s, btnH);
+    L.fullBtn = RectF(L.minBtn.X - 4 * s - 36 * s, btnY, 36 * s, btnH);
+    L.pinBtn = RectF(L.fullBtn.X - 4 * s - 36 * s, btnY, 36 * s, btnH);
+    L.themeBtn = RectF(L.pinBtn.X - 8 * s - 52 * s, btnY, 52 * s, btnH);
+    L.helpBtn = RectF(L.themeBtn.X - 6 * s - 62 * s, btnY, 62 * s, btnH);
+
+    float segW = 284 * s, segH = 36 * s;
+    L.modeSeg = RectF((w - segW) / 2.0f, L.titleH + 8 * s, segW, segH);
+    L.modeSwBtn = RectF(L.modeSeg.X + 3 * s, L.modeSeg.Y + 3 * s, segW / 2 - 4 * s, segH - 6 * s);
+    L.modeTimerBtn = RectF(L.modeSeg.X + segW / 2 + 1 * s, L.modeSeg.Y + 3 * s,
+                           segW / 2 - 4 * s, segH - 6 * s);
+
+    float ringD = std::min(w - 120 * s, 272 * s);
+    ringD = std::max(ringD, 190 * s);
+    float ringTop = L.titleH + 58 * s;
+    L.ring = RectF((w - ringD) / 2.0f, ringTop, ringD, ringD);
+
+    float btnsY = ringTop + ringD + 24 * s;
+    float bh = 44 * s;
+    float mainW = 142 * s, sideW = 98 * s, gap = 10 * s;
+    float totalW = sideW * 2 + mainW + gap * 2;
+    float x = (w - totalW) / 2.0f;
+    L.lapBtn = RectF(x, btnsY, sideW, bh);
+    L.mainBtn = RectF(x + sideW + gap, btnsY, mainW, bh);
+    L.restartBtn = RectF(x + sideW + gap + mainW + gap, btnsY, sideW, bh);
+
+    float linksY = btnsY + bh + 8 * s;
+    float linkW = 104 * s, linkH = 26 * s;
+    float lx = (w - linkW * 3) / 2.0f;
+    L.resetLink = RectF(lx, linksY, linkW, linkH);
+    L.copyLink = RectF(lx + linkW, linksY, linkW, linkH);
+    L.exportLink = RectF(lx + linkW * 2, linksY, linkW, linkH);
+
+    float cardTop = linksY + linkH + 14 * s;
+    float cardBottom = h - 48 * s;
+    L.lapsCard = RectF(L.pad, cardTop, w - L.pad * 2, std::max(cardBottom - cardTop, 60 * s));
+    L.clearLapsBtn = RectF(L.lapsCard.GetRight() - 76 * s, cardTop + 8 * s, 64 * s, 24 * s);
+    L.githubLink = RectF(w - L.pad - 112 * s, h - 34 * s, 112 * s, 24 * s);
+    {
+        float fieldW = 76 * s, fieldH = 54 * s, colonW = 18 * s;
+        float totalW = fieldW * 3 + colonW * 2;
+        float fx = (w - totalW) / 2.0f;
+        float fy = L.lapsCard.Y + (L.lapsCard.Height - fieldH - 24 * s) / 2.0f;
+        for (int i = 0; i < 3; ++i) {
+            L.fieldRect[i] = RectF(fx + i * (fieldW + colonW), fy, fieldW, fieldH);
+        }
+        float helpW = std::min(384 * s, w - 40 * s);
+        float helpH = std::min(520 * s, h - 40 * s);
+        L.helpCard = RectF((w - helpW) / 2.0f, (h - helpH) / 2.0f, helpW, helpH);
+        L.helpCloseBtn = RectF(L.helpCard.GetRight() - 44 * s, L.helpCard.Y + 10 * s,
+                               34 * s, 30 * s);
+    }
+    return L;
+}
+static bool Inside(const RectF& r, float x, float y) {
+    return x >= r.X && x <= r.GetRight() && y >= r.Y && y <= r.GetBottom();
+}
+static int HitButton(const Layout& L, float x, float y) {
+    if (g_helpOpen) {
+        if (Inside(L.helpCloseBtn, x, y)) return BTN_HELP_CLOSE;
+        if (Inside(L.helpBtn, x, y)) return BTN_HELP;
+        return BTN_NONE;
+    }
+    if (Inside(L.closeBtn, x, y)) return BTN_CLOSE;
+    if (Inside(L.helpBtn, x, y)) return BTN_HELP;
+    if (Inside(L.minBtn, x, y)) return BTN_MIN;
+    if (Inside(L.fullBtn, x, y)) return BTN_FULL;
+    if (Inside(L.pinBtn, x, y)) return BTN_PIN;
+    if (Inside(L.themeBtn, x, y)) return BTN_THEME;
+    if (Inside(L.modeSwBtn, x, y)) return BTN_MODE_SW;
+    if (Inside(L.modeTimerBtn, x, y)) return BTN_MODE_TIMER;
+    if (Inside(L.mainBtn, x, y)) return BTN_MAIN;
+    if (Inside(L.lapBtn, x, y)) return g_mode == MODE_TIMER ? BTN_RESET : BTN_LAP;
+    if (Inside(L.restartBtn, x, y)) return BTN_RESTART;
+    if (g_mode == MODE_TIMER) {
+        for (int i = 0; i < 3; ++i)
+            if (Inside(L.fieldRect[i], x, y)) return BTN_FIELD_H + i;
+        if (Inside(L.resetLink, x, y)) return BTN_ALARM_TOGGLE;
+        if (Inside(L.copyLink, x, y)) return BTN_TEST_SOUND;
+        if (Inside(L.exportLink, x, y)) return BTN_COPY;
+    } else {
+        if (Inside(L.resetLink, x, y)) return BTN_RESET;
+        if (Inside(L.copyLink, x, y)) return BTN_COPY;
+        if (Inside(L.exportLink, x, y)) return BTN_EXPORT;
+    }
+    if (!g_laps.empty() && Inside(L.clearLapsBtn, x, y)) return BTN_CLEAR_LAPS;
+    if (Inside(L.githubLink, x, y)) return BTN_GITHUB;
+    return BTN_NONE;
+}
+static bool ButtonEnabled(int id) {
+    switch (id) {
+        case BTN_LAP: return g_running;
+        case BTN_RESET:
+            if (g_mode == MODE_TIMER)
+                return g_alarmRinging || g_timerFinished ||
+                       TimerRemainingMs() != g_timerDurationMs;
+            return ElapsedMs() > 0 || !g_laps.empty();
+        case BTN_EXPORT: return !g_laps.empty();
+        case BTN_COPY:
+            return g_mode == MODE_TIMER ? TimerRemainingMs() > 0 : ElapsedMs() > 0;
+        case BTN_FIELD_H: case BTN_FIELD_M: case BTN_FIELD_S:
+            return !g_timerRunning && !g_alarmRinging;
+        case BTN_MAIN:
+            return g_mode == MODE_TIMER
+                       ? (g_alarmRinging || g_timerDurationMs > 0)
+                       : true;
+        default: return true;
+    }
+}
+
+// -------------------------------------------------------------- desenho ----
+static void RoundRectPath(GraphicsPath& path, const RectF& r, float radius) {
+    float d = radius * 2;
+    path.Reset();
+    path.AddArc(r.X, r.Y, d, d, 180, 90);
+    path.AddArc(r.GetRight() - d, r.Y, d, d, 270, 90);
+    path.AddArc(r.GetRight() - d, r.GetBottom() - d, d, d, 0, 90);
+    path.AddArc(r.X, r.GetBottom() - d, d, d, 90, 90);
+    path.CloseFigure();
+}
+static void FillRound(Graphics& g, const RectF& r, float radius, const Color& c) {
+    GraphicsPath path;
+    RoundRectPath(path, r, radius);
+    SolidBrush brush(c);
+    g.FillPath(&brush, &path);
+}
+static void StrokeRound(Graphics& g, const RectF& r, float radius, const Color& c, float width = 1.0f) {
+    GraphicsPath path;
+    RoundRectPath(path, r, radius);
+    Pen pen(c, width);
+    g.DrawPath(&pen, &path);
+}
+static Font* MakeFont(float size, bool semibold) {
+    float px = size * g_scale;
+    if (semibold) {
+        FontFamily fam(L"Segoe UI Semibold");
+        if (fam.IsAvailable()) return new Font(&fam, px, FontStyleRegular, UnitPixel);
+        FontFamily base(L"Segoe UI");
+        return new Font(&base, px, FontStyleBold, UnitPixel);
+    }
+    FontFamily base(L"Segoe UI");
+    return new Font(&base, px, FontStyleRegular, UnitPixel);
+}
+static void DrawTextIn(Graphics& g, const std::wstring& text, Font* font,
+                       const Color& color, const RectF& rect,
+                       StringAlignment horiz = StringAlignmentCenter,
+                       StringAlignment vert = StringAlignmentCenter) {
+    StringFormat fmt;
+    fmt.SetAlignment(horiz);
+    fmt.SetLineAlignment(vert);
+    fmt.SetTrimming(StringTrimmingEllipsisCharacter);
+    SolidBrush brush(color);
+    g.DrawString(text.c_str(), -1, font, rect, &fmt, &brush);
+}
+static SizeF Measure(Graphics& g, const std::wstring& text, Font* font) {
+    RectF bounds;
+    g.MeasureString(text.c_str(), -1, font, PointF(0, 0), &bounds);
+    return SizeF(bounds.Width, bounds.Height);
+}
+
+static void DrawSun(Graphics& g, float cx, float cy, float r, const Color& c) {
+    Pen pen(c, 1.6f * g_scale);
+    pen.SetStartCap(LineCapRound);
+    pen.SetEndCap(LineCapRound);
+    g.DrawEllipse(&pen, cx - r * 0.45f, cy - r * 0.45f, r * 0.9f, r * 0.9f);
+    for (int i = 0; i < 8; ++i) {
+        float a = i * 3.14159265f / 4.0f;
+        float x1 = cx + cosf(a) * r * 0.72f, y1 = cy + sinf(a) * r * 0.72f;
+        float x2 = cx + cosf(a) * r, y2 = cy + sinf(a) * r;
+        g.DrawLine(&pen, x1, y1, x2, y2);
+    }
+}
+static void DrawMoon(Graphics& g, float cx, float cy, float r, const Color& c, const Color& bg) {
+    SolidBrush brush(c);
+    g.FillEllipse(&brush, cx - r * 0.8f, cy - r * 0.8f, r * 1.6f, r * 1.6f);
+    SolidBrush cut(bg);
+    g.FillEllipse(&cut, cx - r * 0.25f, cy - r * 1.05f, r * 1.5f, r * 1.5f);
+}
+static void DrawPin(Graphics& g, float cx, float cy, float s, const Color& c, bool active) {
+    Pen pen(c, 1.6f * g_scale);
+    pen.SetStartCap(LineCapRound);
+    pen.SetEndCap(LineCapRound);
+    pen.SetLineJoin(LineJoinRound);
+    PointF pts[5] = {
+        PointF(cx - 5 * s, cy - 7 * s), PointF(cx + 5 * s, cy - 7 * s),
+        PointF(cx + 2.5f * s, cy + 1 * s), PointF(cx + 6 * s, cy + 4 * s),
+        PointF(cx - 6 * s, cy + 4 * s)
+    };
+    if (active) {
+        SolidBrush brush(c);
+        g.FillPolygon(&brush, pts, 5);
+    } else {
+        g.DrawPolygon(&pen, pts, 5);
+    }
+    g.DrawLine(&pen, cx, cy + 4 * s, cx, cy + 8 * s);
+}
+
+static void Paint(HWND hwnd) {
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int w = rc.right, h = rc.bottom;
+    if (w <= 0 || h <= 0) return;
+
+    if (!g_memDC) g_memDC = CreateCompatibleDC(nullptr);
+    if (g_memW != w || g_memH != h) {
+        if (g_memBmp) { SelectObject(g_memDC, g_memOld); DeleteObject(g_memBmp); }
+        HDC screen = GetDC(hwnd);
+        g_memBmp = CreateCompatibleBitmap(screen, w, h);
+        ReleaseDC(hwnd, screen);
+        g_memOld = (HBITMAP)SelectObject(g_memDC, g_memBmp);
+        g_memW = w; g_memH = h;
+    }
+
+    float s = g_scale;
+    Palette pal = GetPalette();
+    Layout L = ComputeLayout((float)w, (float)h);
+    long long elapsed = ElapsedMs();
+    long long timerLeft = TimerRemainingMs();
+    long long displayMs = (g_mode == MODE_TIMER) ? timerLeft : elapsed;
+
+    {
+        Graphics g(g_memDC);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+
+        SolidBrush bgBrush(pal.bg);
+        g.FillRectangle(&bgBrush, 0, 0, w, h);
+
+        // grade de pontos sutil ao fundo
+        {
+            SolidBrush dotBrush(pal.dot);
+            float step = 24 * s, r = 1.1f * s;
+            for (float y = step; y < h; y += step)
+                for (float x = step; x < w; x += step)
+                    g.FillEllipse(&dotBrush, x - r, y - r, r * 2, r * 2);
+        }
+        // borda da janela
+        {
+            Pen borderPen(pal.border, 1.0f);
+            g.DrawRectangle(&borderPen, 0.5f, 0.5f, w - 1.0f, h - 1.0f);
+        }
+
+        Font* fTitle = MakeFont(13, true);
+        Font* fSmall = MakeFont(11, false);
+        Font* fSmallSemi = MakeFont(11, true);
+        Font* fBtn = MakeFont(14, true);
+        Font* fTime = MakeFont(46, true);
+        Font* fCentis = MakeFont(22, false);
+        Font* fRow = MakeFont(13.5f, false);
+        Font* fRowSemi = MakeFont(13.5f, true);
+        Font* fField = MakeFont(27, true);
+
+        // ----- barra de titulo -----
+        {
+            // icone proprio: mini cronometro (anel + ponteiro)
+            float tx = L.pad, ty = L.titleH / 2;
+            float cx = tx + 8 * s, cy = ty + 1.5f * s, r = 7 * s;
+            Pen iconPen(pal.text, 1.8f * s);
+            iconPen.SetStartCap(LineCapRound);
+            iconPen.SetEndCap(LineCapRound);
+            g.DrawEllipse(&iconPen, cx - r, cy - r, r * 2, r * 2);
+            g.DrawLine(&iconPen, cx, cy, cx + 3.5f * s, cy - 3.5f * s);
+            SolidBrush iconBrush(pal.text);
+            g.FillEllipse(&iconBrush, cx - 1.4f * s, cy - 1.4f * s, 2.8f * s, 2.8f * s);
+            FillRound(g, RectF(cx - 3.5f * s, ty - 10.5f * s, 7 * s, 3 * s), 1.5f * s, pal.text);
+            DrawTextIn(g, L"Cronômetro", fTitle, pal.text,
+                       RectF(tx + 24 * s, 0, 160 * s, L.titleH),
+                       StringAlignmentNear);
+        }
+        // aba Ajuda
+        {
+            bool hov = g_hoverBtn == BTN_HELP;
+            if (hov || g_helpOpen) FillRound(g, L.helpBtn, 7 * s, pal.hoverBg);
+            DrawTextIn(g, L"Ajuda", fBtn, hov || g_helpOpen ? pal.text : pal.secondary,
+                       L.helpBtn);
+        }
+        // botao de tema (pilula)
+        {
+            bool hov = g_hoverBtn == BTN_THEME;
+            FillRound(g, L.themeBtn, L.themeBtn.Height / 2, hov ? pal.hoverBg : pal.surface);
+            StrokeRound(g, L.themeBtn, L.themeBtn.Height / 2, pal.border);
+            float cx = L.themeBtn.X + L.themeBtn.Width / 2;
+            float cy = L.themeBtn.Y + L.themeBtn.Height / 2;
+            if (g_dark) DrawSun(g, cx, cy, 8 * s, pal.text);
+            else DrawMoon(g, cx, cy, 8 * s, pal.text, hov ? pal.hoverBg : pal.surface);
+        }
+        // pin / minimizar / fechar
+        {
+            struct IconBtn { RectF r; int id; };
+            IconBtn icons[4] = {{L.pinBtn, BTN_PIN}, {L.fullBtn, BTN_FULL},
+                                {L.minBtn, BTN_MIN}, {L.closeBtn, BTN_CLOSE}};
+            for (auto& ib : icons) {
+                bool hov = g_hoverBtn == ib.id;
+                if (hov) {
+                    Color c = (ib.id == BTN_CLOSE) ? Color(255, 232, 17, 35) : pal.hoverBg;
+                    FillRound(g, ib.r, 7 * s, c);
+                }
+                float cx = ib.r.X + ib.r.Width / 2, cy = ib.r.Y + ib.r.Height / 2;
+                Color fg = (hov && ib.id == BTN_CLOSE) ? Color(255, 255, 255, 255) : pal.secondary;
+                if (ib.id == BTN_PIN) {
+                    DrawPin(g, cx, cy, s, g_alwaysTop ? pal.text : fg, g_alwaysTop);
+                } else if (ib.id == BTN_FULL) {
+                    // cantos de expandir / recolher
+                    Pen pen(fg, 1.6f * s);
+                    pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
+                    pen.SetLineJoin(LineJoinRound);
+                    float a = 6.5f * s, b = 2.5f * s;
+                    float in = g_fullscreen ? 2.0f * s : 0.0f;
+                    PointF corners[4][3] = {
+                        {PointF(cx - a, cy - b - in), PointF(cx - a, cy - a), PointF(cx - b - in, cy - a)},
+                        {PointF(cx + b + in, cy - a), PointF(cx + a, cy - a), PointF(cx + a, cy - b - in)},
+                        {PointF(cx + a, cy + b + in), PointF(cx + a, cy + a), PointF(cx + b + in, cy + a)},
+                        {PointF(cx - b - in, cy + a), PointF(cx - a, cy + a), PointF(cx - a, cy + b + in)}
+                    };
+                    for (auto& corner : corners) g.DrawLines(&pen, corner, 3);
+                } else if (ib.id == BTN_MIN) {
+                    Pen pen(fg, 1.6f * s);
+                    pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
+                    g.DrawLine(&pen, cx - 6 * s, cy, cx + 6 * s, cy);
+                } else {
+                    Pen pen(fg, 1.6f * s);
+                    pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
+                    g.DrawLine(&pen, cx - 5 * s, cy - 5 * s, cx + 5 * s, cy + 5 * s);
+                    g.DrawLine(&pen, cx + 5 * s, cy - 5 * s, cx - 5 * s, cy + 5 * s);
+                }
+            }
+        }
+
+        // ----- seletor de modo -----
+        {
+            FillRound(g, L.modeSeg, L.modeSeg.Height / 2, pal.surface);
+            StrokeRound(g, L.modeSeg, L.modeSeg.Height / 2, pal.border);
+            auto segBtn = [&](const RectF& r, int id, const std::wstring& label, bool selected) {
+                if (selected) FillRound(g, r, r.Height / 2, pal.primaryBg);
+                else if (g_hoverBtn == id) FillRound(g, r, r.Height / 2, pal.hoverBg);
+                DrawTextIn(g, label, fBtn,
+                           selected ? pal.primaryText : pal.secondary, r);
+            };
+            segBtn(L.modeSwBtn, BTN_MODE_SW, L"Cronômetro", g_mode == MODE_STOPWATCH);
+            segBtn(L.modeTimerBtn, BTN_MODE_TIMER, L"Temporizador", g_mode == MODE_TIMER);
+        }
+
+        // ----- anel de progresso -----
+        {
+            float penW = 6 * s;
+            RectF ring = L.ring;
+            ring.Inflate(-penW, -penW);
+            Pen trackPen(pal.track, penW);
+            g.DrawEllipse(&trackPen, ring);
+            float sweep;
+            Color arcColor = pal.text;
+            if (g_mode == MODE_TIMER) {
+                float frac = g_timerDurationMs > 0
+                                 ? (float)timerLeft / (float)g_timerDurationMs : 0.0f;
+                sweep = frac * 360.0f;
+                if (g_alarmRinging) arcColor = pal.red;
+                else if (g_timerRunning && timerLeft <= 10000) arcColor = pal.red;
+            } else {
+                sweep = (float)(elapsed % 60000) / 60000.0f * 360.0f;
+            }
+            if (displayMs > 0 && sweep > 0.5f) {
+                Pen arcPen(arcColor, penW);
+                arcPen.SetStartCap(LineCapRound);
+                arcPen.SetEndCap(LineCapRound);
+                g.DrawArc(&arcPen, ring, -90.0f, sweep);
+            }
+            // marcadores dos quartos de minuto
+            SolidBrush tickBrush(pal.tertiary);
+            float cx = L.ring.X + L.ring.Width / 2, cy = L.ring.Y + L.ring.Height / 2;
+            float rad = L.ring.Width / 2 - 16 * s;
+            for (int i = 0; i < 4; ++i) {
+                float a = i * 3.14159265f / 2.0f - 3.14159265f / 2.0f;
+                float x = cx + cosf(a) * rad, y = cy + sinf(a) * rad;
+                g.FillEllipse(&tickBrush, x - 1.6f * s, y - 1.6f * s, 3.2f * s, 3.2f * s);
+            }
+        }
+
+        // ----- status + tempo -----
+        {
+            float cx = L.ring.X + L.ring.Width / 2;
+            float cy = L.ring.Y + L.ring.Height / 2;
+            std::wstring status;
+            Color statusColor = pal.secondary;
+            if (g_mode == MODE_TIMER) {
+                if (g_alarmRinging || g_timerFinished) {
+                    status = L"TEMPO ESGOTADO";
+                    statusColor = pal.red;
+                } else if (g_timerRunning) {
+                    status = L"CONTANDO";
+                    statusColor = pal.green;
+                } else if (timerLeft != g_timerDurationMs) status = L"PAUSADO";
+                else status = L"PRONTO";
+            } else {
+                status = g_running ? L"EM ANDAMENTO"
+                         : (elapsed > 0 ? L"PAUSADO" : L"PRONTO");
+                if (g_running) statusColor = pal.green;
+            }
+            SizeF stSize = Measure(g, status, fSmallSemi);
+            float dotR = 3.5f * s;
+            float groupW = dotR * 2 + 7 * s + stSize.Width;
+            float sx = cx - groupW / 2;
+            float sy = cy - 56 * s;
+            SolidBrush dotBrush(statusColor);
+            g.FillEllipse(&dotBrush, sx, sy - dotR, dotR * 2, dotR * 2);
+            DrawTextIn(g, status, fSmallSemi, pal.secondary,
+                       RectF(sx + dotR * 2 + 7 * s, sy - 10 * s, stSize.Width + 4, 20 * s),
+                       StringAlignmentNear);
+
+            std::wstring mainPart, centisPart;
+            FormatParts(displayMs, mainPart, centisPart);
+            SizeF mainSize = Measure(g, mainPart, fTime);
+            SizeF centisSize = Measure(g, centisPart, fCentis);
+            float totalW = mainSize.Width + centisSize.Width;
+            float tx = cx - totalW / 2;
+            float ty = cy - 30 * s;
+            DrawTextIn(g, mainPart, fTime, pal.text,
+                       RectF(tx, ty, mainSize.Width + 2, 60 * s), StringAlignmentNear);
+            DrawTextIn(g, centisPart, fCentis, pal.tertiary,
+                       RectF(tx + mainSize.Width, ty + 22 * s, centisSize.Width + 2, 34 * s),
+                       StringAlignmentNear);
+
+            std::wstring sub;
+            if (g_mode == MODE_TIMER) {
+                if (g_timerRunning) {
+                    std::time_t endT = std::time(nullptr) + (std::time_t)(timerLeft / 1000);
+                    std::tm tmv;
+                    tmv = *std::localtime(&endT);
+                    wchar_t buf[64];
+                    swprintf(buf, 64, L"Termina às %02d:%02d", tmv.tm_hour, tmv.tm_min);
+                    sub = buf;
+                }
+            } else if (!g_laps.empty()) {
+                long long currentLap = elapsed - g_laps.back();
+                sub = L"Volta atual  " + FormatFull(currentLap);
+            }
+            DrawTextIn(g, sub, fSmall, pal.secondary,
+                       RectF(cx - 150 * s, cy + 36 * s, 300 * s, 20 * s));
+        }
+
+        // ----- botoes principais -----
+        auto drawButton = [&](const RectF& r, int id, const std::wstring& label, bool primary) {
+            bool enabled = ButtonEnabled(id);
+            bool hov = g_hoverBtn == id && enabled;
+            bool pressed = g_pressedBtn == id && enabled;
+            RectF rr = r;
+            if (pressed) rr.Y += 1 * s;
+            Color fill, fg;
+            if (primary && g_alarmRinging && g_mode == MODE_TIMER) {
+                fill = pal.red;
+                fg = Color(255, 255, 255, 255);
+            } else if (primary) {
+                fill = hov ? pal.primaryHover : pal.primaryBg;
+                fg = pal.primaryText;
+            } else {
+                fill = hov ? pal.hoverBg : pal.surface;
+                fg = pal.text;
+            }
+            if (!enabled) fg = Color(110, fg.GetR(), fg.GetG(), fg.GetB());
+            FillRound(g, rr, 8 * s, fill);
+            if (!primary) StrokeRound(g, rr, 8 * s, pal.border);
+            float iconSpace = (id == BTN_MAIN) ? 22 * s : 0;
+            SizeF labelSize = Measure(g, label, fBtn);
+            float groupW = iconSpace + labelSize.Width;
+            float gx = rr.X + (rr.Width - groupW) / 2;
+            if (id == BTN_MAIN) {
+                float icx = gx + 7 * s, icy = rr.Y + rr.Height / 2;
+                SolidBrush iconBrush(fg);
+                if (g_alarmRinging && g_mode == MODE_TIMER) {
+                    g.FillRectangle(&iconBrush, icx - 5.5f * s, icy - 5.5f * s, 11 * s, 11 * s);
+                } else if (g_mode == MODE_TIMER ? g_timerRunning : g_running) {
+                    g.FillRectangle(&iconBrush, icx - 5 * s, icy - 6 * s, 3.6f * s, 12 * s);
+                    g.FillRectangle(&iconBrush, icx + 1.4f * s, icy - 6 * s, 3.6f * s, 12 * s);
+                } else {
+                    PointF tri[3] = {PointF(icx - 4 * s, icy - 6.5f * s),
+                                     PointF(icx - 4 * s, icy + 6.5f * s),
+                                     PointF(icx + 7 * s, icy)};
+                    g.FillPolygon(&iconBrush, tri, 3);
+                }
+            }
+            DrawTextIn(g, label, fBtn, fg,
+                       RectF(gx + iconSpace, rr.Y, labelSize.Width + 4, rr.Height),
+                       StringAlignmentNear);
+        };
+        if (g_mode == MODE_TIMER) {
+            drawButton(L.lapBtn, BTN_RESET, L"Zerar", false);
+            std::wstring mainLabel = g_alarmRinging ? L"Parar alarme"
+                : g_timerRunning ? L"Pausar"
+                : (g_timerFinished || timerLeft != g_timerDurationMs) ? L"Continuar"
+                : L"Iniciar";
+            if (g_timerFinished && !g_alarmRinging) mainLabel = L"De novo";
+            drawButton(L.mainBtn, BTN_MAIN, mainLabel, true);
+        } else {
+            drawButton(L.lapBtn, BTN_LAP, L"Volta", false);
+            drawButton(L.mainBtn, BTN_MAIN,
+                       g_running ? L"Pausar" : (elapsed > 0 ? L"Continuar" : L"Iniciar"), true);
+        }
+        drawButton(L.restartBtn, BTN_RESTART, L"Reiniciar", false);
+
+        // ----- links secundarios -----
+        auto drawLink = [&](const RectF& r, int id, const std::wstring& label) {
+            bool enabled = ButtonEnabled(id);
+            bool hov = g_hoverBtn == id && enabled;
+            Color fg = !enabled ? Color(90, pal.tertiary.GetR(), pal.tertiary.GetG(), pal.tertiary.GetB())
+                                : (hov ? pal.text : pal.secondary);
+            DrawTextIn(g, label, fSmall, fg, r);
+            if (hov) {
+                SizeF sz = Measure(g, label, fSmall);
+                Pen pen(pal.text, 1.0f);
+                float y = r.Y + r.Height / 2 + 9 * s;
+                g.DrawLine(&pen, r.X + (r.Width - sz.Width) / 2, y,
+                           r.X + (r.Width + sz.Width) / 2, y);
+            }
+        };
+        if (g_mode == MODE_TIMER) {
+            drawLink(L.resetLink, BTN_ALARM_TOGGLE,
+                     g_alarmOn ? L"Alarme: ligado" : L"Alarme: desligado");
+            drawLink(L.copyLink, BTN_TEST_SOUND, L"Testar som");
+            drawLink(L.exportLink, BTN_COPY, L"Copiar tempo");
+        } else {
+            drawLink(L.resetLink, BTN_RESET, L"Zerar");
+            drawLink(L.copyLink, BTN_COPY, L"Copiar tempo");
+            drawLink(L.exportLink, BTN_EXPORT, L"Exportar CSV");
+        }
+
+        // ----- cartao inferior -----
+        if (g_mode == MODE_TIMER) {
+            FillRound(g, L.lapsCard, 12 * s, pal.surface);
+            StrokeRound(g, L.lapsCard, 12 * s,
+                        g_alarmRinging && g_flashPhase ? pal.red : pal.border,
+                        g_alarmRinging && g_flashPhase ? 2.0f : 1.0f);
+            long long dur = g_timerDurationMs;
+            long long parts[3] = {dur / 3600000, (dur / 60000) % 60, (dur / 1000) % 60};
+            const wchar_t* labels[3] = {L"horas", L"minutos", L"segundos"};
+            bool editable = !g_timerRunning && !g_alarmRinging;
+            for (int i = 0; i < 3; ++i) {
+                RectF fr = L.fieldRect[i];
+                bool selected = editable && g_selectedField == i;
+                FillRound(g, fr, 10 * s, selected ? pal.hoverBg : pal.bg);
+                StrokeRound(g, fr, 10 * s, selected ? pal.text : pal.border,
+                            selected ? 1.6f : 1.0f);
+                wchar_t num[8];
+                swprintf(num, 8, L"%02lld", parts[i]);
+                Color fg = editable ? pal.text
+                           : Color(120, pal.text.GetR(), pal.text.GetG(), pal.text.GetB());
+                DrawTextIn(g, num, fField, fg, fr);
+                DrawTextIn(g, labels[i], fSmall, pal.tertiary,
+                           RectF(fr.X, fr.GetBottom() + 4 * s, fr.Width, 18 * s));
+                if (i < 2) {
+                    DrawTextIn(g, L":", fField, pal.tertiary,
+                               RectF(fr.GetRight(), fr.Y, 18 * s, fr.Height));
+                }
+            }
+        } else {
+            FillRound(g, L.lapsCard, 12 * s, pal.surface);
+            StrokeRound(g, L.lapsCard, 12 * s, pal.border);
+            float headerH = 40 * s;
+            DrawTextIn(g, L"VOLTAS", fSmallSemi, pal.secondary,
+                       RectF(L.lapsCard.X + 16 * s, L.lapsCard.Y, 90 * s, headerH),
+                       StringAlignmentNear);
+            if (!g_laps.empty()) {
+                wchar_t count[16];
+                swprintf(count, 16, L"%d", (int)g_laps.size());
+                RectF pill(L.lapsCard.X + 76 * s, L.lapsCard.Y + 10 * s, 30 * s, 20 * s);
+                FillRound(g, pill, 10 * s, pal.hoverBg);
+                StrokeRound(g, pill, 10 * s, pal.border);
+                DrawTextIn(g, count, fSmallSemi, pal.secondary, pill);
+                bool hov = g_hoverBtn == BTN_CLEAR_LAPS;
+                DrawTextIn(g, L"Limpar", fSmall, hov ? pal.text : pal.secondary,
+                           L.clearLapsBtn, StringAlignmentFar);
+            }
+            Pen divPen(pal.border, 1.0f);
+            g.DrawLine(&divPen, L.lapsCard.X + 1, L.lapsCard.Y + headerH,
+                       L.lapsCard.GetRight() - 1, L.lapsCard.Y + headerH);
+
+            float rowsTop = L.lapsCard.Y + headerH;
+            float rowsH = L.lapsCard.Height - headerH;
+            float rowH = 38 * s;
+            if (g_laps.empty()) {
+                DrawTextIn(g, L"Nenhuma volta registrada ainda.", fRow, pal.tertiary,
+                           RectF(L.lapsCard.X, rowsTop, L.lapsCard.Width, rowsH));
+            } else {
+                // melhor / pior volta
+                int bestIdx = -1, worstIdx = -1;
+                if (g_laps.size() >= 2) {
+                    long long best = LLONG_MAX, worst = LLONG_MIN;
+                    for (size_t i = 0; i < g_laps.size(); ++i) {
+                        long long d = g_laps[i] - (i ? g_laps[i - 1] : 0);
+                        if (d < best) { best = d; bestIdx = (int)i; }
+                        if (d > worst) { worst = d; worstIdx = (int)i; }
+                    }
+                }
+                float contentH = rowH * (float)g_laps.size();
+                float maxScroll = std::max(0.0f, contentH - rowsH);
+                g_scrollPx = std::max(0.0f, std::min(g_scrollPx, maxScroll));
+
+                GraphicsState state = g.Save();
+                RectF clip(L.lapsCard.X + 1, rowsTop, L.lapsCard.Width - 2, rowsH - 6 * s);
+                g.SetClip(clip);
+                // mais recente primeiro
+                for (int display = 0; display < (int)g_laps.size(); ++display) {
+                    int i = (int)g_laps.size() - 1 - display;
+                    float y = rowsTop + display * rowH - g_scrollPx;
+                    if (y + rowH < rowsTop || y > rowsTop + rowsH) continue;
+                    long long lapMs = g_laps[i] - (i ? g_laps[i - 1] : 0);
+                    wchar_t num[16];
+                    swprintf(num, 16, L"#%02d", i + 1);
+                    DrawTextIn(g, num, fRow, pal.tertiary,
+                               RectF(L.lapsCard.X + 16 * s, y, 52 * s, rowH),
+                               StringAlignmentNear);
+                    Color lapColor = pal.text;
+                    std::wstring tag;
+                    if (i == bestIdx) { lapColor = pal.green; tag = L"melhor"; }
+                    else if (i == worstIdx) { lapColor = pal.red; tag = L"pior"; }
+                    DrawTextIn(g, FormatFull(lapMs), fRowSemi, lapColor,
+                               RectF(L.lapsCard.X + 70 * s, y, 130 * s, rowH),
+                               StringAlignmentNear);
+                    if (!tag.empty()) {
+                        DrawTextIn(g, tag, fSmall, lapColor,
+                                   RectF(L.lapsCard.X + 196 * s, y, 60 * s, rowH),
+                                   StringAlignmentNear);
+                    }
+                    DrawTextIn(g, FormatFull(g_laps[i]), fRow, pal.secondary,
+                               RectF(L.lapsCard.GetRight() - 126 * s, y, 110 * s, rowH),
+                               StringAlignmentFar);
+                    if (display < (int)g_laps.size() - 1) {
+                        g.DrawLine(&divPen, L.lapsCard.X + 16 * s, y + rowH,
+                                   L.lapsCard.GetRight() - 16 * s, y + rowH);
+                    }
+                }
+                g.Restore(state);
+                // barra de rolagem fina
+                if (maxScroll > 0) {
+                    float trackH = rowsH - 12 * s;
+                    float thumbH = std::max(28 * s, trackH * rowsH / contentH);
+                    float thumbY = rowsTop + 6 * s + (trackH - thumbH) * (g_scrollPx / maxScroll);
+                    FillRound(g, RectF(L.lapsCard.GetRight() - 7 * s, thumbY, 3.5f * s, thumbH),
+                              1.75f * s, pal.border);
+                }
+            }
+        }
+
+        // ----- rodape -----
+        DrawTextIn(g, L"© Luiz Felipe Ribeiro", fSmall, pal.tertiary,
+                   RectF(L.pad, h - 34 * s, 200 * s, 24 * s),
+                   StringAlignmentNear);
+        {
+            bool hov = g_hoverBtn == BTN_GITHUB;
+            DrawTextIn(g, L"@Felpscripter", fSmallSemi, hov ? pal.text : pal.secondary,
+                       L.githubLink, StringAlignmentFar);
+            if (hov) {
+                SizeF sz = Measure(g, L"@Felpscripter", fSmallSemi);
+                Pen pen(pal.text, 1.0f);
+                float y = L.githubLink.Y + L.githubLink.Height / 2 + 9 * s;
+                g.DrawLine(&pen, L.githubLink.GetRight() - sz.Width, y,
+                           L.githubLink.GetRight(), y);
+            }
+        }
+
+        if (g_helpOpen) {
+            SolidBrush dim(Color(165, 0, 0, 0));
+            g.FillRectangle(&dim, 0, 0, w, h);
+            FillRound(g, L.helpCard, 16 * s, pal.surface);
+            StrokeRound(g, L.helpCard, 16 * s, pal.border);
+            float hx = L.helpCard.X + 24 * s;
+            float hw = L.helpCard.Width - 48 * s;
+            float y = L.helpCard.Y + 16 * s;
+            DrawTextIn(g, L"Ajuda", fBtn, pal.text,
+                       RectF(hx, y, 120 * s, 30 * s), StringAlignmentNear);
+            {
+                bool hov = g_hoverBtn == BTN_HELP_CLOSE;
+                if (hov) FillRound(g, L.helpCloseBtn, 7 * s, pal.hoverBg);
+                float cx = L.helpCloseBtn.X + L.helpCloseBtn.Width / 2;
+                float cy = L.helpCloseBtn.Y + L.helpCloseBtn.Height / 2;
+                Pen pen(pal.secondary, 1.6f * s);
+                pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
+                g.DrawLine(&pen, cx - 5 * s, cy - 5 * s, cx + 5 * s, cy + 5 * s);
+                g.DrawLine(&pen, cx + 5 * s, cy - 5 * s, cx - 5 * s, cy + 5 * s);
+            }
+            y += 44 * s;
+            struct HelpRow { const wchar_t* key; const wchar_t* action; };
+            struct HelpSection { const wchar_t* title; HelpRow rows[6]; int count; };
+            const HelpSection sections[3] = {
+                {L"CRONÔMETRO", {
+                    {L"Espaço", L"Iniciar / pausar"},
+                    {L"L", L"Marcar volta"},
+                    {L"R", L"Reiniciar"},
+                    {L"Delete", L"Zerar"},
+                    {L"Ctrl + C", L"Copiar o tempo"},
+                }, 5},
+                {L"TEMPORIZADOR", {
+                    {L"Espaço / Enter", L"Iniciar / pausar / parar o alarme"},
+                    {L"0–9", L"Digitar a duração nos campos"},
+                    {L"Tab / ← →", L"Trocar de campo"},
+                    {L"↑ ↓ / roda", L"Ajustar o campo selecionado"},
+                    {L"R", L"Reiniciar a contagem"},
+                    {L"Delete", L"Zerar"},
+                }, 6},
+                {L"GERAL", {
+                    {L"T", L"Tema claro / escuro"},
+                    {L"F11", L"Tela cheia"},
+                    {L"Esc", L"Sair da tela cheia / fechar a ajuda"},
+                    {L"Duplo clique", L"Tela cheia (no relógio ou na barra)"},
+                }, 4},
+            };
+            for (const HelpSection& section : sections) {
+                DrawTextIn(g, section.title, fSmallSemi, pal.tertiary,
+                           RectF(hx, y, hw, 20 * s), StringAlignmentNear);
+                y += 24 * s;
+                for (int i = 0; i < section.count; ++i) {
+                    DrawTextIn(g, section.rows[i].key, fRowSemi, pal.text,
+                               RectF(hx, y, 128 * s, 22 * s), StringAlignmentNear);
+                    DrawTextIn(g, section.rows[i].action, fRow, pal.secondary,
+                               RectF(hx + 132 * s, y, hw - 132 * s, 22 * s),
+                               StringAlignmentNear);
+                    y += 23 * s;
+                }
+                y += 12 * s;
+            }
+        }
+
+        if (g_alarmRinging && g_flashPhase) {
+            Pen flashPen(pal.red, 3.0f);
+            g.DrawRectangle(&flashPen, 1.5f, 1.5f, w - 3.0f, h - 3.0f);
+        }
+
+        delete fTitle; delete fSmall; delete fSmallSemi; delete fBtn; delete fField;
+        delete fTime; delete fCentis; delete fRow; delete fRowSemi;
+    }
+
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps);
+    BitBlt(dc, 0, 0, w, h, g_memDC, 0, 0, SRCCOPY);
+    EndPaint(hwnd, &ps);
+}
+
+// ------------------------------------------------------- som do alarme ---
+// Melodia original criada para este programa e sintetizada na hora
+// (senoides com harmonicos e envelope de sino). Nenhum arquivo de audio,
+// nenhum som de terceiros: e 100% autoral.
+static std::vector<short> BuildAlarmMelody() {
+    struct Note { double freq; double seconds; };
+    // motivo original: sobe, respira e resolve
+    const Note notes[] = {
+        {659.25, 0.16},  // Mi5
+        {783.99, 0.16},  // Sol5
+        {987.77, 0.34},  // Si5
+        {880.00, 0.16},  // La5
+        {783.99, 0.16},  // Sol5
+        {659.25, 0.46},  // Mi5
+        {587.33, 0.16},  // Re5
+        {659.25, 0.72},  // Mi5 (resolucao)
+    };
+    const int sampleRate = 44100;
+    const double gap = 0.045;
+    std::vector<short> samples;
+    for (const Note& note : notes) {
+        int count = (int)(note.seconds * sampleRate);
+        for (int i = 0; i < count; ++i) {
+            double t = (double)i / sampleRate;
+            double attack = std::min(1.0, t / 0.008);
+            double envelope = attack * exp(-3.2 * t / note.seconds);
+            double wave = sin(2 * 3.14159265358979 * note.freq * t)
+                        + 0.45 * sin(4 * 3.14159265358979 * note.freq * t)
+                        + 0.18 * sin(6 * 3.14159265358979 * note.freq * t);
+            double value = 0.52 * envelope * wave / 1.63;
+            samples.push_back((short)(value * 32767));
+        }
+        int gapCount = (int)(gap * sampleRate);
+        samples.insert(samples.end(), gapCount, 0);
+    }
+    return samples;
+}
+static void AlarmThreadMain(bool loop) {
+    std::vector<short> samples = BuildAlarmMelody();
+    WAVEFORMATEX fmt = {};
+    fmt.wFormatTag = WAVE_FORMAT_PCM;
+    fmt.nChannels = 1;
+    fmt.nSamplesPerSec = 44100;
+    fmt.wBitsPerSample = 16;
+    fmt.nBlockAlign = 2;
+    fmt.nAvgBytesPerSec = 44100 * 2;
+    HWAVEOUT waveOut = nullptr;
+    if (waveOutOpen(&waveOut, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
+        g_alarmPlaying = false;
+        return;
+    }
+    long long startedAt = EpochMs();
+    while (!g_alarmStop) {
+        WAVEHDR header = {};
+        header.lpData = (LPSTR)samples.data();
+        header.dwBufferLength = (DWORD)(samples.size() * sizeof(short));
+        if (waveOutPrepareHeader(waveOut, &header, sizeof(header)) != MMSYSERR_NOERROR) break;
+        waveOutWrite(waveOut, &header, sizeof(header));
+        while (!(header.dwFlags & WHDR_DONE) && !g_alarmStop) Sleep(40);
+        if (g_alarmStop) waveOutReset(waveOut);
+        waveOutUnprepareHeader(waveOut, &header, sizeof(header));
+        if (!loop) break;
+        if (EpochMs() - startedAt > 5LL * 60 * 1000) break; // no maximo 5 min
+        for (int i = 0; i < 12 && !g_alarmStop; ++i) Sleep(50); // pausa entre repeticoes
+    }
+    waveOutClose(waveOut);
+    g_alarmPlaying = false;
+}
+static void StartAlarmSound(bool loop) {
+    if (g_alarmPlaying) return;
+    g_alarmStop = false;
+    g_alarmPlaying = true;
+    std::thread(AlarmThreadMain, loop).detach();
+}
+static void StopAlarmSound() { g_alarmStop = true; }
+
+// ---------------------------------------------------------------- acoes ----
+static void RefreshTimer() {
+    if (g_running || g_timerRunning || g_alarmRinging) SetTimer(g_hwnd, 1, 15, nullptr);
+    else KillTimer(g_hwnd, 1);
+}
+static void UpdateWindowTitle() {
+    SetWindowTextW(g_hwnd, g_mode == MODE_TIMER ? L"Temporizador" : L"Cronômetro");
+}
+static void SetMode(int mode) {
+    g_mode = mode;
+    UpdateWindowTitle();
+    SaveState();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+static void StopAlarm() {
+    g_alarmRinging = false;
+    StopAlarmSound();
+    RefreshTimer();
+}
+static void FinishTimer() {
+    g_timerRunning = false;
+    g_timerRemainingMs = 0;
+    g_timerFinished = true;
+    g_mode = MODE_TIMER;
+    UpdateWindowTitle();
+    if (g_alarmOn) {
+        g_alarmRinging = true;
+        g_flashPhase = true;
+        g_lastFlashMs = EpochMs();
+        StartAlarmSound(true);
+    }
+    if (IsIconic(g_hwnd)) ShowWindow(g_hwnd, SW_RESTORE);
+    SetForegroundWindow(g_hwnd);
+    FLASHWINFO flash = {sizeof(flash), g_hwnd, FLASHW_ALL | FLASHW_TIMERNOFG, 5, 0};
+    FlashWindowEx(&flash);
+    RefreshTimer();
+    SaveState();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+static void SetDuration(long long ms) {
+    if (g_timerRunning || g_alarmRinging) return;
+    const long long maxMs = (99LL * 3600 + 59 * 60 + 59) * 1000;
+    ms = std::max(0LL, std::min(ms, maxMs));
+    g_timerDurationMs = ms;
+    g_timerRemainingMs = ms;
+    g_timerFinished = false;
+    SaveState();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+static void DurationParts(long long parts[3]) {
+    parts[0] = g_timerDurationMs / 3600000;
+    parts[1] = (g_timerDurationMs / 60000) % 60;
+    parts[2] = (g_timerDurationMs / 1000) % 60;
+}
+static void ApplyParts(long long parts[3]) {
+    parts[0] = std::max(0LL, std::min(parts[0], 99LL));
+    parts[1] = std::max(0LL, std::min(parts[1], 59LL));
+    parts[2] = std::max(0LL, std::min(parts[2], 59LL));
+    SetDuration((parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000);
+}
+static void AdjustField(int delta) {
+    if (g_timerRunning || g_alarmRinging) return;
+    long long parts[3];
+    DurationParts(parts);
+    long long limit = g_selectedField == 0 ? 100 : 60;
+    parts[g_selectedField] = (parts[g_selectedField] + delta) % limit;
+    if (parts[g_selectedField] < 0) parts[g_selectedField] += limit;
+    g_fieldFresh = true;
+    ApplyParts(parts);
+}
+static void TypeDigit(int digit) {
+    if (g_timerRunning || g_alarmRinging) return;
+    long long parts[3];
+    DurationParts(parts);
+    if (g_fieldFresh) {
+        parts[g_selectedField] = digit;
+        g_fieldFresh = false;
+    } else {
+        parts[g_selectedField] = parts[g_selectedField] * 10 + digit;
+        if (g_selectedField > 0 && parts[g_selectedField] > 59)
+            parts[g_selectedField] = 59;
+        if (g_selectedField < 2) g_selectedField++;
+        g_fieldFresh = true;
+    }
+    ApplyParts(parts);
+}
+static void ToggleStartPause() {
+    if (g_mode == MODE_TIMER) {
+        if (g_alarmRinging) {
+            StopAlarm();
+        } else if (g_timerFinished) {
+            g_timerFinished = false;
+            g_timerRemainingMs = g_timerDurationMs;
+            g_timerSteadyStart = Clock::now();
+            g_timerRunning = g_timerDurationMs > 0;
+        } else if (g_timerRunning) {
+            g_timerRemainingMs = TimerRemainingMs();
+            g_timerRunning = false;
+        } else {
+            if (g_timerRemainingMs <= 0) g_timerRemainingMs = g_timerDurationMs;
+            if (g_timerRemainingMs <= 0) return;
+            g_timerSteadyStart = Clock::now();
+            g_timerRunning = true;
+        }
+        RefreshTimer();
+        SaveState();
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+    if (g_running) {
+        g_accumMs = ElapsedMs();
+        g_running = false;
+    } else {
+        g_steadyStart = Clock::now();
+        g_running = true;
+    }
+    RefreshTimer();
+    SaveState();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+static void AddLap() {
+    if (!g_running) return;
+    g_laps.push_back(ElapsedMs());
+    g_scrollPx = 0;
+    SaveState();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+static void Restart() {
+    if (g_mode == MODE_TIMER) {
+        StopAlarm();
+        g_timerFinished = false;
+        g_timerRemainingMs = g_timerDurationMs;
+        g_timerSteadyStart = Clock::now();
+        g_timerRunning = g_timerDurationMs > 0;
+        RefreshTimer();
+        SaveState();
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+    g_accumMs = 0;
+    g_laps.clear();
+    g_scrollPx = 0;
+    g_steadyStart = Clock::now();
+    g_running = true;
+    RefreshTimer();
+    SaveState();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+static void ResetAll() {
+    if (g_mode == MODE_TIMER) {
+        StopAlarm();
+        g_timerRunning = false;
+        g_timerFinished = false;
+        g_timerRemainingMs = g_timerDurationMs;
+        RefreshTimer();
+        SaveState();
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+    g_running = false;
+    g_accumMs = 0;
+    g_laps.clear();
+    g_scrollPx = 0;
+    RefreshTimer();
+    SaveState();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+static void CopyTime() {
+    std::wstring text = FormatFull(g_mode == MODE_TIMER ? TimerRemainingMs() : ElapsedMs());
+    if (!OpenClipboard(g_hwnd)) return;
+    EmptyClipboard();
+    size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (mem) {
+        void* dst = GlobalLock(mem);
+        memcpy(dst, text.c_str(), bytes);
+        GlobalUnlock(mem);
+        SetClipboardData(CF_UNICODETEXT, mem);
+    }
+    CloseClipboard();
+}
+static std::string WideToUtf8(const std::wstring& w) {
+    if (w.empty()) return "";
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    std::string out(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, &out[0], n, nullptr, nullptr);
+    out.resize(n - 1);
+    return out;
+}
+static void ExportCsv() {
+    if (g_laps.empty()) return;
+    wchar_t file[MAX_PATH] = L"voltas.csv";
+    OPENFILENAMEW ofn = {};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_hwnd;
+    ofn.lpstrFilter = L"Arquivo CSV\0*.csv\0Todos os arquivos\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrDefExt = L"csv";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    if (!GetSaveFileNameW(&ofn)) return;
+    std::ofstream f(file, std::ios::binary | std::ios::trunc);
+    if (!f) return;
+    f << "\xEF\xBB\xBF"; // BOM para o Excel abrir com acentos certos
+    f << "Volta;Tempo da volta;Tempo total\n";
+    for (size_t i = 0; i < g_laps.size(); ++i) {
+        long long lapMs = g_laps[i] - (i ? g_laps[i - 1] : 0);
+        f << (i + 1) << ";" << WideToUtf8(FormatFull(lapMs)) << ";"
+          << WideToUtf8(FormatFull(g_laps[i])) << "\n";
+    }
+}
+static void ApplyAlwaysTop() {
+    if (g_fullscreen) return; // tela cheia ja fica no topo
+    SetWindowPos(g_hwnd, g_alwaysTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+                 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+static void UpdateEffectiveScale(int w, int h) {
+    if (g_fullscreen && g_baseScale > 0) {
+        // a interface cresce junto com a tela, sem esticar os elementos
+        float logicalW = w / g_baseScale, logicalH = h / g_baseScale;
+        float factor = std::min(logicalW / 460.0f, logicalH / 700.0f);
+        factor = std::max(1.0f, std::min(factor, 2.0f));
+        g_scale = g_baseScale * factor;
+    } else {
+        g_scale = g_baseScale;
+    }
+}
+static void ToggleFullscreen() {
+    if (!g_fullscreen) {
+        GetWindowRect(g_hwnd, &g_preFullRect);
+        HMONITOR mon = MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi = {};
+        mi.cbSize = sizeof(mi);
+        if (!GetMonitorInfoW(mon, &mi)) return;
+        g_fullscreen = true;
+        SetWindowPos(g_hwnd, HWND_TOPMOST, mi.rcMonitor.left, mi.rcMonitor.top,
+                     mi.rcMonitor.right - mi.rcMonitor.left,
+                     mi.rcMonitor.bottom - mi.rcMonitor.top,
+                     SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    } else {
+        g_fullscreen = false;
+        g_scale = g_baseScale;
+        SetWindowPos(g_hwnd, g_alwaysTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+                     g_preFullRect.left, g_preFullRect.top,
+                     g_preFullRect.right - g_preFullRect.left,
+                     g_preFullRect.bottom - g_preFullRect.top,
+                     SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    }
+    SaveState();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+static void DoButton(int id) {
+    switch (id) {
+        case BTN_HELP:
+            g_helpOpen = !g_helpOpen;
+            InvalidateRect(g_hwnd, nullptr, FALSE);
+            break;
+        case BTN_HELP_CLOSE:
+            g_helpOpen = false;
+            InvalidateRect(g_hwnd, nullptr, FALSE);
+            break;
+        case BTN_MODE_SW: SetMode(MODE_STOPWATCH); break;
+        case BTN_MODE_TIMER: SetMode(MODE_TIMER); break;
+        case BTN_FIELD_H: case BTN_FIELD_M: case BTN_FIELD_S:
+            g_selectedField = id - BTN_FIELD_H;
+            g_fieldFresh = true;
+            InvalidateRect(g_hwnd, nullptr, FALSE);
+            break;
+        case BTN_ALARM_TOGGLE:
+            g_alarmOn = !g_alarmOn;
+            if (!g_alarmOn && g_alarmRinging) StopAlarm();
+            SaveState();
+            InvalidateRect(g_hwnd, nullptr, FALSE);
+            break;
+        case BTN_TEST_SOUND: StartAlarmSound(false); break;
+        case BTN_MAIN: ToggleStartPause(); break;
+        case BTN_LAP: AddLap(); break;
+        case BTN_RESTART: Restart(); break;
+        case BTN_RESET: ResetAll(); break;
+        case BTN_COPY: CopyTime(); break;
+        case BTN_EXPORT: ExportCsv(); break;
+        case BTN_CLEAR_LAPS:
+            g_laps.clear(); g_scrollPx = 0; SaveState();
+            InvalidateRect(g_hwnd, nullptr, FALSE);
+            break;
+        case BTN_THEME:
+            g_dark = !g_dark; SaveState();
+            InvalidateRect(g_hwnd, nullptr, FALSE);
+            break;
+        case BTN_PIN:
+            g_alwaysTop = !g_alwaysTop; ApplyAlwaysTop(); SaveState();
+            InvalidateRect(g_hwnd, nullptr, FALSE);
+            break;
+        case BTN_FULL: ToggleFullscreen(); break;
+        case BTN_GITHUB:
+            ShellExecuteW(g_hwnd, L"open", L"https://github.com/Felpscripter",
+                          nullptr, nullptr, SW_SHOWNORMAL);
+            break;
+        case BTN_MIN:
+            if (g_fullscreen) ToggleFullscreen();
+            ShowWindow(g_hwnd, SW_MINIMIZE);
+            break;
+        case BTN_CLOSE: PostMessageW(g_hwnd, WM_CLOSE, 0, 0); break;
+    }
+}
+
+// ------------------------------------------------------------- janela ------
+static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT:
+            Paint(hwnd);
+            return 0;
+        case WM_TIMER:
+            if (wp == 1) {
+                if (g_timerRunning && TimerRemainingMs() <= 0) {
+                    FinishTimer();
+                    return 0;
+                }
+                bool currentRunning = g_mode == MODE_TIMER ? g_timerRunning : g_running;
+                if (currentRunning) {
+                    // redesenha so a area do anel/tempo: leve e sem vazamento
+                    RECT rc; GetClientRect(hwnd, &rc);
+                    Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
+                    RECT dirty = {(LONG)L.ring.X - 4, (LONG)L.ring.Y - 4,
+                                  (LONG)L.ring.GetRight() + 4, (LONG)L.ring.GetBottom() + 4};
+                    InvalidateRect(hwnd, &dirty, FALSE);
+                }
+                if (g_alarmRinging && EpochMs() - g_lastFlashMs > 500) {
+                    g_lastFlashMs = EpochMs();
+                    g_flashPhase = !g_flashPhase;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                if ((g_running || g_timerRunning) && EpochMs() - g_lastSaveMs > 1000)
+                    SaveState();
+            }
+            return 0;
+        case WM_MOUSEMOVE: {
+            float x = (float)GET_X_LPARAM(lp), y = (float)GET_Y_LPARAM(lp);
+            RECT rc; GetClientRect(hwnd, &rc);
+            Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
+            int hit = HitButton(L, x, y);
+            if (hit != g_hoverBtn) {
+                g_hoverBtn = hit;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            SetCursor(LoadCursorW(nullptr, (hit != BTN_NONE && ButtonEnabled(hit))
+                                              ? IDC_HAND : IDC_ARROW));
+            if (!g_trackingMouse) {
+                TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
+                TrackMouseEvent(&tme);
+                g_trackingMouse = true;
+            }
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            g_trackingMouse = false;
+            if (g_hoverBtn != BTN_NONE) {
+                g_hoverBtn = BTN_NONE;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        case WM_LBUTTONDOWN: {
+            float x = (float)GET_X_LPARAM(lp), y = (float)GET_Y_LPARAM(lp);
+            RECT rc; GetClientRect(hwnd, &rc);
+            Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
+            if (g_helpOpen && !Inside(L.helpCard, x, y) && !Inside(L.helpBtn, x, y)) {
+                g_helpOpen = false;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            int hit = HitButton(L, x, y);
+            if (hit != BTN_NONE && ButtonEnabled(hit)) {
+                g_pressedBtn = hit;
+                SetCapture(hwnd);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            SetFocus(hwnd);
+            return 0;
+        }
+        case WM_LBUTTONUP: {
+            float x = (float)GET_X_LPARAM(lp), y = (float)GET_Y_LPARAM(lp);
+            RECT rc; GetClientRect(hwnd, &rc);
+            Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
+            int hit = HitButton(L, x, y);
+            int pressed = g_pressedBtn;
+            g_pressedBtn = BTN_NONE;
+            ReleaseCapture();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            if (pressed != BTN_NONE && hit == pressed && ButtonEnabled(pressed)) {
+                DoButton(pressed);
+            }
+            return 0;
+        }
+        case WM_LBUTTONDBLCLK: {
+            float x = (float)GET_X_LPARAM(lp), y = (float)GET_Y_LPARAM(lp);
+            RECT rc; GetClientRect(hwnd, &rc);
+            Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
+            if (Inside(L.ring, x, y)) ToggleFullscreen();
+            return 0;
+        }
+        case WM_MOUSEWHEEL: {
+            if (g_helpOpen) return 0;
+            int delta = GET_WHEEL_DELTA_WPARAM(wp);
+            if (g_mode == MODE_TIMER) {
+                POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                ScreenToClient(hwnd, &pt);
+                RECT rc; GetClientRect(hwnd, &rc);
+                Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
+                for (int i = 0; i < 3; ++i) {
+                    if (Inside(L.fieldRect[i], (float)pt.x, (float)pt.y)) {
+                        g_selectedField = i;
+                        AdjustField(delta > 0 ? 1 : -1);
+                        return 0;
+                    }
+                }
+                return 0;
+            }
+            g_scrollPx -= delta / 120.0f * 48.0f * g_scale;
+            if (g_scrollPx < 0) g_scrollPx = 0;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        case WM_KEYDOWN: {
+            if (lp & (1 << 30)) return 0; // ignora repeticao da tecla
+            if (g_helpOpen) {
+                if (wp == VK_ESCAPE) {
+                    g_helpOpen = false;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else if (wp == VK_F11) {
+                    ToggleFullscreen();
+                }
+                return 0;
+            }
+            bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            if (g_mode == MODE_TIMER && !ctrl) {
+                if (wp >= '0' && wp <= '9') { TypeDigit((int)wp - '0'); return 0; }
+                if (wp >= VK_NUMPAD0 && wp <= VK_NUMPAD9) {
+                    TypeDigit((int)wp - VK_NUMPAD0);
+                    return 0;
+                }
+                switch (wp) {
+                    case VK_TAB:
+                        g_selectedField = (g_selectedField + 1) % 3;
+                        g_fieldFresh = true;
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    case VK_LEFT:
+                        g_selectedField = (g_selectedField + 2) % 3;
+                        g_fieldFresh = true;
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    case VK_RIGHT:
+                        g_selectedField = (g_selectedField + 1) % 3;
+                        g_fieldFresh = true;
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    case VK_UP: AdjustField(1); return 0;
+                    case VK_DOWN: AdjustField(-1); return 0;
+                    case VK_RETURN: ToggleStartPause(); return 0;
+                }
+            }
+            switch (wp) {
+                case VK_SPACE: ToggleStartPause(); break;
+                case 'L': if (g_mode == MODE_STOPWATCH) AddLap(); break;
+                case 'R': Restart(); break;
+                case 'T': DoButton(BTN_THEME); break;
+                case VK_F11: ToggleFullscreen(); break;
+                case VK_ESCAPE: if (g_fullscreen) ToggleFullscreen(); break;
+                case VK_DELETE: ResetAll(); break;
+                case 'C': if (ctrl) CopyTime(); break;
+            }
+            return 0;
+        }
+        case WM_NCHITTEST: {
+            if (g_fullscreen) return HTCLIENT;
+            POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ScreenToClient(hwnd, &pt);
+            RECT rc; GetClientRect(hwnd, &rc);
+            int edge = (int)(6 * g_scale);
+            bool left = pt.x < edge, right = pt.x >= rc.right - edge;
+            bool top = pt.y < edge, bottom = pt.y >= rc.bottom - edge;
+            if (top && left) return HTTOPLEFT;
+            if (top && right) return HTTOPRIGHT;
+            if (bottom && left) return HTBOTTOMLEFT;
+            if (bottom && right) return HTBOTTOMRIGHT;
+            if (left) return HTLEFT;
+            if (right) return HTRIGHT;
+            if (top) return HTTOP;
+            if (bottom) return HTBOTTOM;
+            if (pt.y < 48 * g_scale) {
+                Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
+                int hit = HitButton(L, (float)pt.x, (float)pt.y);
+                if (hit == BTN_NONE) return HTCAPTION; // arrasta pela barra
+            }
+            return HTCLIENT;
+        }
+        case WM_NCLBUTTONDBLCLK:
+            ToggleFullscreen(); // duplo clique na barra alterna tela cheia
+            return 0;
+        case WM_GETMINMAXINFO: {
+            MINMAXINFO* mmi = (MINMAXINFO*)lp;
+            mmi->ptMinTrackSize.x = (LONG)(420 * g_baseScale);
+            mmi->ptMinTrackSize.y = (LONG)(640 * g_baseScale);
+            return 0;
+        }
+        case WM_SIZE:
+            UpdateEffectiveScale(LOWORD(lp), HIWORD(lp));
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        case WM_EXITSIZEMOVE:
+            SaveState();
+            return 0;
+        case WM_DPICHANGED: {
+            g_baseScale = HIWORD(wp) / 96.0f;
+            if (!g_fullscreen) g_scale = g_baseScale;
+            RECT* suggested = (RECT*)lp;
+            SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                         suggested->right - suggested->left,
+                         suggested->bottom - suggested->top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        case WM_CLOSE:
+            StopAlarmSound();
+            SaveState();
+            DestroyWindow(hwnd);
+            return 0;
+        case WM_DESTROY:
+            KillTimer(hwnd, 1);
+            PostQuitMessage(0);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
+    // instancia unica: abrir de novo so traz a janela para frente
+    HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\CronometroFelipeMutex");
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        HWND existing = FindWindowW(L"CronometroFelipeClass", nullptr);
+        if (existing) {
+            ShowWindow(existing, SW_RESTORE);
+            SetForegroundWindow(existing);
+        }
+        return 0;
+    }
+
+    LoadState();
+
+    GdiplusStartupInput gdiInput;
+    ULONG_PTR gdiToken;
+    GdiplusStartup(&gdiToken, &gdiInput, nullptr);
+
+    WNDCLASSW wc = {};
+    wc.style = CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW | CS_DBLCLKS;
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = hInst;
+    wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(1));
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = L"CronometroFelipeClass";
+    RegisterClassW(&wc);
+
+    // DPI inicial (monitor principal)
+    {
+        HDC dc = GetDC(nullptr);
+        g_scale = GetDeviceCaps(dc, LOGPIXELSX) / 96.0f;
+        ReleaseDC(nullptr, dc);
+        if (g_scale <= 0) g_scale = 1.0f;
+        g_baseScale = g_scale;
+    }
+
+    int winW = (int)(460 * g_scale), winH = (int)(700 * g_scale);
+    int winX = CW_USEDEFAULT, winY = CW_USEDEFAULT;
+    if (g_hasSavedRect) {
+        RECT virt = {GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
+                     GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                     GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN)};
+        RECT inter;
+        if (IntersectRect(&inter, &g_savedRect, &virt)) {
+            winX = g_savedRect.left;
+            winY = g_savedRect.top;
+            winW = std::max((int)(g_savedRect.right - g_savedRect.left), (int)(420 * g_scale));
+            winH = std::max((int)(g_savedRect.bottom - g_savedRect.top), (int)(640 * g_scale));
+        }
+    }
+
+    g_hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"Cronômetro",
+                             WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
+                             winX, winY, winW, winH,
+                             nullptr, nullptr, hInst, nullptr);
+    if (!g_hwnd) return 1;
+
+    // cantos arredondados no Windows 11 (ignorado em versoes antigas)
+    {
+        int corner = 2; // DWMWCP_ROUND
+        DwmSetWindowAttribute(g_hwnd, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/,
+                              &corner, sizeof(corner));
+    }
+
+    ApplyAlwaysTop();
+    ShowWindow(g_hwnd, SW_SHOW);
+    UpdateWindow(g_hwnd);
+    SetFocus(g_hwnd);
+    UpdateWindowTitle();
+    RefreshTimer();
+    if (TimerExpiredWhileClosed) FinishTimer();
+
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    if (g_memBmp) { SelectObject(g_memDC, g_memOld); DeleteObject(g_memBmp); }
+    if (g_memDC) DeleteDC(g_memDC);
+    GdiplusShutdown(gdiToken);
+    if (mutex) CloseHandle(mutex);
+    return 0;
+}
