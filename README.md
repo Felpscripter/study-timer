@@ -17,7 +17,7 @@ Keyboard shortcuts are listed in the app, under **Ajuda** (Help) at the top.
 
 Download `StudyTimer-Setup.exe` from the
 [latest release](https://github.com/Felpscripter/study-timer/releases/latest)
-and run it to install. A portable version, `StudyTimer.exe`, is also
+and run it to install. A portable version, `StudyTimer-portable.exe`, is also
 available there and needs no installation.
 
 Windows may show a SmartScreen warning because the app is not signed yet.
