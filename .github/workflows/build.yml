@@ -1,0 +1,52 @@
+name: Build
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-x86-64 nsis python3-pil
+
+      - name: Generate icon
+        run: python3 tools/make_icon.py
+
+      - name: Build Study Timer
+        run: |
+          mkdir -p dist
+          x86_64-w64-mingw32-windres src/app.rc -O coff -o src/app.res
+          x86_64-w64-mingw32-g++ -O2 -std=c++17 -Wall -Wextra -mwindows -static \
+            src/main.cpp src/app.res -o dist/StudyTimer.exe \
+            -lgdiplus -lcomdlg32 -lshell32 -ldwmapi -lwinmm -luser32 -lgdi32 -ladvapi32
+          x86_64-w64-mingw32-strip dist/StudyTimer.exe
+          cp dist/StudyTimer.exe dist/StudyTimer-portable.exe
+
+      - name: Build installer
+        run: makensis -V2 installer.nsi
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum StudyTimer-Setup.exe StudyTimer-portable.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: study-timer-windows
+          path: |
+            dist/StudyTimer-Setup.exe
+            dist/StudyTimer-portable.exe
+            dist/SHA256SUMS.txt
