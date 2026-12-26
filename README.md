@@ -33,13 +33,23 @@ python3 tools/make_icon.py
 mkdir -p dist
 x86_64-w64-mingw32-windres src/app.rc -O coff -o src/app.res
 x86_64-w64-mingw32-g++ -O2 -std=c++17 -mwindows -static \
-  src/main.cpp src/app.res -o dist/Cronometro.exe \
+  src/main.cpp src/app.res -o dist/StudyTimer.exe \
   -lgdiplus -lcomdlg32 -lshell32 -ldwmapi -lwinmm -luser32 -lgdi32 -ladvapi32
 makensis installer.nsi
 ```
 
 The last step is optional and generates the installer,
-`dist/Cronometro-Setup.exe`.
+`dist/StudyTimer-Setup.exe`. Releases are built automatically by
+GitHub Actions from this repository.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io),
+certificate by [SignPath Foundation](https://signpath.org).
+
+- Author: Luiz Felipe Ribeiro
+- Reviewer: Luiz Felipe Ribeiro
+- Approver: Luiz Felipe Ribeiro
 
 ## License
 

@@ -17,12 +17,12 @@ BEGIN
         BLOCK "041604b0"
         BEGIN
             VALUE "CompanyName", "Luiz Felipe Ribeiro"
-            VALUE "FileDescription", "Cronômetro"
+            VALUE "FileDescription", "Study Timer"
             VALUE "FileVersion", "1.3.0.0"
-            VALUE "InternalName", "Cronometro"
+            VALUE "InternalName", "StudyTimer"
             VALUE "LegalCopyright", "© Luiz Felipe Ribeiro"
-            VALUE "OriginalFilename", "Cronometro.exe"
-            VALUE "ProductName", "Cronômetro"
+            VALUE "OriginalFilename", "StudyTimer.exe"
+            VALUE "ProductName", "Study Timer"
             VALUE "ProductVersion", "1.3.0.0"
         END
     END
