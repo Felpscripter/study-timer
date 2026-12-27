@@ -8,10 +8,13 @@ A project I developed to time my study sessions. Currently available for Windows
 - Countdown timer with a duration set by the user
 - Alarm sound when the countdown ends
 - Light and dark themes
+- English and Portuguese interface, following the system language
 - Fullscreen mode
 - The current time is saved, so closing the app does not lose it
 
-Keyboard shortcuts are listed in the app, under **Ajuda** (Help) at the top.
+Keyboard shortcuts are listed in the app, under **Help** at the top.
+The interface follows the Windows language (English or Portuguese) and
+can be switched with the **EN/PT** button.
 
 ## Download
 

@@ -26,20 +26,20 @@ BrandingText "© Luiz Felipe Ribeiro"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 
-!insertmacro MUI_LANGUAGE "PortugueseBR"
+!insertmacro MUI_LANGUAGE "English"
 
-VIProductVersion "1.3.0.0"
+VIProductVersion "1.4.0.0"
 VIAddVersionKey "ProductName" "Study Timer"
 VIAddVersionKey "FileDescription" "Study Timer installer"
 VIAddVersionKey "CompanyName" "Luiz Felipe Ribeiro"
 VIAddVersionKey "LegalCopyright" "© Luiz Felipe Ribeiro"
-VIAddVersionKey "FileVersion" "1.3.0.0"
+VIAddVersionKey "FileVersion" "1.4.0.0"
 
 Section "Study Timer" SecMain
   SetOutPath "$INSTDIR"
   File "dist\StudyTimer.exe"
 
-  ; atalhos
+  ; shortcuts
   CreateShortcut "$DESKTOP\Study Timer.lnk" "$INSTDIR\StudyTimer.exe"
   CreateDirectory "$SMPROGRAMS\Study Timer"
   CreateShortcut "$SMPROGRAMS\Study Timer\Study Timer.lnk" "$INSTDIR\StudyTimer.exe"
@@ -48,9 +48,9 @@ Section "Study Timer" SecMain
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "Software\StudyTimer" "InstallDir" "$INSTDIR"
 
-  ; aparece em Configurações > Aplicativos
+  ; shows up in Settings > Apps
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\StudyTimer" "DisplayName" "Study Timer"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\StudyTimer" "DisplayVersion" "1.3.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\StudyTimer" "DisplayVersion" "1.4.0"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\StudyTimer" "Publisher" "Luiz Felipe Ribeiro"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\StudyTimer" "DisplayIcon" "$INSTDIR\StudyTimer.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\StudyTimer" "UninstallString" "$INSTDIR\Uninstall.exe"
@@ -68,6 +68,6 @@ Section "Uninstall"
   RMDir "$SMPROGRAMS\Study Timer"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\StudyTimer"
   DeleteRegKey HKCU "Software\StudyTimer"
-  ; o estado salvo em %APPDATA%\Cronometro é mantido de propósito:
-  ; reinstalar não apaga tempo, voltas nem tema.
+  ; saved state in %APPDATA%\StudyTimer is kept on purpose:
+  ; reinstalling does not erase time, laps or theme.
 SectionEnd

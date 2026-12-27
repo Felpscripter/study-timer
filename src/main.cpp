@@ -36,6 +36,10 @@ using Clock = std::chrono::steady_clock;
 // ---------------------------------------------------------------- estado ---
 static HWND g_hwnd = nullptr;
 static bool g_dark = true;
+static bool g_pt = false;  // idioma da interface: false=English, true=Portugues
+static const wchar_t* T(const wchar_t* en, const wchar_t* pt) {
+    return g_pt ? pt : en;
+}
 static bool g_running = false;
 static bool g_alwaysTop = false;
 static long long g_accumMs = 0;                 // tempo acumulado (pausado)
@@ -78,7 +82,7 @@ enum BtnId {
     BTN_LAP, BTN_MAIN, BTN_RESTART, BTN_RESET, BTN_EXPORT, BTN_COPY,
     BTN_CLEAR_LAPS, BTN_FULL, BTN_GITHUB,
     BTN_MODE_SW, BTN_MODE_TIMER, BTN_ALARM_TOGGLE, BTN_TEST_SOUND,
-    BTN_FIELD_H, BTN_FIELD_M, BTN_FIELD_S, BTN_HELP, BTN_HELP_CLOSE
+    BTN_FIELD_H, BTN_FIELD_M, BTN_FIELD_S, BTN_HELP, BTN_HELP_CLOSE, BTN_LANG
 };
 static bool g_helpOpen = false;
 static int g_hoverBtn = BTN_NONE;
@@ -171,7 +175,7 @@ static bool TimerExpiredWhileClosed = false;
 static std::wstring StateDir() {
     wchar_t path[MAX_PATH] = {0};
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, path))) {
-        std::wstring dir = std::wstring(path) + L"\\Cronometro";
+        std::wstring dir = std::wstring(path) + L"\\StudyTimer";
         CreateDirectoryW(dir.c_str(), nullptr);
         return dir;
     }
@@ -188,6 +192,7 @@ static void SaveState() {
     if (g_fullscreen) rc = g_preFullRect;
     else if (g_hwnd) GetWindowRect(g_hwnd, &rc);
     f << L"dark=" << (g_dark ? 1 : 0) << L"\n";
+    f << L"lang=" << (g_pt ? L"pt" : L"en") << L"\n";
     f << L"top=" << (g_alwaysTop ? 1 : 0) << L"\n";
     f << L"running=" << (g_running ? 1 : 0) << L"\n";
     f << L"elapsed=" << ElapsedMs() << L"\n";
@@ -220,7 +225,17 @@ static bool SystemPrefersDark() {
 }
 static void LoadState() {
     g_dark = SystemPrefersDark();
+    g_pt = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_PORTUGUESE;
     std::wstring path = StateDir() + L"\\estado.txt";
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        // migra o estado da pasta antiga (Cronometro) sem perder nada
+        wchar_t appdata[MAX_PATH] = {0};
+        if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, appdata))) {
+            std::wstring old = std::wstring(appdata) + L"\\Cronometro\\estado.txt";
+            if (GetFileAttributesW(old.c_str()) != INVALID_FILE_ATTRIBUTES)
+                CopyFileW(old.c_str(), path.c_str(), TRUE);
+        }
+    }
     std::wifstream f(path.c_str());
     if (!f) return;
     std::wstring line;
@@ -234,6 +249,7 @@ static void LoadState() {
         std::wstring val = line.substr(eq + 1);
         try {
             if (key == L"dark") g_dark = std::stoi(val) != 0;
+            else if (key == L"lang") g_pt = (val == L"pt");
             else if (key == L"top") g_alwaysTop = std::stoi(val) != 0;
             else if (key == L"running") wasRunning = std::stoi(val) != 0;
             else if (key == L"elapsed") elapsed = std::stoll(val);
@@ -295,7 +311,7 @@ struct Layout {
     RectF githubLink;
     RectF modeSeg, modeSwBtn, modeTimerBtn;
     RectF fieldRect[3];
-    RectF helpBtn, helpCard, helpCloseBtn;
+    RectF helpBtn, helpCard, helpCloseBtn, langBtn;
     RectF ring;
     RectF lapBtn, mainBtn, restartBtn;
     RectF resetLink, exportLink, copyLink;
@@ -312,6 +328,7 @@ static Layout ComputeLayout(float w, float h) {
     L.pinBtn = RectF(L.fullBtn.X - 4 * s - 36 * s, btnY, 36 * s, btnH);
     L.themeBtn = RectF(L.pinBtn.X - 8 * s - 52 * s, btnY, 52 * s, btnH);
     L.helpBtn = RectF(L.themeBtn.X - 6 * s - 62 * s, btnY, 62 * s, btnH);
+    L.langBtn = RectF(L.helpBtn.X - 6 * s - 44 * s, btnY, 44 * s, btnH);
 
     float segW = 284 * s, segH = 36 * s;
     L.modeSeg = RectF((w - segW) / 2.0f, L.titleH + 8 * s, segW, segH);
@@ -372,6 +389,7 @@ static int HitButton(const Layout& L, float x, float y) {
     }
     if (Inside(L.closeBtn, x, y)) return BTN_CLOSE;
     if (Inside(L.helpBtn, x, y)) return BTN_HELP;
+    if (Inside(L.langBtn, x, y)) return BTN_LANG;
     if (Inside(L.minBtn, x, y)) return BTN_MIN;
     if (Inside(L.fullBtn, x, y)) return BTN_FULL;
     if (Inside(L.pinBtn, x, y)) return BTN_PIN;
@@ -572,16 +590,23 @@ static void Paint(HWND hwnd) {
             SolidBrush iconBrush(pal.text);
             g.FillEllipse(&iconBrush, cx - 1.4f * s, cy - 1.4f * s, 2.8f * s, 2.8f * s);
             FillRound(g, RectF(cx - 3.5f * s, ty - 10.5f * s, 7 * s, 3 * s), 1.5f * s, pal.text);
-            DrawTextIn(g, L"Cronômetro", fTitle, pal.text,
+            DrawTextIn(g, L"Study Timer", fTitle, pal.text,
                        RectF(tx + 24 * s, 0, 160 * s, L.titleH),
                        StringAlignmentNear);
+        }
+        // idioma (EN/PT)
+        {
+            bool hov = g_hoverBtn == BTN_LANG;
+            if (hov) FillRound(g, L.langBtn, 7 * s, pal.hoverBg);
+            DrawTextIn(g, g_pt ? L"PT" : L"EN", fBtn,
+                       hov ? pal.text : pal.secondary, L.langBtn);
         }
         // aba Ajuda
         {
             bool hov = g_hoverBtn == BTN_HELP;
             if (hov || g_helpOpen) FillRound(g, L.helpBtn, 7 * s, pal.hoverBg);
-            DrawTextIn(g, L"Ajuda", fBtn, hov || g_helpOpen ? pal.text : pal.secondary,
-                       L.helpBtn);
+            DrawTextIn(g, T(L"Help", L"Ajuda"), fBtn,
+                       hov || g_helpOpen ? pal.text : pal.secondary, L.helpBtn);
         }
         // botao de tema (pilula)
         {
@@ -645,8 +670,8 @@ static void Paint(HWND hwnd) {
                 DrawTextIn(g, label, fBtn,
                            selected ? pal.primaryText : pal.secondary, r);
             };
-            segBtn(L.modeSwBtn, BTN_MODE_SW, L"Cronômetro", g_mode == MODE_STOPWATCH);
-            segBtn(L.modeTimerBtn, BTN_MODE_TIMER, L"Temporizador", g_mode == MODE_TIMER);
+            segBtn(L.modeSwBtn, BTN_MODE_SW, T(L"Stopwatch", L"Cronômetro"), g_mode == MODE_STOPWATCH);
+            segBtn(L.modeTimerBtn, BTN_MODE_TIMER, T(L"Timer", L"Temporizador"), g_mode == MODE_TIMER);
         }
 
         // ----- anel de progresso -----
@@ -692,16 +717,17 @@ static void Paint(HWND hwnd) {
             Color statusColor = pal.secondary;
             if (g_mode == MODE_TIMER) {
                 if (g_alarmRinging || g_timerFinished) {
-                    status = L"TEMPO ESGOTADO";
+                    status = T(L"TIME IS UP", L"TEMPO ESGOTADO");
                     statusColor = pal.red;
                 } else if (g_timerRunning) {
-                    status = L"CONTANDO";
+                    status = T(L"COUNTING", L"CONTANDO");
                     statusColor = pal.green;
-                } else if (timerLeft != g_timerDurationMs) status = L"PAUSADO";
-                else status = L"PRONTO";
+                } else if (timerLeft != g_timerDurationMs) status = T(L"PAUSED", L"PAUSADO");
+                else status = T(L"READY", L"PRONTO");
             } else {
-                status = g_running ? L"EM ANDAMENTO"
-                         : (elapsed > 0 ? L"PAUSADO" : L"PRONTO");
+                status = g_running ? T(L"RUNNING", L"EM ANDAMENTO")
+                         : (elapsed > 0 ? T(L"PAUSED", L"PAUSADO")
+                                        : T(L"READY", L"PRONTO"));
                 if (g_running) statusColor = pal.green;
             }
             SizeF stSize = Measure(g, status, fSmallSemi);
@@ -735,12 +761,12 @@ static void Paint(HWND hwnd) {
                     std::tm tmv;
                     tmv = *std::localtime(&endT);
                     wchar_t buf[64];
-                    swprintf(buf, 64, L"Termina às %02d:%02d", tmv.tm_hour, tmv.tm_min);
+                    swprintf(buf, 64, T(L"Ends at %02d:%02d", L"Termina às %02d:%02d"), tmv.tm_hour, tmv.tm_min);
                     sub = buf;
                 }
             } else if (!g_laps.empty()) {
                 long long currentLap = elapsed - g_laps.back();
-                sub = L"Volta atual  " + FormatFull(currentLap);
+                sub = std::wstring(T(L"Current lap  ", L"Volta atual  ")) + FormatFull(currentLap);
             }
             DrawTextIn(g, sub, fSmall, pal.secondary,
                        RectF(cx - 150 * s, cy + 36 * s, 300 * s, 20 * s));
@@ -791,19 +817,19 @@ static void Paint(HWND hwnd) {
                        StringAlignmentNear);
         };
         if (g_mode == MODE_TIMER) {
-            drawButton(L.lapBtn, BTN_RESET, L"Zerar", false);
-            std::wstring mainLabel = g_alarmRinging ? L"Parar alarme"
-                : g_timerRunning ? L"Pausar"
-                : (g_timerFinished || timerLeft != g_timerDurationMs) ? L"Continuar"
-                : L"Iniciar";
-            if (g_timerFinished && !g_alarmRinging) mainLabel = L"De novo";
+            drawButton(L.lapBtn, BTN_RESET, T(L"Reset", L"Zerar"), false);
+            std::wstring mainLabel = g_alarmRinging ? T(L"Stop alarm", L"Parar alarme")
+                : g_timerRunning ? T(L"Pause", L"Pausar")
+                : (g_timerFinished || timerLeft != g_timerDurationMs) ? T(L"Resume", L"Continuar")
+                : T(L"Start", L"Iniciar");
+            if (g_timerFinished && !g_alarmRinging) mainLabel = T(L"Again", L"De novo");
             drawButton(L.mainBtn, BTN_MAIN, mainLabel, true);
         } else {
-            drawButton(L.lapBtn, BTN_LAP, L"Volta", false);
+            drawButton(L.lapBtn, BTN_LAP, T(L"Lap", L"Volta"), false);
             drawButton(L.mainBtn, BTN_MAIN,
-                       g_running ? L"Pausar" : (elapsed > 0 ? L"Continuar" : L"Iniciar"), true);
+                       g_running ? T(L"Pause", L"Pausar") : (elapsed > 0 ? T(L"Resume", L"Continuar") : T(L"Start", L"Iniciar")), true);
         }
-        drawButton(L.restartBtn, BTN_RESTART, L"Reiniciar", false);
+        drawButton(L.restartBtn, BTN_RESTART, T(L"Restart", L"Reiniciar"), false);
 
         // ----- links secundarios -----
         auto drawLink = [&](const RectF& r, int id, const std::wstring& label) {
@@ -822,13 +848,13 @@ static void Paint(HWND hwnd) {
         };
         if (g_mode == MODE_TIMER) {
             drawLink(L.resetLink, BTN_ALARM_TOGGLE,
-                     g_alarmOn ? L"Alarme: ligado" : L"Alarme: desligado");
-            drawLink(L.copyLink, BTN_TEST_SOUND, L"Testar som");
-            drawLink(L.exportLink, BTN_COPY, L"Copiar tempo");
+                     g_alarmOn ? T(L"Alarm: on", L"Alarme: ligado") : T(L"Alarm: off", L"Alarme: desligado"));
+            drawLink(L.copyLink, BTN_TEST_SOUND, T(L"Test sound", L"Testar som"));
+            drawLink(L.exportLink, BTN_COPY, T(L"Copy time", L"Copiar tempo"));
         } else {
-            drawLink(L.resetLink, BTN_RESET, L"Zerar");
-            drawLink(L.copyLink, BTN_COPY, L"Copiar tempo");
-            drawLink(L.exportLink, BTN_EXPORT, L"Exportar CSV");
+            drawLink(L.resetLink, BTN_RESET, T(L"Reset", L"Zerar"));
+            drawLink(L.copyLink, BTN_COPY, T(L"Copy time", L"Copiar tempo"));
+            drawLink(L.exportLink, BTN_EXPORT, T(L"Export CSV", L"Exportar CSV"));
         }
 
         // ----- cartao inferior -----
@@ -839,7 +865,7 @@ static void Paint(HWND hwnd) {
                         g_alarmRinging && g_flashPhase ? 2.0f : 1.0f);
             long long dur = g_timerDurationMs;
             long long parts[3] = {dur / 3600000, (dur / 60000) % 60, (dur / 1000) % 60};
-            const wchar_t* labels[3] = {L"horas", L"minutos", L"segundos"};
+            const wchar_t* labels[3] = {T(L"hours", L"horas"), T(L"minutes", L"minutos"), T(L"seconds", L"segundos")};
             bool editable = !g_timerRunning && !g_alarmRinging;
             for (int i = 0; i < 3; ++i) {
                 RectF fr = L.fieldRect[i];
@@ -863,7 +889,7 @@ static void Paint(HWND hwnd) {
             FillRound(g, L.lapsCard, 12 * s, pal.surface);
             StrokeRound(g, L.lapsCard, 12 * s, pal.border);
             float headerH = 40 * s;
-            DrawTextIn(g, L"VOLTAS", fSmallSemi, pal.secondary,
+            DrawTextIn(g, T(L"LAPS", L"VOLTAS"), fSmallSemi, pal.secondary,
                        RectF(L.lapsCard.X + 16 * s, L.lapsCard.Y, 90 * s, headerH),
                        StringAlignmentNear);
             if (!g_laps.empty()) {
@@ -874,7 +900,7 @@ static void Paint(HWND hwnd) {
                 StrokeRound(g, pill, 10 * s, pal.border);
                 DrawTextIn(g, count, fSmallSemi, pal.secondary, pill);
                 bool hov = g_hoverBtn == BTN_CLEAR_LAPS;
-                DrawTextIn(g, L"Limpar", fSmall, hov ? pal.text : pal.secondary,
+                DrawTextIn(g, T(L"Clear", L"Limpar"), fSmall, hov ? pal.text : pal.secondary,
                            L.clearLapsBtn, StringAlignmentFar);
             }
             Pen divPen(pal.border, 1.0f);
@@ -885,7 +911,7 @@ static void Paint(HWND hwnd) {
             float rowsH = L.lapsCard.Height - headerH;
             float rowH = 38 * s;
             if (g_laps.empty()) {
-                DrawTextIn(g, L"Nenhuma volta registrada ainda.", fRow, pal.tertiary,
+                DrawTextIn(g, T(L"No laps recorded yet.", L"Nenhuma volta registrada ainda."), fRow, pal.tertiary,
                            RectF(L.lapsCard.X, rowsTop, L.lapsCard.Width, rowsH));
             } else {
                 // melhor / pior volta
@@ -918,8 +944,8 @@ static void Paint(HWND hwnd) {
                                StringAlignmentNear);
                     Color lapColor = pal.text;
                     std::wstring tag;
-                    if (i == bestIdx) { lapColor = pal.green; tag = L"melhor"; }
-                    else if (i == worstIdx) { lapColor = pal.red; tag = L"pior"; }
+                    if (i == bestIdx) { lapColor = pal.green; tag = T(L"best", L"melhor"); }
+                    else if (i == worstIdx) { lapColor = pal.red; tag = T(L"worst", L"pior"); }
                     DrawTextIn(g, FormatFull(lapMs), fRowSemi, lapColor,
                                RectF(L.lapsCard.X + 70 * s, y, 130 * s, rowH),
                                StringAlignmentNear);
@@ -973,7 +999,7 @@ static void Paint(HWND hwnd) {
             float hx = L.helpCard.X + 24 * s;
             float hw = L.helpCard.Width - 48 * s;
             float y = L.helpCard.Y + 16 * s;
-            DrawTextIn(g, L"Ajuda", fBtn, pal.text,
+            DrawTextIn(g, T(L"Help", L"Ajuda"), fBtn, pal.text,
                        RectF(hx, y, 120 * s, 30 * s), StringAlignmentNear);
             {
                 bool hov = g_hoverBtn == BTN_HELP_CLOSE;
@@ -989,26 +1015,26 @@ static void Paint(HWND hwnd) {
             struct HelpRow { const wchar_t* key; const wchar_t* action; };
             struct HelpSection { const wchar_t* title; HelpRow rows[6]; int count; };
             const HelpSection sections[3] = {
-                {L"CRONÔMETRO", {
-                    {L"Espaço", L"Iniciar / pausar"},
-                    {L"L", L"Marcar volta"},
-                    {L"R", L"Reiniciar"},
-                    {L"Delete", L"Zerar"},
-                    {L"Ctrl + C", L"Copiar o tempo"},
+                {T(L"STOPWATCH", L"CRONÔMETRO"), {
+                    {T(L"Space", L"Espaço"), T(L"Start / pause", L"Iniciar / pausar")},
+                    {L"L", T(L"Record lap", L"Marcar volta")},
+                    {L"R", T(L"Restart", L"Reiniciar")},
+                    {L"Delete", T(L"Reset", L"Zerar")},
+                    {L"Ctrl + C", T(L"Copy the time", L"Copiar o tempo")},
                 }, 5},
-                {L"TEMPORIZADOR", {
-                    {L"Espaço / Enter", L"Iniciar / pausar / parar o alarme"},
-                    {L"0–9", L"Digitar a duração nos campos"},
-                    {L"Tab / ← →", L"Trocar de campo"},
-                    {L"↑ ↓ / roda", L"Ajustar o campo selecionado"},
-                    {L"R", L"Reiniciar a contagem"},
-                    {L"Delete", L"Zerar"},
+                {T(L"TIMER", L"TEMPORIZADOR"), {
+                    {T(L"Space / Enter", L"Espaço / Enter"), T(L"Start / pause / stop the alarm", L"Iniciar / pausar / parar o alarme")},
+                    {L"0–9", T(L"Type the duration in the fields", L"Digitar a duração nos campos")},
+                    {L"Tab / ← →", T(L"Switch field", L"Trocar de campo")},
+                    {T(L"↑ ↓ / wheel", L"↑ ↓ / roda"), T(L"Adjust the selected field", L"Ajustar o campo selecionado")},
+                    {L"R", T(L"Restart the countdown", L"Reiniciar a contagem")},
+                    {L"Delete", T(L"Reset", L"Zerar")},
                 }, 6},
-                {L"GERAL", {
-                    {L"T", L"Tema claro / escuro"},
-                    {L"F11", L"Tela cheia"},
-                    {L"Esc", L"Sair da tela cheia / fechar a ajuda"},
-                    {L"Duplo clique", L"Tela cheia (no relógio ou na barra)"},
+                {T(L"GENERAL", L"GERAL"), {
+                    {L"T", T(L"Light / dark theme", L"Tema claro / escuro")},
+                    {L"F11", T(L"Fullscreen", L"Tela cheia")},
+                    {L"Esc", T(L"Exit fullscreen / close help", L"Sair da tela cheia / fechar a ajuda")},
+                    {T(L"Double click", L"Duplo clique"), T(L"Fullscreen (on the clock or the bar)", L"Tela cheia (no relógio ou na barra)")},
                 }, 4},
             };
             for (const HelpSection& section : sections) {
@@ -1124,7 +1150,7 @@ static void RefreshTimer() {
     else KillTimer(g_hwnd, 1);
 }
 static void UpdateWindowTitle() {
-    SetWindowTextW(g_hwnd, g_mode == MODE_TIMER ? L"Temporizador" : L"Cronômetro");
+    SetWindowTextW(g_hwnd, L"Study Timer");
 }
 static void SetMode(int mode) {
     g_mode = mode;
@@ -1309,11 +1335,13 @@ static std::string WideToUtf8(const std::wstring& w) {
 }
 static void ExportCsv() {
     if (g_laps.empty()) return;
-    wchar_t file[MAX_PATH] = L"voltas.csv";
+    wchar_t file[MAX_PATH] = L"laps.csv";
+    if (g_pt) wcscpy_s(file, L"voltas.csv");
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = g_hwnd;
-    ofn.lpstrFilter = L"Arquivo CSV\0*.csv\0Todos os arquivos\0*.*\0";
+    ofn.lpstrFilter = g_pt ? L"Arquivo CSV\0*.csv\0Todos os arquivos\0*.*\0"
+                           : L"CSV file\0*.csv\0All files\0*.*\0";
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH;
     ofn.lpstrDefExt = L"csv";
@@ -1322,7 +1350,7 @@ static void ExportCsv() {
     std::ofstream f(file, std::ios::binary | std::ios::trunc);
     if (!f) return;
     f << "\xEF\xBB\xBF"; // BOM para o Excel abrir com acentos certos
-    f << "Volta;Tempo da volta;Tempo total\n";
+    f << (g_pt ? "Volta;Tempo da volta;Tempo total\n" : "Lap;Lap time;Total time\n");
     for (size_t i = 0; i < g_laps.size(); ++i) {
         long long lapMs = g_laps[i] - (i ? g_laps[i - 1] : 0);
         f << (i + 1) << ";" << WideToUtf8(FormatFull(lapMs)) << ";"
@@ -1401,6 +1429,10 @@ static void DoButton(int id) {
         case BTN_EXPORT: ExportCsv(); break;
         case BTN_CLEAR_LAPS:
             g_laps.clear(); g_scrollPx = 0; SaveState();
+            InvalidateRect(g_hwnd, nullptr, FALSE);
+            break;
+        case BTN_LANG:
+            g_pt = !g_pt; SaveState();
             InvalidateRect(g_hwnd, nullptr, FALSE);
             break;
         case BTN_THEME:
@@ -1658,9 +1690,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     // instancia unica: abrir de novo so traz a janela para frente
-    HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\CronometroFelipeMutex");
+    HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\StudyTimerFelipeMutex");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        HWND existing = FindWindowW(L"CronometroFelipeClass", nullptr);
+        HWND existing = FindWindowW(L"StudyTimerFelipeClass", nullptr);
         if (existing) {
             ShowWindow(existing, SW_RESTORE);
             SetForegroundWindow(existing);
@@ -1680,7 +1712,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     wc.hInstance = hInst;
     wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(1));
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.lpszClassName = L"CronometroFelipeClass";
+    wc.lpszClassName = L"StudyTimerFelipeClass";
     RegisterClassW(&wc);
 
     // DPI inicial (monitor principal)
@@ -1707,7 +1739,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
         }
     }
 
-    g_hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"Cronômetro",
+    g_hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"Study Timer",
                              WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
                              winX, winY, winW, winH,
                              nullptr, nullptr, hInst, nullptr);
