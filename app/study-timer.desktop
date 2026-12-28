@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Study Timer
+GenericName=Stopwatch and Timer
+Comment=Stopwatch and countdown timer for study sessions
+Comment[pt_BR]=Cronômetro e temporizador para sessões de estudo
+Exec=study-timer
+Icon=study-timer
+Terminal=false
+Categories=Utility;Clock;
+Keywords=stopwatch;timer;study;countdown;
+StartupWMClass=study-timer

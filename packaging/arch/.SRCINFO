@@ -1,0 +1,15 @@
+pkgbase = study-timer
+	pkgdesc = Stopwatch and countdown timer for study sessions
+	pkgver = 1.5.0
+	pkgrel = 1
+	url = https://github.com/Felpscripter/study-timer
+	arch = x86_64
+	license = MIT
+	makedepends = cmake
+	makedepends = ninja
+	depends = qt6-base
+	depends = qt6-multimedia
+	source = study-timer-1.5.0.tar.gz::https://github.com/Felpscripter/study-timer/archive/refs/tags/v1.5.0.tar.gz
+	sha256sums = SKIP
+
+pkgname = study-timer
