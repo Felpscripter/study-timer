@@ -1,4 +1,4 @@
-// Study Timer - cross-platform (Qt 6 Widgets), version 1.5.0
+// Study Timer - cross-platform (Qt 6 Widgets), version 1.5.1
 // Stopwatch + countdown timer by Luiz Felipe Ribeiro (@Felpscripter).
 // Minimalist monochrome design, light/dark themes, English/Portuguese.
 // State is saved on disk so closing the app never loses time, laps or theme.
@@ -116,13 +116,13 @@ enum BtnId {
     BTN_RESTART, BTN_RESET, BTN_EXPORT, BTN_COPY, BTN_CLEAR_LAPS,
     BTN_GITHUB, BTN_MODE_SW, BTN_MODE_TIMER, BTN_ALARM_TOGGLE,
     BTN_TEST_SOUND, BTN_FIELD_H, BTN_FIELD_M, BTN_FIELD_S,
-    BTN_HELP, BTN_HELP_CLOSE, BTN_LANG
+    BTN_HELP, BTN_HELP_CLOSE, BTN_LANG, BTN_CLOSE
 };
 enum AppMode { MODE_STOPWATCH = 0, MODE_TIMER = 1 };
 
 struct Layout {
     qreal pad, titleH;
-    QRectF themeBtn, pinBtn, fullBtn, helpBtn, langBtn, githubLink;
+    QRectF themeBtn, pinBtn, fullBtn, closeBtn, helpBtn, langBtn, githubLink;
     QRectF modeSeg, modeSwBtn, modeTimerBtn, ring;
     QRectF lapBtn, mainBtn, restartBtn;
     QRectF resetLink, copyLink, exportLink;
@@ -195,7 +195,8 @@ protected:
         Layout L;
         L.pad = 24 * s; L.titleH = 48 * s;
         qreal btnY = 10 * s, btnH = 28 * s;
-        L.fullBtn  = QRectF(w - 12 * s - 36 * s, btnY, 36 * s, btnH);
+        L.closeBtn = QRectF(w - 12 * s - 36 * s, btnY, 36 * s, btnH);
+        L.fullBtn  = QRectF(L.closeBtn.x() - 4 * s - 36 * s, btnY, 36 * s, btnH);
         L.pinBtn   = QRectF(L.fullBtn.x() - 4 * s - 36 * s, btnY, 36 * s, btnH);
         L.themeBtn = QRectF(L.pinBtn.x() - 8 * s - 52 * s, btnY, 52 * s, btnH);
         L.helpBtn  = QRectF(L.themeBtn.x() - 6 * s - 62 * s, btnY, 62 * s, btnH);
@@ -256,6 +257,7 @@ protected:
         }
         if (in(L.helpBtn)) return BTN_HELP;
         if (in(L.langBtn)) return BTN_LANG;
+        if (in(L.closeBtn)) return BTN_CLOSE;
         if (in(L.fullBtn)) return BTN_FULL;
         if (in(L.pinBtn)) return BTN_PIN;
         if (in(L.themeBtn)) return BTN_THEME;
@@ -409,9 +411,12 @@ protected:
         }
         // pin + fullscreen icons
         auto iconBtn = [&](const QRectF& r, int id) {
-            if (m_hover == id) fillRound(g, r, 7 * s, pal.hoverBg);
+            if (m_hover == id)
+                fillRound(g, r, 7 * s,
+                          id == BTN_CLOSE ? QColor(232, 17, 35) : pal.hoverBg);
             QPointF c = r.center();
-            QColor fg = pal.secondary;
+            QColor fg = (id == BTN_CLOSE && m_hover == id) ? QColor(255, 255, 255)
+                                                           : pal.secondary;
             QPen pen(fg, 1.6 * s, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
             if (id == BTN_PIN) {
                 QPolygonF pts;
@@ -427,6 +432,11 @@ protected:
                 }
                 g.setPen(m_alwaysTop ? QPen(pal.text, 1.6 * s) : pen);
                 g.drawLine(c + QPointF(0, 4 * s), c + QPointF(0, 8 * s));
+            } else if (id == BTN_CLOSE) {
+                g.setPen(pen);
+                qreal a = 5.5 * s;
+                g.drawLine(c + QPointF(-a, -a), c + QPointF(a, a));
+                g.drawLine(c + QPointF(a, -a), c + QPointF(-a, a));
             } else {
                 g.setPen(pen); g.setBrush(Qt::NoBrush);
                 qreal a = 6.5 * s, b = 2.5 * s, in = isFullScreen() ? 2 * s : 0;
@@ -441,6 +451,7 @@ protected:
         };
         iconBtn(L.pinBtn, BTN_PIN);
         iconBtn(L.fullBtn, BTN_FULL);
+        iconBtn(L.closeBtn, BTN_CLOSE);
 
         // mode selector
         fillRound(g, L.modeSeg, L.modeSeg.height() / 2, pal.surface);
@@ -1192,6 +1203,7 @@ protected:
                 break;
             }
             case BTN_FULL: toggleFullscreen(); break;
+            case BTN_CLOSE: close(); break;
             case BTN_GITHUB:
                 QDesktopServices::openUrl(
                     QUrl(QStringLiteral("https://github.com/Felpscripter")));
@@ -1333,7 +1345,7 @@ int main(int argc, char* argv[]) {
     QApplication::setApplicationName(QStringLiteral("study-timer"));
     QApplication::setApplicationDisplayName(QStringLiteral("Study Timer"));
     QApplication::setOrganizationName(QStringLiteral("Felpscripter"));
-    QApplication::setApplicationVersion(QStringLiteral("1.5.0"));
+    QApplication::setApplicationVersion(QStringLiteral("1.5.1"));
 
     QStringList args = app.arguments();
     int shotIdx = args.indexOf(QStringLiteral("--screenshot"));
