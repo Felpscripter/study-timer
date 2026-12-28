@@ -6,6 +6,7 @@ A project I developed to time my study sessions. Available for Windows and Linux
 
 - Stopwatch with laps
 - Countdown timer with a duration set by the user
+- Pomodoro mode with focus and break cycles
 - Alarm sound when the countdown ends
 - Light and dark themes
 - English and Portuguese interface, following the system language

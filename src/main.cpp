@@ -54,8 +54,9 @@ static RECT g_savedRect = {0, 0, 0, 0};
 static bool g_hasSavedRect = false;
 static long long g_lastSaveMs = 0;
 
-// modo temporizador (contagem regressiva)
-enum AppMode { MODE_STOPWATCH = 0, MODE_TIMER = 1 };
+// modo temporizador (contagem regressiva) e pomodoro
+enum AppMode { MODE_STOPWATCH = 0, MODE_TIMER = 1, MODE_POMODORO = 2 };
+enum PomoPhase { PHASE_FOCUS = 0, PHASE_BREAK = 1, PHASE_LONG_BREAK = 2 };
 static int g_mode = MODE_STOPWATCH;
 static long long g_timerDurationMs = 25LL * 60 * 1000;  // padrao: 25 min
 static long long g_timerRemainingMs = 25LL * 60 * 1000; // restante (pausado)
@@ -68,6 +69,14 @@ static bool g_flashPhase = false;
 static long long g_lastFlashMs = 0;
 static int g_selectedField = 1;   // 0=horas 1=minutos 2=segundos
 static bool g_fieldFresh = true;  // proximo digito substitui o valor
+static int g_pomoFocusMin = 25, g_pomoBreakMin = 5;
+static int g_pomoPhase = PHASE_FOCUS, g_pomoCycle = 1;
+static long long g_pomoRemainingMs = 25LL * 60 * 1000;
+static bool g_pomoRunning = false;
+static Clock::time_point g_pomoSteadyStart;
+static int g_pomoSelectedField = 0;
+static bool g_pomoFieldFresh = true;
+static bool g_pomoInfoOpen = false;
 static std::atomic<bool> g_alarmStop{false};
 static std::atomic<bool> g_alarmPlaying{false};
 
@@ -82,7 +91,9 @@ enum BtnId {
     BTN_LAP, BTN_MAIN, BTN_RESTART, BTN_RESET, BTN_EXPORT, BTN_COPY,
     BTN_CLEAR_LAPS, BTN_FULL, BTN_GITHUB,
     BTN_MODE_SW, BTN_MODE_TIMER, BTN_ALARM_TOGGLE, BTN_TEST_SOUND,
-    BTN_FIELD_H, BTN_FIELD_M, BTN_FIELD_S, BTN_HELP, BTN_HELP_CLOSE, BTN_LANG
+    BTN_FIELD_H, BTN_FIELD_M, BTN_FIELD_S, BTN_HELP, BTN_HELP_CLOSE, BTN_LANG,
+    BTN_MODE_POMO, BTN_SKIP, BTN_POMO_FIELD_FOCUS, BTN_POMO_FIELD_BREAK,
+    BTN_POMO_INFO, BTN_POMO_INFO_CLOSE
 };
 static bool g_helpOpen = false;
 static int g_hoverBtn = BTN_NONE;
@@ -170,6 +181,30 @@ static long long TimerRemainingMs() {
     return left < 0 ? 0 : left;
 }
 static bool TimerExpiredWhileClosed = false;
+static long long PomoPhaseDurationMs() {
+    int minutes = g_pomoPhase == PHASE_FOCUS ? g_pomoFocusMin
+                  : g_pomoPhase == PHASE_BREAK ? g_pomoBreakMin : 15;
+    return (long long)minutes * 60 * 1000;
+}
+static long long PomoRemainingMs() {
+    if (!g_pomoRunning) return g_pomoRemainingMs < 0 ? 0 : g_pomoRemainingMs;
+    long long used = std::chrono::duration_cast<std::chrono::milliseconds>(
+                         Clock::now() - g_pomoSteadyStart).count();
+    long long left = g_pomoRemainingMs - used;
+    return left < 0 ? 0 : left;
+}
+static void PomoAdvancePhase() {
+    if (g_pomoPhase == PHASE_FOCUS)
+        g_pomoPhase = g_pomoCycle >= 4 ? PHASE_LONG_BREAK : PHASE_BREAK;
+    else if (g_pomoPhase == PHASE_BREAK) {
+        g_pomoCycle = std::min(4, g_pomoCycle + 1);
+        g_pomoPhase = PHASE_FOCUS;
+    } else {
+        g_pomoCycle = 1;
+        g_pomoPhase = PHASE_FOCUS;
+    }
+    g_pomoRemainingMs = PomoPhaseDurationMs();
+}
 
 // ------------------------------------------------------------ persistencia -
 static std::wstring StateDir() {
@@ -204,6 +239,12 @@ static void SaveState() {
     f << L"timerRunning=" << (g_timerRunning ? 1 : 0) << L"\n";
     f << L"timerFinished=" << (g_timerFinished ? 1 : 0) << L"\n";
     f << L"alarmOn=" << (g_alarmOn ? 1 : 0) << L"\n";
+    f << L"pomoFocus=" << g_pomoFocusMin << L"\n";
+    f << L"pomoBreak=" << g_pomoBreakMin << L"\n";
+    f << L"pomoPhase=" << g_pomoPhase << L"\n";
+    f << L"pomoCycle=" << g_pomoCycle << L"\n";
+    f << L"pomoRemaining=" << PomoRemainingMs() << L"\n";
+    f << L"pomoRunning=" << (g_pomoRunning ? 1 : 0) << L"\n";
     f << L"laps=";
     for (size_t i = 0; i < g_laps.size(); ++i) {
         if (i) f << L",";
@@ -242,6 +283,7 @@ static void LoadState() {
     long long elapsed = 0, savedAt = 0;
     bool wasRunning = false;
     bool timerWasRunning = false;
+    bool pomoWasRunning = false;
     while (std::getline(f, line)) {
         size_t eq = line.find(L'=');
         if (eq == std::wstring::npos) continue;
@@ -254,7 +296,15 @@ static void LoadState() {
             else if (key == L"running") wasRunning = std::stoi(val) != 0;
             else if (key == L"elapsed") elapsed = std::stoll(val);
             else if (key == L"savedAt") savedAt = std::stoll(val);
-            else if (key == L"mode") g_mode = std::stoi(val) == 1 ? MODE_TIMER : MODE_STOPWATCH;
+            else if (key == L"mode")
+                g_mode = std::stoi(val) == 1 ? MODE_TIMER
+                         : std::stoi(val) == 2 ? MODE_POMODORO : MODE_STOPWATCH;
+            else if (key == L"pomoFocus") g_pomoFocusMin = std::max(1, std::min(99, std::stoi(val)));
+            else if (key == L"pomoBreak") g_pomoBreakMin = std::max(1, std::min(99, std::stoi(val)));
+            else if (key == L"pomoPhase") g_pomoPhase = std::max(0, std::min(2, std::stoi(val)));
+            else if (key == L"pomoCycle") g_pomoCycle = std::max(1, std::min(4, std::stoi(val)));
+            else if (key == L"pomoRemaining") g_pomoRemainingMs = std::stoll(val);
+            else if (key == L"pomoRunning") pomoWasRunning = std::stoi(val) != 0;
             else if (key == L"timerDuration") g_timerDurationMs = std::stoll(val);
             else if (key == L"timerRemaining") g_timerRemainingMs = std::stoll(val);
             else if (key == L"timerRunning") timerWasRunning = std::stoi(val) != 0;
@@ -302,6 +352,25 @@ static void LoadState() {
         }
     }
     if (g_timerRemainingMs < 0) g_timerRemainingMs = 0;
+    g_pomoRemainingMs = std::max(0LL, std::min(g_pomoRemainingMs,
+                                               PomoPhaseDurationMs()));
+    if (pomoWasRunning && savedAt > 0) {
+        long long extra = std::max(0LL, EpochMs() - savedAt);
+        g_pomoRunning = true;
+        // atravessa as fases que passaram com o programa fechado
+        for (int guard = 0; guard < 10000 && extra >= g_pomoRemainingMs; ++guard) {
+            extra -= g_pomoRemainingMs;
+            PomoAdvancePhase();
+            if (extra == 0) { // terminou exato: pausa na fronteira
+                g_pomoRunning = false;
+                break;
+            }
+        }
+        if (g_pomoRunning) {
+            g_pomoRemainingMs -= extra;
+            g_pomoSteadyStart = Clock::now();
+        }
+    }
 }
 
 // ---------------------------------------------------------------- layout ---
@@ -309,11 +378,13 @@ struct Layout {
     float w, h, pad, titleH;
     RectF themeBtn, pinBtn, fullBtn, minBtn, closeBtn;
     RectF githubLink;
-    RectF modeSeg, modeSwBtn, modeTimerBtn;
+    RectF modeSeg, modeSwBtn, modeTimerBtn, modePomoBtn;
     RectF fieldRect[3];
+    RectF pomoFieldRect[2];
+    RectF pomoInfoLink, pomoInfoCard, pomoInfoCloseBtn;
     RectF helpBtn, helpCard, helpCloseBtn, langBtn;
     RectF ring;
-    RectF lapBtn, mainBtn, restartBtn;
+    RectF lapBtn, mainBtn, restartBtn, skipBtn;
     RectF resetLink, exportLink, copyLink;
     RectF lapsCard, clearLapsBtn;
 };
@@ -330,11 +401,15 @@ static Layout ComputeLayout(float w, float h) {
     L.helpBtn = RectF(L.themeBtn.X - 6 * s - 62 * s, btnY, 62 * s, btnH);
     L.langBtn = RectF(L.helpBtn.X - 6 * s - 44 * s, btnY, 44 * s, btnH);
 
-    float segW = 284 * s, segH = 36 * s;
+    float segW = std::min(392 * s, w - 48 * s), segH = 36 * s;
     L.modeSeg = RectF((w - segW) / 2.0f, L.titleH + 8 * s, segW, segH);
-    L.modeSwBtn = RectF(L.modeSeg.X + 3 * s, L.modeSeg.Y + 3 * s, segW / 2 - 4 * s, segH - 6 * s);
-    L.modeTimerBtn = RectF(L.modeSeg.X + segW / 2 + 1 * s, L.modeSeg.Y + 3 * s,
-                           segW / 2 - 4 * s, segH - 6 * s);
+    float segBtnW = (segW - 8 * s) / 3;
+    L.modeSwBtn = RectF(L.modeSeg.X + 3 * s, L.modeSeg.Y + 3 * s,
+                        segBtnW, segH - 6 * s);
+    L.modeTimerBtn = RectF(L.modeSwBtn.GetRight() + 1 * s, L.modeSeg.Y + 3 * s,
+                           segBtnW, segH - 6 * s);
+    L.modePomoBtn = RectF(L.modeTimerBtn.GetRight() + 1 * s, L.modeSeg.Y + 3 * s,
+                          segBtnW, segH - 6 * s);
 
     float ringD = std::min(w - 120 * s, 272 * s);
     ringD = std::max(ringD, 190 * s);
@@ -343,12 +418,22 @@ static Layout ComputeLayout(float w, float h) {
 
     float btnsY = ringTop + ringD + 24 * s;
     float bh = 44 * s;
-    float mainW = 142 * s, sideW = 98 * s, gap = 10 * s;
-    float totalW = sideW * 2 + mainW + gap * 2;
-    float x = (w - totalW) / 2.0f;
-    L.lapBtn = RectF(x, btnsY, sideW, bh);
-    L.mainBtn = RectF(x + sideW + gap, btnsY, mainW, bh);
-    L.restartBtn = RectF(x + sideW + gap + mainW + gap, btnsY, sideW, bh);
+    if (g_mode == MODE_POMODORO) {
+        float mainW = 128 * s, sideW = 78 * s, gap = 8 * s;
+        float x = (w - (sideW * 3 + mainW + gap * 3)) / 2.0f;
+        L.lapBtn = RectF(x, btnsY, sideW, bh);
+        L.mainBtn = RectF(x + sideW + gap, btnsY, mainW, bh);
+        L.restartBtn = RectF(L.mainBtn.GetRight() + gap, btnsY, sideW, bh);
+        L.skipBtn = RectF(L.restartBtn.GetRight() + gap, btnsY, sideW, bh);
+    } else {
+        float mainW = 142 * s, sideW = 98 * s, gap = 10 * s;
+        float totalW = sideW * 2 + mainW + gap * 2;
+        float x = (w - totalW) / 2.0f;
+        L.lapBtn = RectF(x, btnsY, sideW, bh);
+        L.mainBtn = RectF(x + sideW + gap, btnsY, mainW, bh);
+        L.restartBtn = RectF(x + sideW + gap + mainW + gap, btnsY, sideW, bh);
+        L.skipBtn = RectF(0, 0, 0, 0);
+    }
 
     float linksY = btnsY + bh + 8 * s;
     float linkW = 104 * s, linkH = 26 * s;
@@ -370,8 +455,21 @@ static Layout ComputeLayout(float w, float h) {
         for (int i = 0; i < 3; ++i) {
             L.fieldRect[i] = RectF(fx + i * (fieldW + colonW), fy, fieldW, fieldH);
         }
+        float pfx = (w - (fieldW * 2 + 28 * s)) / 2.0f;
+        for (int i = 0; i < 2; ++i) {
+            L.pomoFieldRect[i] = RectF(pfx + i * (fieldW + 28 * s), fy - 22 * s,
+                                       fieldW, fieldH);
+        }
+        L.pomoInfoLink = RectF((w - 220 * s) / 2.0f,
+                               L.pomoFieldRect[0].GetBottom() + 52 * s,
+                               220 * s, 22 * s);
+        float infoW = std::min(392 * s, w - 40 * s);
+        float infoH = std::min(470 * s, h - 40 * s);
+        L.pomoInfoCard = RectF((w - infoW) / 2.0f, (h - infoH) / 2.0f, infoW, infoH);
+        L.pomoInfoCloseBtn = RectF(L.pomoInfoCard.GetRight() - 44 * s,
+                                   L.pomoInfoCard.Y + 10 * s, 34 * s, 30 * s);
         float helpW = std::min(384 * s, w - 40 * s);
-        float helpH = std::min(520 * s, h - 40 * s);
+        float helpH = std::min(600 * s, h - 40 * s);
         L.helpCard = RectF((w - helpW) / 2.0f, (h - helpH) / 2.0f, helpW, helpH);
         L.helpCloseBtn = RectF(L.helpCard.GetRight() - 44 * s, L.helpCard.Y + 10 * s,
                                34 * s, 30 * s);
@@ -387,6 +485,10 @@ static int HitButton(const Layout& L, float x, float y) {
         if (Inside(L.helpBtn, x, y)) return BTN_HELP;
         return BTN_NONE;
     }
+    if (g_pomoInfoOpen) {
+        if (Inside(L.pomoInfoCloseBtn, x, y)) return BTN_POMO_INFO_CLOSE;
+        return BTN_NONE;
+    }
     if (Inside(L.closeBtn, x, y)) return BTN_CLOSE;
     if (Inside(L.helpBtn, x, y)) return BTN_HELP;
     if (Inside(L.langBtn, x, y)) return BTN_LANG;
@@ -396,10 +498,19 @@ static int HitButton(const Layout& L, float x, float y) {
     if (Inside(L.themeBtn, x, y)) return BTN_THEME;
     if (Inside(L.modeSwBtn, x, y)) return BTN_MODE_SW;
     if (Inside(L.modeTimerBtn, x, y)) return BTN_MODE_TIMER;
+    if (Inside(L.modePomoBtn, x, y)) return BTN_MODE_POMO;
     if (Inside(L.mainBtn, x, y)) return BTN_MAIN;
-    if (Inside(L.lapBtn, x, y)) return g_mode == MODE_TIMER ? BTN_RESET : BTN_LAP;
+    if (Inside(L.lapBtn, x, y)) return g_mode == MODE_STOPWATCH ? BTN_LAP : BTN_RESET;
     if (Inside(L.restartBtn, x, y)) return BTN_RESTART;
-    if (g_mode == MODE_TIMER) {
+    if (g_mode == MODE_POMODORO) {
+        if (Inside(L.skipBtn, x, y)) return BTN_SKIP;
+        for (int i = 0; i < 2; ++i)
+            if (Inside(L.pomoFieldRect[i], x, y)) return BTN_POMO_FIELD_FOCUS + i;
+        if (Inside(L.resetLink, x, y)) return BTN_ALARM_TOGGLE;
+        if (Inside(L.copyLink, x, y)) return BTN_TEST_SOUND;
+        if (Inside(L.exportLink, x, y)) return BTN_COPY;
+        if (Inside(L.pomoInfoLink, x, y)) return BTN_POMO_INFO;
+    } else if (g_mode == MODE_TIMER) {
         for (int i = 0; i < 3; ++i)
             if (Inside(L.fieldRect[i], x, y)) return BTN_FIELD_H + i;
         if (Inside(L.resetLink, x, y)) return BTN_ALARM_TOGGLE;
@@ -418,15 +529,22 @@ static bool ButtonEnabled(int id) {
     switch (id) {
         case BTN_LAP: return g_running;
         case BTN_RESET:
+            if (g_mode == MODE_POMODORO)
+                return g_pomoRunning || g_pomoPhase != PHASE_FOCUS ||
+                       g_pomoCycle != 1 ||
+                       PomoRemainingMs() != PomoPhaseDurationMs();
             if (g_mode == MODE_TIMER)
                 return g_alarmRinging || g_timerFinished ||
                        TimerRemainingMs() != g_timerDurationMs;
             return ElapsedMs() > 0 || !g_laps.empty();
         case BTN_EXPORT: return !g_laps.empty();
         case BTN_COPY:
+            if (g_mode == MODE_POMODORO) return PomoRemainingMs() > 0;
             return g_mode == MODE_TIMER ? TimerRemainingMs() > 0 : ElapsedMs() > 0;
         case BTN_FIELD_H: case BTN_FIELD_M: case BTN_FIELD_S:
             return !g_timerRunning && !g_alarmRinging;
+        case BTN_POMO_FIELD_FOCUS: case BTN_POMO_FIELD_BREAK:
+            return !g_pomoRunning;
         case BTN_MAIN:
             return g_mode == MODE_TIMER
                        ? (g_alarmRinging || g_timerDurationMs > 0)
@@ -483,6 +601,16 @@ static SizeF Measure(Graphics& g, const std::wstring& text, Font* font) {
     RectF bounds;
     g.MeasureString(text.c_str(), -1, font, PointF(0, 0), &bounds);
     return SizeF(bounds.Width, bounds.Height);
+}
+static float MeasureWrappedHeight(Graphics& g, const std::wstring& text,
+                                  Font* font, float width) {
+    RectF bounds;
+    StringFormat fmt;
+    fmt.SetAlignment(StringAlignmentNear);
+    fmt.SetLineAlignment(StringAlignmentNear);
+    g.MeasureString(text.c_str(), -1, font, RectF(0, 0, width, 1000), &fmt,
+                    &bounds);
+    return bounds.Height;
 }
 
 static void DrawSun(Graphics& g, float cx, float cy, float r, const Color& c) {
@@ -543,7 +671,9 @@ static void Paint(HWND hwnd) {
     Layout L = ComputeLayout((float)w, (float)h);
     long long elapsed = ElapsedMs();
     long long timerLeft = TimerRemainingMs();
-    long long displayMs = (g_mode == MODE_TIMER) ? timerLeft : elapsed;
+    long long pomoLeft = PomoRemainingMs();
+    long long displayMs = (g_mode == MODE_TIMER) ? timerLeft
+                          : (g_mode == MODE_POMODORO) ? pomoLeft : elapsed;
 
     {
         Graphics g(g_memDC);
@@ -672,6 +802,7 @@ static void Paint(HWND hwnd) {
             };
             segBtn(L.modeSwBtn, BTN_MODE_SW, T(L"Stopwatch", L"Cronômetro"), g_mode == MODE_STOPWATCH);
             segBtn(L.modeTimerBtn, BTN_MODE_TIMER, T(L"Timer", L"Temporizador"), g_mode == MODE_TIMER);
+            segBtn(L.modePomoBtn, BTN_MODE_POMO, L"Pomodoro", g_mode == MODE_POMODORO);
         }
 
         // ----- anel de progresso -----
@@ -689,6 +820,11 @@ static void Paint(HWND hwnd) {
                 sweep = frac * 360.0f;
                 if (g_alarmRinging) arcColor = pal.red;
                 else if (g_timerRunning && timerLeft <= 10000) arcColor = pal.red;
+            } else if (g_mode == MODE_POMODORO) {
+                long long dur = PomoPhaseDurationMs();
+                sweep = dur > 0 ? (float)pomoLeft / (float)dur * 360.0f : 0.0f;
+                if (g_pomoRunning && pomoLeft <= 10000) arcColor = pal.red;
+                else if (g_pomoPhase != PHASE_FOCUS) arcColor = pal.green;
             } else {
                 sweep = (float)(elapsed % 60000) / 60000.0f * 360.0f;
             }
@@ -715,7 +851,13 @@ static void Paint(HWND hwnd) {
             float cy = L.ring.Y + L.ring.Height / 2;
             std::wstring status;
             Color statusColor = pal.secondary;
-            if (g_mode == MODE_TIMER) {
+            if (g_mode == MODE_POMODORO) {
+                status = g_pomoPhase == PHASE_FOCUS ? T(L"FOCUS", L"FOCO")
+                         : g_pomoPhase == PHASE_BREAK ? T(L"BREAK", L"PAUSA")
+                         : T(L"LONG BREAK", L"PAUSA LONGA");
+                statusColor = !g_pomoRunning ? pal.secondary
+                              : g_pomoPhase == PHASE_FOCUS ? pal.green : pal.text;
+            } else if (g_mode == MODE_TIMER) {
                 if (g_alarmRinging || g_timerFinished) {
                     status = T(L"TIME IS UP", L"TEMPO ESGOTADO");
                     statusColor = pal.red;
@@ -755,7 +897,16 @@ static void Paint(HWND hwnd) {
                        StringAlignmentNear);
 
             std::wstring sub;
-            if (g_mode == MODE_TIMER) {
+            if (g_mode == MODE_POMODORO) {
+                if (g_pomoRunning) {
+                    std::time_t endT = std::time(nullptr) + (std::time_t)(pomoLeft / 1000);
+                    std::tm tmv;
+                    tmv = *std::localtime(&endT);
+                    wchar_t buf[64];
+                    swprintf(buf, 64, T(L"Ends at %02d:%02d", L"Termina às %02d:%02d"), tmv.tm_hour, tmv.tm_min);
+                    sub = buf;
+                }
+            } else if (g_mode == MODE_TIMER) {
                 if (g_timerRunning) {
                     std::time_t endT = std::time(nullptr) + (std::time_t)(timerLeft / 1000);
                     std::tm tmv;
@@ -770,6 +921,25 @@ static void Paint(HWND hwnd) {
             }
             DrawTextIn(g, sub, fSmall, pal.secondary,
                        RectF(cx - 150 * s, cy + 36 * s, 300 * s, 20 * s));
+            if (g_mode == MODE_POMODORO) {
+                int done = g_pomoPhase == PHASE_FOCUS ? g_pomoCycle - 1
+                                                      : g_pomoCycle;
+                float dotR = 4 * s, gap = 16 * s;
+                float dx = cx - gap * 1.5f, dy = cy + 66 * s;
+                for (int i = 0; i < 4; ++i) {
+                    float dcx = dx + i * gap;
+                    if (i < done) {
+                        SolidBrush b(pal.text);
+                        g.FillEllipse(&b, dcx - dotR, dy - dotR, dotR * 2, dotR * 2);
+                    } else if (i == done && g_pomoPhase == PHASE_FOCUS) {
+                        Pen pen(pal.text, 1.4f * s);
+                        g.DrawEllipse(&pen, dcx - dotR, dy - dotR, dotR * 2, dotR * 2);
+                    } else {
+                        SolidBrush b(pal.track);
+                        g.FillEllipse(&b, dcx - dotR, dy - dotR, dotR * 2, dotR * 2);
+                    }
+                }
+            }
         }
 
         // ----- botoes principais -----
@@ -802,7 +972,8 @@ static void Paint(HWND hwnd) {
                 SolidBrush iconBrush(fg);
                 if (g_alarmRinging && g_mode == MODE_TIMER) {
                     g.FillRectangle(&iconBrush, icx - 5.5f * s, icy - 5.5f * s, 11 * s, 11 * s);
-                } else if (g_mode == MODE_TIMER ? g_timerRunning : g_running) {
+                } else if (g_mode == MODE_TIMER ? g_timerRunning
+                           : g_mode == MODE_POMODORO ? g_pomoRunning : g_running) {
                     g.FillRectangle(&iconBrush, icx - 5 * s, icy - 6 * s, 3.6f * s, 12 * s);
                     g.FillRectangle(&iconBrush, icx + 1.4f * s, icy - 6 * s, 3.6f * s, 12 * s);
                 } else {
@@ -816,7 +987,16 @@ static void Paint(HWND hwnd) {
                        RectF(gx + iconSpace, rr.Y, labelSize.Width + 4, rr.Height),
                        StringAlignmentNear);
         };
-        if (g_mode == MODE_TIMER) {
+        if (g_mode == MODE_POMODORO) {
+            drawButton(L.lapBtn, BTN_RESET, T(L"Reset", L"Zerar"), false);
+            bool atStart = pomoLeft == PomoPhaseDurationMs();
+            drawButton(L.mainBtn, BTN_MAIN,
+                       g_pomoRunning ? T(L"Pause", L"Pausar")
+                                     : atStart ? T(L"Start", L"Iniciar")
+                                               : T(L"Resume", L"Continuar"), true);
+            drawButton(L.restartBtn, BTN_RESTART, T(L"Restart", L"Reiniciar"), false);
+            drawButton(L.skipBtn, BTN_SKIP, T(L"Skip", L"Pular"), false);
+        } else if (g_mode == MODE_TIMER) {
             drawButton(L.lapBtn, BTN_RESET, T(L"Reset", L"Zerar"), false);
             std::wstring mainLabel = g_alarmRinging ? T(L"Stop alarm", L"Parar alarme")
                 : g_timerRunning ? T(L"Pause", L"Pausar")
@@ -824,12 +1004,13 @@ static void Paint(HWND hwnd) {
                 : T(L"Start", L"Iniciar");
             if (g_timerFinished && !g_alarmRinging) mainLabel = T(L"Again", L"De novo");
             drawButton(L.mainBtn, BTN_MAIN, mainLabel, true);
+            drawButton(L.restartBtn, BTN_RESTART, T(L"Restart", L"Reiniciar"), false);
         } else {
             drawButton(L.lapBtn, BTN_LAP, T(L"Lap", L"Volta"), false);
             drawButton(L.mainBtn, BTN_MAIN,
                        g_running ? T(L"Pause", L"Pausar") : (elapsed > 0 ? T(L"Resume", L"Continuar") : T(L"Start", L"Iniciar")), true);
+            drawButton(L.restartBtn, BTN_RESTART, T(L"Restart", L"Reiniciar"), false);
         }
-        drawButton(L.restartBtn, BTN_RESTART, T(L"Restart", L"Reiniciar"), false);
 
         // ----- links secundarios -----
         auto drawLink = [&](const RectF& r, int id, const std::wstring& label) {
@@ -846,7 +1027,7 @@ static void Paint(HWND hwnd) {
                            r.X + (r.Width + sz.Width) / 2, y);
             }
         };
-        if (g_mode == MODE_TIMER) {
+        if (g_mode == MODE_TIMER || g_mode == MODE_POMODORO) {
             drawLink(L.resetLink, BTN_ALARM_TOGGLE,
                      g_alarmOn ? T(L"Alarm: on", L"Alarme: ligado") : T(L"Alarm: off", L"Alarme: desligado"));
             drawLink(L.copyLink, BTN_TEST_SOUND, T(L"Test sound", L"Testar som"));
@@ -858,7 +1039,48 @@ static void Paint(HWND hwnd) {
         }
 
         // ----- cartao inferior -----
-        if (g_mode == MODE_TIMER) {
+        if (g_mode == MODE_POMODORO) {
+            FillRound(g, L.lapsCard, 12 * s, pal.surface);
+            StrokeRound(g, L.lapsCard, 12 * s, pal.border);
+            int values[2] = {g_pomoFocusMin, g_pomoBreakMin};
+            const wchar_t* labels[2] = {T(L"focus minutes", L"minutos de foco"),
+                                        T(L"break minutes", L"minutos de pausa")};
+            bool editable = !g_pomoRunning;
+            for (int i = 0; i < 2; ++i) {
+                RectF fr = L.pomoFieldRect[i];
+                bool selected = editable && g_pomoSelectedField == i;
+                FillRound(g, fr, 10 * s, selected ? pal.hoverBg : pal.bg);
+                StrokeRound(g, fr, 10 * s, selected ? pal.text : pal.border,
+                            selected ? 1.6f : 1.0f);
+                wchar_t num[8];
+                swprintf(num, 8, L"%02d", values[i]);
+                Color fg = editable ? pal.text
+                           : Color(120, pal.text.GetR(), pal.text.GetG(), pal.text.GetB());
+                DrawTextIn(g, num, fField, fg, fr);
+                DrawTextIn(g, labels[i], fSmall, pal.tertiary,
+                           RectF(fr.X - 20 * s, fr.GetBottom() + 4 * s,
+                                 fr.Width + 40 * s, 18 * s));
+            }
+            DrawTextIn(g, T(L"Long break 15 min after 4 focus sessions",
+                            L"Pausa longa de 15 min após 4 focos"),
+                       fSmall, pal.tertiary,
+                       RectF(L.lapsCard.X, L.pomoFieldRect[0].GetBottom() + 28 * s,
+                             L.lapsCard.Width, 18 * s));
+            {
+                bool hov = g_hoverBtn == BTN_POMO_INFO;
+                std::wstring label = T(L"What is Pomodoro?", L"O que é Pomodoro?");
+                DrawTextIn(g, label, fSmall, hov ? pal.text : pal.secondary,
+                           L.pomoInfoLink);
+                if (hov) {
+                    SizeF sz = Measure(g, label, fSmall);
+                    Pen pen(pal.text, 1.0f);
+                    float y = L.pomoInfoLink.Y + L.pomoInfoLink.Height / 2 + 9 * s;
+                    float cxLink = L.pomoInfoLink.X + L.pomoInfoLink.Width / 2;
+                    g.DrawLine(&pen, cxLink - sz.Width / 2, y,
+                               cxLink + sz.Width / 2, y);
+                }
+            }
+        } else if (g_mode == MODE_TIMER) {
             FillRound(g, L.lapsCard, 12 * s, pal.surface);
             StrokeRound(g, L.lapsCard, 12 * s,
                         g_alarmRinging && g_flashPhase ? pal.red : pal.border,
@@ -1014,7 +1236,7 @@ static void Paint(HWND hwnd) {
             y += 44 * s;
             struct HelpRow { const wchar_t* key; const wchar_t* action; };
             struct HelpSection { const wchar_t* title; HelpRow rows[6]; int count; };
-            const HelpSection sections[3] = {
+            const HelpSection sections[4] = {
                 {T(L"STOPWATCH", L"CRONÔMETRO"), {
                     {T(L"Space", L"Espaço"), T(L"Start / pause", L"Iniciar / pausar")},
                     {L"L", T(L"Record lap", L"Marcar volta")},
@@ -1030,6 +1252,13 @@ static void Paint(HWND hwnd) {
                     {L"R", T(L"Restart the countdown", L"Reiniciar a contagem")},
                     {L"Delete", T(L"Reset", L"Zerar")},
                 }, 6},
+                {L"POMODORO", {
+                    {T(L"Space / Enter", L"Espaço / Enter"), T(L"Start / pause", L"Iniciar / pausar")},
+                    {L"N", T(L"Skip to the next phase", L"Pular para a próxima fase")},
+                    {L"0–9", T(L"Type focus / break minutes", L"Digitar minutos de foco / pausa")},
+                    {L"R", T(L"Restart the phase", L"Reiniciar a fase")},
+                    {L"Delete", T(L"Reset the cycle", L"Zerar o ciclo")},
+                }, 5},
                 {T(L"GENERAL", L"GERAL"), {
                     {L"T", T(L"Light / dark theme", L"Tema claro / escuro")},
                     {L"F11", T(L"Fullscreen", L"Tela cheia")},
@@ -1040,17 +1269,82 @@ static void Paint(HWND hwnd) {
             for (const HelpSection& section : sections) {
                 DrawTextIn(g, section.title, fSmallSemi, pal.tertiary,
                            RectF(hx, y, hw, 20 * s), StringAlignmentNear);
-                y += 24 * s;
+                y += 22 * s;
                 for (int i = 0; i < section.count; ++i) {
                     DrawTextIn(g, section.rows[i].key, fRowSemi, pal.text,
-                               RectF(hx, y, 128 * s, 22 * s), StringAlignmentNear);
+                               RectF(hx, y, 128 * s, 21 * s), StringAlignmentNear);
                     DrawTextIn(g, section.rows[i].action, fRow, pal.secondary,
-                               RectF(hx + 132 * s, y, hw - 132 * s, 22 * s),
+                               RectF(hx + 132 * s, y, hw - 132 * s, 21 * s),
                                StringAlignmentNear);
-                    y += 23 * s;
+                    y += 21 * s;
                 }
-                y += 12 * s;
+                y += 8 * s;
             }
+        }
+
+        if (g_pomoInfoOpen) {
+            SolidBrush dim(Color(165, 0, 0, 0));
+            g.FillRectangle(&dim, 0, 0, w, h);
+            FillRound(g, L.pomoInfoCard, 16 * s, pal.surface);
+            StrokeRound(g, L.pomoInfoCard, 16 * s, pal.border);
+            float hx = L.pomoInfoCard.X + 24 * s;
+            float hw = L.pomoInfoCard.Width - 48 * s;
+            float y = L.pomoInfoCard.Y + 16 * s;
+            DrawTextIn(g, T(L"What is Pomodoro?", L"O que é Pomodoro?"), fBtn,
+                       pal.text, RectF(hx, y, hw - 40 * s, 30 * s),
+                       StringAlignmentNear);
+            {
+                bool hov = g_hoverBtn == BTN_POMO_INFO_CLOSE;
+                if (hov) FillRound(g, L.pomoInfoCloseBtn, 7 * s, pal.hoverBg);
+                float cx = L.pomoInfoCloseBtn.X + L.pomoInfoCloseBtn.Width / 2;
+                float cy = L.pomoInfoCloseBtn.Y + L.pomoInfoCloseBtn.Height / 2;
+                Pen pen(pal.secondary, 1.6f * s);
+                pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
+                g.DrawLine(&pen, cx - 5 * s, cy - 5 * s, cx + 5 * s, cy + 5 * s);
+                g.DrawLine(&pen, cx + 5 * s, cy - 5 * s, cx - 5 * s, cy + 5 * s);
+            }
+            y += 46 * s;
+            auto bullet = [&](const std::wstring& text) {
+                SolidBrush dotBrush(pal.text);
+                float dotR = 2.2f * s;
+                g.FillEllipse(&dotBrush, hx + 3 * s - dotR, y + 8 * s - dotR,
+                              dotR * 2, dotR * 2);
+                float textW = hw - 16 * s;
+                float textH = MeasureWrappedHeight(g, text, fRow, textW);
+                DrawTextIn(g, text, fRow, pal.secondary,
+                           RectF(hx + 16 * s, y, textW, textH + 4 * s),
+                           StringAlignmentNear, StringAlignmentNear);
+                y += textH + 10 * s;
+            };
+            bullet(T(L"Work in focused blocks: 25 minutes of full focus, then "
+                     L"a 5-minute break.",
+                     L"Trabalhe em blocos de foco: 25 minutos de concentração "
+                     L"total, depois 5 minutos de pausa."));
+            bullet(T(L"After 4 blocks, take a longer break (15 minutes).",
+                     L"Depois de 4 blocos, faça uma pausa maior (15 minutos)."));
+            y += 6 * s;
+            DrawTextIn(g, T(L"HOW TO MAKE IT WORK", L"COMO FAZER FUNCIONAR"),
+                       fSmallSemi, pal.tertiary,
+                       RectF(hx, y, hw, 20 * s), StringAlignmentNear);
+            y += 28 * s;
+            bullet(T(L"Pick one task before starting; write it down.",
+                     L"Escolha uma tarefa antes de começar; anote ela."));
+            bullet(T(L"During focus, no phone, no tabs, no quick checks. Note "
+                     L"distractions on paper and return.",
+                     L"No foco, sem celular, sem abas, sem \"só uma olhadinha\". "
+                     L"Anote a distração no papel e volte."));
+            bullet(T(L"On the break, actually rest: stand up, water, look away "
+                     L"from the screen.",
+                     L"Na pausa, descanse de verdade: levante, beba água, olhe "
+                     L"pra longe da tela."));
+            bullet(T(L"If you finish early, review or plan the next block "
+                     L"instead of stopping.",
+                     L"Se terminar antes, revise ou planeje o próximo bloco em "
+                     L"vez de parar."));
+            bullet(T(L"Adjust the times to your rhythm: 25/5 is a starting "
+                     L"point, not a rule.",
+                     L"Ajuste os tempos ao seu ritmo: 25/5 é ponto de partida, "
+                     L"não regra."));
         }
 
         if (g_alarmRinging && g_flashPhase) {
@@ -1105,7 +1399,7 @@ static std::vector<short> BuildAlarmMelody() {
     }
     return samples;
 }
-static void AlarmThreadMain(bool loop) {
+static void AlarmThreadMain(int repeats) { // repeats < 0: loop ate 5 min
     std::vector<short> samples = BuildAlarmMelody();
     WAVEFORMATEX fmt = {};
     fmt.wFormatTag = WAVE_FORMAT_PCM;
@@ -1129,8 +1423,8 @@ static void AlarmThreadMain(bool loop) {
         while (!(header.dwFlags & WHDR_DONE) && !g_alarmStop) Sleep(40);
         if (g_alarmStop) waveOutReset(waveOut);
         waveOutUnprepareHeader(waveOut, &header, sizeof(header));
-        if (!loop) break;
-        if (EpochMs() - startedAt > 5LL * 60 * 1000) break; // no maximo 5 min
+        if (repeats > 0 && --repeats <= 0) break;
+        if (repeats < 0 && EpochMs() - startedAt > 5LL * 60 * 1000) break;
         for (int i = 0; i < 12 && !g_alarmStop; ++i) Sleep(50); // pausa entre repeticoes
     }
     waveOutClose(waveOut);
@@ -1140,13 +1434,20 @@ static void StartAlarmSound(bool loop) {
     if (g_alarmPlaying) return;
     g_alarmStop = false;
     g_alarmPlaying = true;
-    std::thread(AlarmThreadMain, loop).detach();
+    std::thread(AlarmThreadMain, loop ? -1 : 1).detach();
+}
+static void StartAlarmSoundTimes(int times) {
+    g_alarmStop = true;
+    g_alarmStop = false;
+    g_alarmPlaying = true;
+    std::thread(AlarmThreadMain, times).detach();
 }
 static void StopAlarmSound() { g_alarmStop = true; }
 
 // ---------------------------------------------------------------- acoes ----
 static void RefreshTimer() {
-    if (g_running || g_timerRunning || g_alarmRinging) SetTimer(g_hwnd, 1, 15, nullptr);
+    if (g_running || g_timerRunning || g_pomoRunning || g_alarmRinging)
+        SetTimer(g_hwnd, 1, 15, nullptr);
     else KillTimer(g_hwnd, 1);
 }
 static void UpdateWindowTitle() {
@@ -1182,6 +1483,58 @@ static void FinishTimer() {
     RefreshTimer();
     SaveState();
     InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+static void PomoPhaseEnded() {
+    PomoAdvancePhase();
+    g_pomoSteadyStart = Clock::now();
+    g_pomoRunning = true; // proxima fase ja conta, sem precisar clicar
+    if (g_alarmOn) StartAlarmSoundTimes(2);
+    if (IsIconic(g_hwnd)) ShowWindow(g_hwnd, SW_RESTORE);
+    RefreshTimer();
+    SaveState();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+static void PomoSkip() {
+    StopAlarmSound();
+    bool wasRunning = g_pomoRunning;
+    PomoAdvancePhase();
+    g_pomoRunning = wasRunning;
+    if (wasRunning) g_pomoSteadyStart = Clock::now();
+    RefreshTimer();
+    SaveState();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+static void PomoSetMinutes(int field, int minutes) {
+    minutes = std::max(1, std::min(99, minutes));
+    int& target = field == 0 ? g_pomoFocusMin : g_pomoBreakMin;
+    bool atFull = !g_pomoRunning &&
+                  g_pomoRemainingMs == PomoPhaseDurationMs() &&
+                  ((field == 0 && g_pomoPhase == PHASE_FOCUS) ||
+                   (field == 1 && g_pomoPhase == PHASE_BREAK));
+    target = minutes;
+    if (atFull) g_pomoRemainingMs = PomoPhaseDurationMs();
+    SaveState();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+static void PomoAdjustField(int delta) {
+    if (g_pomoRunning) return;
+    int current = g_pomoSelectedField == 0 ? g_pomoFocusMin : g_pomoBreakMin;
+    int next = (current - 1 + delta) % 99;
+    if (next < 0) next += 99;
+    g_pomoFieldFresh = true;
+    PomoSetMinutes(g_pomoSelectedField, next + 1);
+}
+static void PomoTypeDigit(int digit) {
+    if (g_pomoRunning) return;
+    int current = g_pomoSelectedField == 0 ? g_pomoFocusMin : g_pomoBreakMin;
+    if (g_pomoFieldFresh) {
+        PomoSetMinutes(g_pomoSelectedField, std::max(1, digit));
+        g_pomoFieldFresh = false;
+    } else {
+        PomoSetMinutes(g_pomoSelectedField, std::min(99, current * 10 + digit));
+        if (g_pomoSelectedField < 1) g_pomoSelectedField++;
+        g_pomoFieldFresh = true;
+    }
 }
 static void SetDuration(long long ms) {
     if (g_timerRunning || g_alarmRinging) return;
@@ -1231,6 +1584,22 @@ static void TypeDigit(int digit) {
     ApplyParts(parts);
 }
 static void ToggleStartPause() {
+    if (g_mode == MODE_POMODORO) {
+        if (g_pomoRunning) {
+            g_pomoRemainingMs = PomoRemainingMs();
+            g_pomoRunning = false;
+            StopAlarmSound();
+        } else {
+            if (g_pomoRemainingMs <= 0)
+                g_pomoRemainingMs = PomoPhaseDurationMs();
+            g_pomoSteadyStart = Clock::now();
+            g_pomoRunning = true;
+        }
+        RefreshTimer();
+        SaveState();
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
     if (g_mode == MODE_TIMER) {
         if (g_alarmRinging) {
             StopAlarm();
@@ -1272,6 +1641,16 @@ static void AddLap() {
     InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 static void Restart() {
+    if (g_mode == MODE_POMODORO) {
+        StopAlarmSound();
+        g_pomoRemainingMs = PomoPhaseDurationMs();
+        g_pomoSteadyStart = Clock::now();
+        g_pomoRunning = true;
+        RefreshTimer();
+        SaveState();
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
     if (g_mode == MODE_TIMER) {
         StopAlarm();
         g_timerFinished = false;
@@ -1293,6 +1672,17 @@ static void Restart() {
     InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 static void ResetAll() {
+    if (g_mode == MODE_POMODORO) {
+        StopAlarmSound();
+        g_pomoRunning = false;
+        g_pomoPhase = PHASE_FOCUS;
+        g_pomoCycle = 1;
+        g_pomoRemainingMs = PomoPhaseDurationMs();
+        RefreshTimer();
+        SaveState();
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
     if (g_mode == MODE_TIMER) {
         StopAlarm();
         g_timerRunning = false;
@@ -1312,7 +1702,9 @@ static void ResetAll() {
     InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 static void CopyTime() {
-    std::wstring text = FormatFull(g_mode == MODE_TIMER ? TimerRemainingMs() : ElapsedMs());
+    std::wstring text = FormatFull(g_mode == MODE_TIMER ? TimerRemainingMs()
+                                   : g_mode == MODE_POMODORO ? PomoRemainingMs()
+                                                            : ElapsedMs());
     if (!OpenClipboard(g_hwnd)) return;
     EmptyClipboard();
     size_t bytes = (text.size() + 1) * sizeof(wchar_t);
@@ -1409,6 +1801,21 @@ static void DoButton(int id) {
             break;
         case BTN_MODE_SW: SetMode(MODE_STOPWATCH); break;
         case BTN_MODE_TIMER: SetMode(MODE_TIMER); break;
+        case BTN_MODE_POMO: SetMode(MODE_POMODORO); break;
+        case BTN_SKIP: PomoSkip(); break;
+        case BTN_POMO_INFO:
+            g_pomoInfoOpen = true;
+            InvalidateRect(g_hwnd, nullptr, FALSE);
+            break;
+        case BTN_POMO_INFO_CLOSE:
+            g_pomoInfoOpen = false;
+            InvalidateRect(g_hwnd, nullptr, FALSE);
+            break;
+        case BTN_POMO_FIELD_FOCUS: case BTN_POMO_FIELD_BREAK:
+            g_pomoSelectedField = id - BTN_POMO_FIELD_FOCUS;
+            g_pomoFieldFresh = true;
+            InvalidateRect(g_hwnd, nullptr, FALSE);
+            break;
         case BTN_FIELD_H: case BTN_FIELD_M: case BTN_FIELD_S:
             g_selectedField = id - BTN_FIELD_H;
             g_fieldFresh = true;
@@ -1416,7 +1823,7 @@ static void DoButton(int id) {
             break;
         case BTN_ALARM_TOGGLE:
             g_alarmOn = !g_alarmOn;
-            if (!g_alarmOn && g_alarmRinging) StopAlarm();
+            if (!g_alarmOn) { StopAlarm(); StopAlarmSound(); }
             SaveState();
             InvalidateRect(g_hwnd, nullptr, FALSE);
             break;
@@ -1466,11 +1873,17 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_TIMER:
             if (wp == 1) {
+                if (g_pomoRunning && PomoRemainingMs() <= 0) {
+                    PomoPhaseEnded();
+                    return 0;
+                }
                 if (g_timerRunning && TimerRemainingMs() <= 0) {
                     FinishTimer();
                     return 0;
                 }
-                bool currentRunning = g_mode == MODE_TIMER ? g_timerRunning : g_running;
+                bool currentRunning = g_mode == MODE_TIMER ? g_timerRunning
+                                      : g_mode == MODE_POMODORO ? g_pomoRunning
+                                                               : g_running;
                 if (currentRunning) {
                     // redesenha so a area do anel/tempo: leve e sem vazamento
                     RECT rc; GetClientRect(hwnd, &rc);
@@ -1484,7 +1897,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     g_flashPhase = !g_flashPhase;
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
-                if ((g_running || g_timerRunning) && EpochMs() - g_lastSaveMs > 1000)
+                if ((g_running || g_timerRunning || g_pomoRunning) &&
+                    EpochMs() - g_lastSaveMs > 1000)
                     SaveState();
             }
             return 0;
@@ -1522,6 +1936,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
+            if (g_pomoInfoOpen && !Inside(L.pomoInfoCard, x, y)) {
+                g_pomoInfoOpen = false;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             int hit = HitButton(L, x, y);
             if (hit != BTN_NONE && ButtonEnabled(hit)) {
                 g_pressedBtn = hit;
@@ -1553,8 +1972,22 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_MOUSEWHEEL: {
-            if (g_helpOpen) return 0;
+            if (g_helpOpen || g_pomoInfoOpen) return 0;
             int delta = GET_WHEEL_DELTA_WPARAM(wp);
+            if (g_mode == MODE_POMODORO) {
+                POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                ScreenToClient(hwnd, &pt);
+                RECT rc; GetClientRect(hwnd, &rc);
+                Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
+                for (int i = 0; i < 2; ++i) {
+                    if (Inside(L.pomoFieldRect[i], (float)pt.x, (float)pt.y)) {
+                        g_pomoSelectedField = i;
+                        PomoAdjustField(delta > 0 ? 1 : -1);
+                        return 0;
+                    }
+                }
+                return 0;
+            }
             if (g_mode == MODE_TIMER) {
                 POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
                 ScreenToClient(hwnd, &pt);
@@ -1585,7 +2018,36 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 return 0;
             }
+            if (g_pomoInfoOpen) {
+                if (wp == VK_ESCAPE) {
+                    g_pomoInfoOpen = false;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else if (wp == VK_F11) {
+                    ToggleFullscreen();
+                }
+                return 0;
+            }
             bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            if (g_mode == MODE_POMODORO && !ctrl) {
+                if (wp >= '0' && wp <= '9') { PomoTypeDigit((int)wp - '0'); return 0; }
+                if (wp >= VK_NUMPAD0 && wp <= VK_NUMPAD9) {
+                    PomoTypeDigit((int)wp - VK_NUMPAD0);
+                    return 0;
+                }
+                switch (wp) {
+                    case VK_TAB:
+                    case VK_LEFT:
+                    case VK_RIGHT:
+                        g_pomoSelectedField = (g_pomoSelectedField + 1) % 2;
+                        g_pomoFieldFresh = true;
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    case VK_UP: PomoAdjustField(1); return 0;
+                    case VK_DOWN: PomoAdjustField(-1); return 0;
+                    case VK_RETURN: ToggleStartPause(); return 0;
+                    case 'N': PomoSkip(); return 0;
+                }
+            }
             if (g_mode == MODE_TIMER && !ctrl) {
                 if (wp >= '0' && wp <= '9') { TypeDigit((int)wp - '0'); return 0; }
                 if (wp >= VK_NUMPAD0 && wp <= VK_NUMPAD9) {

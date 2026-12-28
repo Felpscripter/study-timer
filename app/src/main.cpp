@@ -1,5 +1,5 @@
-// Study Timer - cross-platform (Qt 6 Widgets), version 1.5.1
-// Stopwatch + countdown timer by Luiz Felipe Ribeiro (@Felpscripter).
+// Study Timer - cross-platform (Qt 6 Widgets), version 1.6.0
+// Stopwatch + countdown timer + Pomodoro by Luiz Felipe Ribeiro (@Felpscripter).
 // Minimalist monochrome design, light/dark themes, English/Portuguese.
 // State is saved on disk so closing the app never loses time, laps or theme.
 #include <QApplication>
@@ -116,17 +116,21 @@ enum BtnId {
     BTN_RESTART, BTN_RESET, BTN_EXPORT, BTN_COPY, BTN_CLEAR_LAPS,
     BTN_GITHUB, BTN_MODE_SW, BTN_MODE_TIMER, BTN_ALARM_TOGGLE,
     BTN_TEST_SOUND, BTN_FIELD_H, BTN_FIELD_M, BTN_FIELD_S,
-    BTN_HELP, BTN_HELP_CLOSE, BTN_LANG, BTN_CLOSE
+    BTN_HELP, BTN_HELP_CLOSE, BTN_LANG, BTN_CLOSE,
+    BTN_MODE_POMO, BTN_SKIP, BTN_POMO_FIELD_FOCUS, BTN_POMO_FIELD_BREAK,
+    BTN_POMO_INFO, BTN_POMO_INFO_CLOSE
 };
-enum AppMode { MODE_STOPWATCH = 0, MODE_TIMER = 1 };
+enum AppMode { MODE_STOPWATCH = 0, MODE_TIMER = 1, MODE_POMODORO = 2 };
+enum PomoPhase { PHASE_FOCUS = 0, PHASE_BREAK = 1, PHASE_LONG_BREAK = 2 };
 
 struct Layout {
     qreal pad, titleH;
     QRectF themeBtn, pinBtn, fullBtn, closeBtn, helpBtn, langBtn, githubLink;
-    QRectF modeSeg, modeSwBtn, modeTimerBtn, ring;
-    QRectF lapBtn, mainBtn, restartBtn;
+    QRectF modeSeg, modeSwBtn, modeTimerBtn, modePomoBtn, ring;
+    QRectF lapBtn, mainBtn, restartBtn, skipBtn;
     QRectF resetLink, copyLink, exportLink;
-    QRectF lapsCard, clearLapsBtn, fieldRect[3];
+    QRectF lapsCard, clearLapsBtn, fieldRect[3], pomoFieldRect[2];
+    QRectF pomoInfoLink, pomoInfoCard, pomoInfoCloseBtn;
     QRectF helpCard, helpCloseBtn;
 };
 
@@ -154,6 +158,9 @@ public:
             m_laps = {61230, 121450, 179980, 243210};
             m_timerDurationMs = m_timerRemainingMs = 25LL * 60 * 1000;
             m_timerRunning = false; m_timerFinished = false;
+            m_pomoPhase = PHASE_FOCUS; m_pomoCycle = 2;
+            m_pomoRemainingMs = (18LL * 60 + 24) * 1000;
+            m_pomoRunning = false;
         }
 
         m_tick = new QTimer(this);
@@ -172,6 +179,9 @@ public:
     }
 
     void setDemoMode(int mode) { m_mode = mode; update(); }
+    void setDemoPomoInfo(bool pt) {
+        m_mode = MODE_POMODORO; m_pt = pt; m_pomoInfoOpen = true; update();
+    }
 
 protected:
     void closeEvent(QCloseEvent* e) override {
@@ -202,23 +212,36 @@ protected:
         L.helpBtn  = QRectF(L.themeBtn.x() - 6 * s - 62 * s, btnY, 62 * s, btnH);
         L.langBtn  = QRectF(L.helpBtn.x() - 6 * s - 44 * s, btnY, 44 * s, btnH);
 
-        qreal segW = 284 * s, segH = 36 * s;
+        qreal segW = std::min(392 * s, w - 48 * s), segH = 36 * s;
         L.modeSeg = QRectF((w - segW) / 2, L.titleH + 8 * s, segW, segH);
+        qreal segBtnW = (segW - 8 * s) / 3;
         L.modeSwBtn = QRectF(L.modeSeg.x() + 3 * s, L.modeSeg.y() + 3 * s,
-                             segW / 2 - 4 * s, segH - 6 * s);
-        L.modeTimerBtn = QRectF(L.modeSeg.x() + segW / 2 + 1 * s, L.modeSeg.y() + 3 * s,
-                                segW / 2 - 4 * s, segH - 6 * s);
+                             segBtnW, segH - 6 * s);
+        L.modeTimerBtn = QRectF(L.modeSwBtn.right() + 1 * s, L.modeSeg.y() + 3 * s,
+                                segBtnW, segH - 6 * s);
+        L.modePomoBtn = QRectF(L.modeTimerBtn.right() + 1 * s, L.modeSeg.y() + 3 * s,
+                               segBtnW, segH - 6 * s);
 
         qreal ringD = std::max(std::min(w - 120 * s, 272 * s), 190 * s);
         qreal ringTop = L.titleH + 58 * s;
         L.ring = QRectF((w - ringD) / 2, ringTop, ringD, ringD);
 
         qreal btnsY = ringTop + ringD + 24 * s, bh = 44 * s;
-        qreal mainW = 142 * s, sideW = 98 * s, gap = 10 * s;
-        qreal x = (w - (sideW * 2 + mainW + gap * 2)) / 2;
-        L.lapBtn = QRectF(x, btnsY, sideW, bh);
-        L.mainBtn = QRectF(x + sideW + gap, btnsY, mainW, bh);
-        L.restartBtn = QRectF(x + sideW + gap + mainW + gap, btnsY, sideW, bh);
+        if (m_mode == MODE_POMODORO) {
+            qreal mainW = 128 * s, sideW = 78 * s, gap = 8 * s;
+            qreal x = (w - (sideW * 3 + mainW + gap * 3)) / 2;
+            L.lapBtn = QRectF(x, btnsY, sideW, bh);
+            L.mainBtn = QRectF(x + sideW + gap, btnsY, mainW, bh);
+            L.restartBtn = QRectF(L.mainBtn.right() + gap, btnsY, sideW, bh);
+            L.skipBtn = QRectF(L.restartBtn.right() + gap, btnsY, sideW, bh);
+        } else {
+            qreal mainW = 142 * s, sideW = 98 * s, gap = 10 * s;
+            qreal x = (w - (sideW * 2 + mainW + gap * 2)) / 2;
+            L.lapBtn = QRectF(x, btnsY, sideW, bh);
+            L.mainBtn = QRectF(x + sideW + gap, btnsY, mainW, bh);
+            L.restartBtn = QRectF(x + sideW + gap + mainW + gap, btnsY, sideW, bh);
+            L.skipBtn = QRectF();
+        }
 
         qreal linksY = btnsY + bh + 8 * s, linkW = 104 * s, linkH = 26 * s;
         qreal lx = (w - linkW * 3) / 2;
@@ -239,9 +262,21 @@ protected:
         qreal fy = L.lapsCard.y() + (L.lapsCard.height() - fieldH - 24 * s) / 2;
         for (int i = 0; i < 3; ++i)
             L.fieldRect[i] = QRectF(fx + i * (fieldW + colonW), fy, fieldW, fieldH);
+        qreal pfx = (w - (fieldW * 2 + 28 * s)) / 2;
+        for (int i = 0; i < 2; ++i)
+            L.pomoFieldRect[i] = QRectF(pfx + i * (fieldW + 28 * s), fy - 22 * s,
+                                        fieldW, fieldH);
+        L.pomoInfoLink = QRectF((w - 220 * s) / 2,
+                                L.pomoFieldRect[0].bottom() + 52 * s,
+                                220 * s, 22 * s);
+        qreal infoW = std::min(392 * s, w - 40 * s);
+        qreal infoH = std::min(470 * s, h - 40 * s);
+        L.pomoInfoCard = QRectF((w - infoW) / 2, (h - infoH) / 2, infoW, infoH);
+        L.pomoInfoCloseBtn = QRectF(L.pomoInfoCard.right() - 44 * s,
+                                    L.pomoInfoCard.y() + 10 * s, 34 * s, 30 * s);
 
         qreal helpW = std::min(384 * s, w - 40 * s);
-        qreal helpH = std::min(520 * s, h - 40 * s);
+        qreal helpH = std::min(600 * s, h - 40 * s);
         L.helpCard = QRectF((w - helpW) / 2, (h - helpH) / 2, helpW, helpH);
         L.helpCloseBtn = QRectF(L.helpCard.right() - 44 * s, L.helpCard.y() + 10 * s,
                                 34 * s, 30 * s);
@@ -255,6 +290,10 @@ protected:
             if (in(L.helpBtn)) return BTN_HELP;
             return BTN_NONE;
         }
+        if (m_pomoInfoOpen) {
+            if (in(L.pomoInfoCloseBtn)) return BTN_POMO_INFO_CLOSE;
+            return BTN_NONE;
+        }
         if (in(L.helpBtn)) return BTN_HELP;
         if (in(L.langBtn)) return BTN_LANG;
         if (in(L.closeBtn)) return BTN_CLOSE;
@@ -263,10 +302,19 @@ protected:
         if (in(L.themeBtn)) return BTN_THEME;
         if (in(L.modeSwBtn)) return BTN_MODE_SW;
         if (in(L.modeTimerBtn)) return BTN_MODE_TIMER;
+        if (in(L.modePomoBtn)) return BTN_MODE_POMO;
         if (in(L.mainBtn)) return BTN_MAIN;
-        if (in(L.lapBtn)) return m_mode == MODE_TIMER ? BTN_RESET : BTN_LAP;
+        if (in(L.lapBtn)) return m_mode == MODE_STOPWATCH ? BTN_LAP : BTN_RESET;
         if (in(L.restartBtn)) return BTN_RESTART;
-        if (m_mode == MODE_TIMER) {
+        if (m_mode == MODE_POMODORO) {
+            if (in(L.skipBtn)) return BTN_SKIP;
+            for (int i = 0; i < 2; ++i)
+                if (in(L.pomoFieldRect[i])) return BTN_POMO_FIELD_FOCUS + i;
+            if (in(L.resetLink)) return BTN_ALARM_TOGGLE;
+            if (in(L.copyLink)) return BTN_TEST_SOUND;
+            if (in(L.exportLink)) return BTN_COPY;
+            if (in(L.pomoInfoLink)) return BTN_POMO_INFO;
+        } else if (m_mode == MODE_TIMER) {
             for (int i = 0; i < 3; ++i)
                 if (in(L.fieldRect[i])) return BTN_FIELD_H + i;
             if (in(L.resetLink)) return BTN_ALARM_TOGGLE;
@@ -285,16 +333,23 @@ protected:
         switch (id) {
             case BTN_LAP: return m_running;
             case BTN_RESET:
+                if (m_mode == MODE_POMODORO)
+                    return m_pomoRunning || m_pomoPhase != PHASE_FOCUS ||
+                           m_pomoCycle != 1 ||
+                           pomoRemainingMs() != pomoPhaseDurationMs();
                 if (m_mode == MODE_TIMER)
                     return m_alarmRinging || m_timerFinished ||
                            timerRemainingMs() != m_timerDurationMs;
                 return elapsedMs() > 0 || !m_laps.empty();
             case BTN_EXPORT: return !m_laps.empty();
             case BTN_COPY:
+                if (m_mode == MODE_POMODORO) return pomoRemainingMs() > 0;
                 return m_mode == MODE_TIMER ? timerRemainingMs() > 0
                                             : elapsedMs() > 0;
             case BTN_FIELD_H: case BTN_FIELD_M: case BTN_FIELD_S:
                 return !m_timerRunning && !m_alarmRinging;
+            case BTN_POMO_FIELD_FOCUS: case BTN_POMO_FIELD_BREAK:
+                return !m_pomoRunning;
             case BTN_MAIN:
                 return m_mode == MODE_TIMER
                            ? (m_alarmRinging || m_timerDurationMs > 0) : true;
@@ -344,7 +399,9 @@ protected:
         Palette pal = GetPalette(m_dark);
         Layout L = computeLayout();
         qint64 elapsed = elapsedMs(), timerLeft = timerRemainingMs();
-        qint64 displayMs = m_mode == MODE_TIMER ? timerLeft : elapsed;
+        qint64 pomoLeft = pomoRemainingMs();
+        qint64 displayMs = m_mode == MODE_TIMER ? timerLeft
+                           : m_mode == MODE_POMODORO ? pomoLeft : elapsed;
 
         g.fillRect(rect(), pal.bg);
         g.setPen(Qt::NoPen);
@@ -465,6 +522,8 @@ protected:
                m_mode == MODE_STOPWATCH);
         segBtn(L.modeTimerBtn, BTN_MODE_TIMER, T("Timer", "Temporizador"),
                m_mode == MODE_TIMER);
+        segBtn(L.modePomoBtn, BTN_MODE_POMO, QStringLiteral("Pomodoro"),
+               m_mode == MODE_POMODORO);
 
         // progress ring
         {
@@ -481,6 +540,11 @@ protected:
                 sweep = frac * 360;
                 if (m_alarmRinging || (m_timerRunning && timerLeft <= 10000))
                     arc = pal.red;
+            } else if (m_mode == MODE_POMODORO) {
+                qint64 dur = pomoPhaseDurationMs();
+                sweep = dur > 0 ? qreal(pomoLeft) / qreal(dur) * 360 : 0;
+                if (m_pomoRunning && pomoLeft <= 10000) arc = pal.red;
+                else if (m_pomoPhase != PHASE_FOCUS) arc = pal.green;
             } else {
                 sweep = qreal(elapsed % 60000) / 60000.0 * 360;
             }
@@ -504,7 +568,13 @@ protected:
             QPointF c = L.ring.center();
             QString status;
             QColor statusColor = pal.secondary;
-            if (m_mode == MODE_TIMER) {
+            if (m_mode == MODE_POMODORO) {
+                status = m_pomoPhase == PHASE_FOCUS ? T("FOCUS", "FOCO")
+                         : m_pomoPhase == PHASE_BREAK ? T("BREAK", "PAUSA")
+                         : T("LONG BREAK", "PAUSA LONGA");
+                statusColor = !m_pomoRunning ? pal.secondary
+                              : m_pomoPhase == PHASE_FOCUS ? pal.green : pal.text;
+            } else if (m_mode == MODE_TIMER) {
                 if (m_alarmRinging || m_timerFinished) {
                     status = T("TIME IS UP", "TEMPO ESGOTADO");
                     statusColor = pal.red;
@@ -538,7 +608,10 @@ protected:
                    Qt::AlignLeft);
 
             QString sub;
-            if (m_mode == MODE_TIMER && m_timerRunning) {
+            if (m_mode == MODE_POMODORO && m_pomoRunning) {
+                QTime end = QTime::currentTime().addSecs(int(pomoLeft / 1000));
+                sub = T("Ends at ", "Termina às ") + end.toString("HH:mm");
+            } else if (m_mode == MODE_TIMER && m_timerRunning) {
                 QTime end = QTime::currentTime().addSecs(int(timerLeft / 1000));
                 sub = T("Ends at ", "Termina às ") + end.toString("HH:mm");
             } else if (m_mode == MODE_STOPWATCH && !m_laps.empty()) {
@@ -547,6 +620,27 @@ protected:
             }
             textIn(g, sub, fSmall, pal.secondary,
                    QRectF(c.x() - 150 * s, c.y() + 36 * s, 300 * s, 20 * s));
+            if (m_mode == MODE_POMODORO) {
+                // cycle dots: filled = focus sessions done in this set
+                int done = m_pomoPhase == PHASE_FOCUS ? m_pomoCycle - 1
+                           : m_pomoCycle;
+                qreal dotR = 4 * s, gap = 16 * s;
+                qreal dx = c.x() - gap * 1.5;
+                qreal dy = c.y() + 66 * s;
+                for (int i = 0; i < 4; ++i) {
+                    QPointF dc(dx + i * gap, dy);
+                    if (i < done) {
+                        g.setPen(Qt::NoPen); g.setBrush(pal.text);
+                        g.drawEllipse(dc, dotR, dotR);
+                    } else if (i == done && m_pomoPhase == PHASE_FOCUS) {
+                        g.setPen(QPen(pal.text, 1.4 * s)); g.setBrush(Qt::NoBrush);
+                        g.drawEllipse(dc, dotR, dotR);
+                    } else {
+                        g.setPen(Qt::NoPen); g.setBrush(pal.track);
+                        g.drawEllipse(dc, dotR, dotR);
+                    }
+                }
+            }
         }
 
         // main buttons
@@ -575,7 +669,8 @@ protected:
             if (id == BTN_MAIN) {
                 QPointF ic(gx + 7 * s, rr.center().y());
                 g.setPen(Qt::NoPen); g.setBrush(fg);
-                bool running = m_mode == MODE_TIMER ? m_timerRunning : m_running;
+                bool running = m_mode == MODE_TIMER ? m_timerRunning
+                               : m_mode == MODE_POMODORO ? m_pomoRunning : m_running;
                 if (m_alarmRinging && m_mode == MODE_TIMER) {
                     g.drawRect(QRectF(ic.x() - 5.5 * s, ic.y() - 5.5 * s,
                                       11 * s, 11 * s));
@@ -593,7 +688,16 @@ protected:
                    QRectF(gx + iconSpace, rr.y(), labelW + 4, rr.height()),
                    Qt::AlignLeft);
         };
-        if (m_mode == MODE_TIMER) {
+        if (m_mode == MODE_POMODORO) {
+            drawButton(L.lapBtn, BTN_RESET, T("Reset", "Zerar"), false);
+            bool atStart = pomoLeft == pomoPhaseDurationMs();
+            drawButton(L.mainBtn, BTN_MAIN,
+                       m_pomoRunning ? T("Pause", "Pausar")
+                                     : atStart ? T("Start", "Iniciar")
+                                               : T("Resume", "Continuar"), true);
+            drawButton(L.restartBtn, BTN_RESTART, T("Restart", "Reiniciar"), false);
+            drawButton(L.skipBtn, BTN_SKIP, T("Skip", "Pular"), false);
+        } else if (m_mode == MODE_TIMER) {
             drawButton(L.lapBtn, BTN_RESET, T("Reset", "Zerar"), false);
             QString mainLabel = m_alarmRinging ? T("Stop alarm", "Parar alarme")
                 : m_timerRunning ? T("Pause", "Pausar")
@@ -601,14 +705,15 @@ protected:
                       ? T("Resume", "Continuar") : T("Start", "Iniciar");
             if (m_timerFinished && !m_alarmRinging) mainLabel = T("Again", "De novo");
             drawButton(L.mainBtn, BTN_MAIN, mainLabel, true);
+            drawButton(L.restartBtn, BTN_RESTART, T("Restart", "Reiniciar"), false);
         } else {
             drawButton(L.lapBtn, BTN_LAP, T("Lap", "Volta"), false);
             drawButton(L.mainBtn, BTN_MAIN,
                        m_running ? T("Pause", "Pausar")
                                  : (elapsed > 0 ? T("Resume", "Continuar")
                                                 : T("Start", "Iniciar")), true);
+            drawButton(L.restartBtn, BTN_RESTART, T("Restart", "Reiniciar"), false);
         }
-        drawButton(L.restartBtn, BTN_RESTART, T("Restart", "Reiniciar"), false);
 
         // secondary links
         auto drawLink = [&](const QRectF& r, int id, const QString& label) {
@@ -626,7 +731,7 @@ protected:
                            QPointF(r.center().x() + lw / 2, y));
             }
         };
-        if (m_mode == MODE_TIMER) {
+        if (m_mode == MODE_TIMER || m_mode == MODE_POMODORO) {
             drawLink(L.resetLink, BTN_ALARM_TOGGLE,
                      m_alarmOn ? T("Alarm: on", "Alarme: ligado")
                                : T("Alarm: off", "Alarme: desligado"));
@@ -639,7 +744,45 @@ protected:
         }
 
         // bottom card
-        if (m_mode == MODE_TIMER) {
+        if (m_mode == MODE_POMODORO) {
+            fillRound(g, L.lapsCard, 12 * s, pal.surface);
+            strokeRound(g, L.lapsCard, 12 * s, pal.border);
+            int values[2] = {m_pomoFocusMin, m_pomoBreakMin};
+            const char* labelsEn[2] = {"focus minutes", "break minutes"};
+            const char* labelsPt[2] = {"minutos de foco", "minutos de pausa"};
+            bool editable = !m_pomoRunning;
+            for (int i = 0; i < 2; ++i) {
+                QRectF fr = L.pomoFieldRect[i];
+                bool selected = editable && m_pomoSelectedField == i;
+                fillRound(g, fr, 10 * s, selected ? pal.hoverBg : pal.bg);
+                strokeRound(g, fr, 10 * s, selected ? pal.text : pal.border,
+                            selected ? 1.6 : 1.0);
+                QColor fg = pal.text;
+                if (!editable) fg.setAlpha(120);
+                textIn(g, QString::asprintf("%02d", values[i]), fField, fg, fr);
+                textIn(g, T(labelsEn[i], labelsPt[i]), fSmall, pal.tertiary,
+                       QRectF(fr.x() - 20 * s, fr.bottom() + 4 * s,
+                              fr.width() + 40 * s, 18 * s));
+            }
+            textIn(g, T("Long break 15 min after 4 focus sessions",
+                        "Pausa longa de 15 min após 4 focos"),
+                   fSmall, pal.tertiary,
+                   QRectF(L.lapsCard.x(), L.pomoFieldRect[0].bottom() + 28 * s,
+                          L.lapsCard.width(), 18 * s));
+            {
+                bool hov = m_hover == BTN_POMO_INFO;
+                QString label = T("What is Pomodoro?", "O que é Pomodoro?");
+                textIn(g, label, fSmall, hov ? pal.text : pal.secondary,
+                       L.pomoInfoLink);
+                if (hov) {
+                    qreal lw = textWidth(g, label, fSmall);
+                    g.setPen(QPen(pal.text, 1));
+                    qreal y = L.pomoInfoLink.center().y() + 9 * s;
+                    g.drawLine(QPointF(L.pomoInfoLink.center().x() - lw / 2, y),
+                               QPointF(L.pomoInfoLink.center().x() + lw / 2, y));
+                }
+            }
+        } else if (m_mode == MODE_TIMER) {
             fillRound(g, L.lapsCard, 12 * s, pal.surface);
             bool flash = m_alarmRinging && m_flashPhase;
             strokeRound(g, L.lapsCard, 12 * s, flash ? pal.red : pal.border,
@@ -766,6 +909,7 @@ protected:
         }
 
         if (m_helpOpen) paintHelp(g, L, pal, s, fBtn, fSmallSemi, fRow, fRowSemi);
+        if (m_pomoInfoOpen) paintPomoInfo(g, L, pal, s, fBtn, fSmallSemi, fRow);
         if (m_alarmRinging && m_flashPhase) {
             g.setPen(QPen(pal.red, 3));
             g.setBrush(Qt::NoBrush);
@@ -811,6 +955,15 @@ protected:
                 {"R", T("Restart the countdown", "Reiniciar a contagem")},
                 {"Delete", T("Reset", "Zerar")},
             }},
+            {QStringLiteral("POMODORO"), {
+                {T("Space / Enter", "Espaço / Enter"),
+                 T("Start / pause", "Iniciar / pausar")},
+                {"N", T("Skip to the next phase", "Pular para a próxima fase")},
+                {QString::fromUtf8("0–9"),
+                 T("Type focus / break minutes", "Digitar minutos de foco / pausa")},
+                {"R", T("Restart the phase", "Reiniciar a fase")},
+                {"Delete", T("Reset the cycle", "Zerar o ciclo")},
+            }},
             {T("GENERAL", "GERAL"), {
                 {"T", T("Light / dark theme", "Tema claro / escuro")},
                 {"F11", T("Fullscreen", "Tela cheia")},
@@ -824,16 +977,153 @@ protected:
         for (const Section& section : sections) {
             textIn(g, section.title, fSmallSemi, pal.tertiary,
                    QRectF(hx, y, hw, 20 * s), Qt::AlignLeft);
-            y += 24 * s;
+            y += 22 * s;
             for (const Row& row : section.rows) {
                 textIn(g, row.key, fRowSemi, pal.text,
-                       QRectF(hx, y, 128 * s, 22 * s), Qt::AlignLeft);
+                       QRectF(hx, y, 128 * s, 21 * s), Qt::AlignLeft);
                 textIn(g, row.action, fRow, pal.secondary,
-                       QRectF(hx + 132 * s, y, hw - 132 * s, 22 * s),
+                       QRectF(hx + 132 * s, y, hw - 132 * s, 21 * s),
                        Qt::AlignLeft);
-                y += 23 * s;
+                y += 21 * s;
             }
-            y += 12 * s;
+            y += 8 * s;
+        }
+    }
+
+    void paintPomoInfo(QPainter& g, const Layout& L, const Palette& pal,
+                       qreal s, const QFont& fBtn, const QFont& fSmallSemi,
+                       const QFont& fRow) {
+        g.fillRect(rect(), QColor(0, 0, 0, 165));
+        fillRound(g, L.pomoInfoCard, 16 * s, pal.surface);
+        strokeRound(g, L.pomoInfoCard, 16 * s, pal.border);
+        qreal hx = L.pomoInfoCard.x() + 24 * s;
+        qreal hw = L.pomoInfoCard.width() - 48 * s;
+        qreal y = L.pomoInfoCard.y() + 16 * s;
+        textIn(g, T("What is Pomodoro?", "O que é Pomodoro?"), fBtn, pal.text,
+               QRectF(hx, y, hw - 40 * s, 30 * s), Qt::AlignLeft);
+        if (m_hover == BTN_POMO_INFO_CLOSE)
+            fillRound(g, L.pomoInfoCloseBtn, 7 * s, pal.hoverBg);
+        QPointF c = L.pomoInfoCloseBtn.center();
+        g.setPen(QPen(pal.secondary, 1.6 * s, Qt::SolidLine, Qt::RoundCap));
+        g.drawLine(c + QPointF(-5, -5) * s, c + QPointF(5, 5) * s);
+        g.drawLine(c + QPointF(5, -5) * s, c + QPointF(-5, 5) * s);
+        y += 46 * s;
+        auto bullet = [&](const QString& text) {
+            g.setPen(Qt::NoPen); g.setBrush(pal.text);
+            g.drawEllipse(QPointF(hx + 3 * s, y + 8 * s), 2.2 * s, 2.2 * s);
+            QRectF r(hx + 16 * s, y, hw - 16 * s, 200 * s);
+            QRectF used = QFontMetricsF(fRow, g.device()).boundingRect(
+                r, Qt::AlignLeft | Qt::TextWordWrap, text);
+            g.setFont(fRow); g.setPen(pal.secondary);
+            g.drawText(r, Qt::AlignLeft | Qt::TextWordWrap, text);
+            y += used.height() + 10 * s;
+        };
+        bullet(T("Work in focused blocks: 25 minutes of full focus, then a "
+                 "5-minute break.",
+                 "Trabalhe em blocos de foco: 25 minutos de concentração "
+                 "total, depois 5 minutos de pausa."));
+        bullet(T("After 4 blocks, take a longer break (15 minutes).",
+                 "Depois de 4 blocos, faça uma pausa maior (15 minutos)."));
+        y += 6 * s;
+        textIn(g, T("HOW TO MAKE IT WORK", "COMO FAZER FUNCIONAR"), fSmallSemi,
+               pal.tertiary, QRectF(hx, y, hw, 20 * s), Qt::AlignLeft);
+        y += 28 * s;
+        bullet(T("Pick one task before starting; write it down.",
+                 "Escolha uma tarefa antes de começar; anote ela."));
+        bullet(T("During focus, no phone, no tabs, no quick checks. Note "
+                 "distractions on paper and return.",
+                 "No foco, sem celular, sem abas, sem \"só uma olhadinha\". "
+                 "Anote a distração no papel e volte."));
+        bullet(T("On the break, actually rest: stand up, water, look away "
+                 "from the screen.",
+                 "Na pausa, descanse de verdade: levante, beba água, olhe "
+                 "pra longe da tela."));
+        bullet(T("If you finish early, review or plan the next block instead "
+                 "of stopping.",
+                 "Se terminar antes, revise ou planeje o próximo bloco em "
+                 "vez de parar."));
+        bullet(T("Adjust the times to your rhythm: 25/5 is a starting point, "
+                 "not a rule.",
+                 "Ajuste os tempos ao seu ritmo: 25/5 é ponto de partida, "
+                 "não regra."));
+    }
+
+    // ----------------------------------------------------------- pomodoro --
+    qint64 pomoPhaseDurationMs() const {
+        int minutes = m_pomoPhase == PHASE_FOCUS ? m_pomoFocusMin
+                      : m_pomoPhase == PHASE_BREAK ? m_pomoBreakMin : 15;
+        return qint64(minutes) * 60 * 1000;
+    }
+    qint64 pomoRemainingMs() const {
+        if (!m_pomoRunning) return std::max<qint64>(0, m_pomoRemainingMs);
+        qint64 used = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          Clock::now() - m_pomoSteadyStart).count();
+        return std::max<qint64>(0, m_pomoRemainingMs - used);
+    }
+    void pomoAdvancePhase() {
+        if (m_pomoPhase == PHASE_FOCUS)
+            m_pomoPhase = m_pomoCycle >= 4 ? PHASE_LONG_BREAK : PHASE_BREAK;
+        else if (m_pomoPhase == PHASE_BREAK) {
+            m_pomoCycle = std::min(4, m_pomoCycle + 1);
+            m_pomoPhase = PHASE_FOCUS;
+        } else {
+            m_pomoCycle = 1;
+            m_pomoPhase = PHASE_FOCUS;
+        }
+        m_pomoRemainingMs = pomoPhaseDurationMs();
+    }
+    void pomoPhaseEnded() {
+        pomoAdvancePhase();
+        m_pomoSteadyStart = Clock::now();
+        m_pomoRunning = true;  // next phase counts right away, hands-free
+        if (m_alarmOn) startAlarmSoundCount(2);
+        showNormal();
+        raise();
+        refreshTimer();
+        saveState();
+        update();
+    }
+    void pomoSkip() {
+        stopAlarmSound();
+        bool wasRunning = m_pomoRunning;
+        pomoAdvancePhase();
+        m_pomoRunning = wasRunning;
+        if (wasRunning) m_pomoSteadyStart = Clock::now();
+        refreshTimer();
+        saveState();
+        update();
+    }
+    void pomoSetMinutes(int field, int minutes) {
+        minutes = std::clamp(minutes, 1, 99);
+        int& target = field == 0 ? m_pomoFocusMin : m_pomoBreakMin;
+        bool atFull = !m_pomoRunning &&
+                      m_pomoRemainingMs == pomoPhaseDurationMs() &&
+                      ((field == 0 && m_pomoPhase == PHASE_FOCUS) ||
+                       (field == 1 && m_pomoPhase == PHASE_BREAK));
+        target = minutes;
+        if (atFull) m_pomoRemainingMs = pomoPhaseDurationMs();
+        saveState();
+        update();
+    }
+    void pomoAdjustField(int delta) {
+        if (m_pomoRunning) return;
+        int current = m_pomoSelectedField == 0 ? m_pomoFocusMin : m_pomoBreakMin;
+        int next = (current - 1 + delta) % 99;
+        if (next < 0) next += 99;
+        m_pomoFieldFresh = true;
+        pomoSetMinutes(m_pomoSelectedField, next + 1);
+    }
+    void pomoTypeDigit(int digit) {
+        if (m_pomoRunning) return;
+        int current = m_pomoSelectedField == 0 ? m_pomoFocusMin : m_pomoBreakMin;
+        if (m_pomoFieldFresh) {
+            pomoSetMinutes(m_pomoSelectedField, std::max(1, digit));
+            m_pomoFieldFresh = false;
+        } else {
+            pomoSetMinutes(m_pomoSelectedField,
+                           std::min(99, current * 10 + digit));
+            if (m_pomoSelectedField < 1) m_pomoSelectedField++;
+            m_pomoFieldFresh = true;
         }
     }
 
@@ -879,6 +1169,12 @@ protected:
         out += QString("timerRunning=%1\n").arg(m_timerRunning ? 1 : 0);
         out += QString("timerFinished=%1\n").arg(m_timerFinished ? 1 : 0);
         out += QString("alarmOn=%1\n").arg(m_alarmOn ? 1 : 0);
+        out += QString("pomoFocus=%1\n").arg(m_pomoFocusMin);
+        out += QString("pomoBreak=%1\n").arg(m_pomoBreakMin);
+        out += QString("pomoPhase=%1\n").arg(m_pomoPhase);
+        out += QString("pomoCycle=%1\n").arg(m_pomoCycle);
+        out += QString("pomoRemaining=%1\n").arg(pomoRemainingMs());
+        out += QString("pomoRunning=%1\n").arg(m_pomoRunning ? 1 : 0);
         out += "laps=";
         for (size_t i = 0; i < m_laps.size(); ++i) {
             if (i) out += ",";
@@ -892,7 +1188,7 @@ protected:
         QFile f(stateDir() + "/state.txt");
         if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return;
         qint64 elapsed = 0, savedAt = 0;
-        bool wasRunning = false, timerWasRunning = false;
+        bool wasRunning = false, timerWasRunning = false, pomoWasRunning = false;
         while (!f.atEnd()) {
             QString line = QString::fromUtf8(f.readLine()).trimmed();
             int eq = line.indexOf('=');
@@ -904,7 +1200,15 @@ protected:
             else if (key == "running") wasRunning = val.toInt() != 0;
             else if (key == "elapsed") elapsed = val.toLongLong();
             else if (key == "savedAt") savedAt = val.toLongLong();
-            else if (key == "mode") m_mode = val.toInt() == 1 ? MODE_TIMER : MODE_STOPWATCH;
+            else if (key == "mode")
+                m_mode = val.toInt() == 1 ? MODE_TIMER
+                         : val.toInt() == 2 ? MODE_POMODORO : MODE_STOPWATCH;
+            else if (key == "pomoFocus") m_pomoFocusMin = std::clamp(val.toInt(), 1, 99);
+            else if (key == "pomoBreak") m_pomoBreakMin = std::clamp(val.toInt(), 1, 99);
+            else if (key == "pomoPhase") m_pomoPhase = std::clamp(val.toInt(), 0, 2);
+            else if (key == "pomoCycle") m_pomoCycle = std::clamp(val.toInt(), 1, 4);
+            else if (key == "pomoRemaining") m_pomoRemainingMs = val.toLongLong();
+            else if (key == "pomoRunning") pomoWasRunning = val.toInt() != 0;
             else if (key == "timerDuration") m_timerDurationMs = val.toLongLong();
             else if (key == "timerRemaining") m_timerRemainingMs = val.toLongLong();
             else if (key == "timerRunning") timerWasRunning = val.toInt() != 0;
@@ -945,6 +1249,26 @@ protected:
             }
         }
         m_timerRemainingMs = std::max<qint64>(0, m_timerRemainingMs);
+        m_pomoRemainingMs = std::clamp(m_pomoRemainingMs, qint64(0),
+                                       pomoPhaseDurationMs());
+        if (pomoWasRunning && savedAt > 0) {
+            qint64 extra = std::max<qint64>(0, EpochMs() - savedAt);
+            m_pomoRunning = true;
+            // walk through phases that elapsed while closed
+            for (int guard = 0; guard < 10000 && extra >= m_pomoRemainingMs;
+                 ++guard) {
+                extra -= m_pomoRemainingMs;
+                pomoAdvancePhase();
+                if (extra == 0) {  // ended exactly: pause at the boundary
+                    m_pomoRunning = false;
+                    break;
+                }
+            }
+            if (m_pomoRunning) {
+                m_pomoRemainingMs -= extra;
+                m_pomoSteadyStart = Clock::now();
+            }
+        }
         if (m_alwaysTop) setWindowFlag(Qt::WindowStaysOnTopHint, true);
     }
 
@@ -970,6 +1294,12 @@ protected:
         m_sound->setLoopCount(loop ? QSoundEffect::Infinite : 1);
         m_sound->play();
         if (loop) m_alarmLimit->start(5 * 60 * 1000);
+    }
+    void startAlarmSoundCount(int times) {
+        ensureSound();
+        m_sound->stop();
+        m_sound->setLoopCount(times);
+        m_sound->play();
     }
     void stopAlarmSound() {
         if (m_sound) m_sound->stop();
@@ -1001,16 +1331,17 @@ protected:
 
     // ------------------------------------------------------------ actions --
     void refreshTimer() {
-        if (m_running || m_timerRunning || m_alarmRinging) m_tick->start();
+        if (m_running || m_timerRunning || m_pomoRunning || m_alarmRinging) m_tick->start();
         else m_tick->stop();
     }
     void onTick() {
+        if (m_pomoRunning && pomoRemainingMs() <= 0) { pomoPhaseEnded(); return; }
         if (m_timerRunning && timerRemainingMs() <= 0) { finishTimer(); return; }
         if (m_alarmRinging && EpochMs() - m_lastFlashMs > 500) {
             m_lastFlashMs = EpochMs();
             m_flashPhase = !m_flashPhase;
         }
-        if ((m_running || m_timerRunning) && EpochMs() - m_lastSaveMs > 1000)
+        if ((m_running || m_timerRunning || m_pomoRunning) && EpochMs() - m_lastSaveMs > 1000)
             saveState();
         update();
     }
@@ -1062,7 +1393,18 @@ protected:
         applyParts(parts);
     }
     void toggleStartPause() {
-        if (m_mode == MODE_TIMER) {
+        if (m_mode == MODE_POMODORO) {
+            if (m_pomoRunning) {
+                m_pomoRemainingMs = pomoRemainingMs();
+                m_pomoRunning = false;
+                stopAlarmSound();
+            } else {
+                if (m_pomoRemainingMs <= 0)
+                    m_pomoRemainingMs = pomoPhaseDurationMs();
+                m_pomoSteadyStart = Clock::now();
+                m_pomoRunning = true;
+            }
+        } else if (m_mode == MODE_TIMER) {
             if (m_alarmRinging) {
                 stopAlarm();
             } else if (m_timerFinished) {
@@ -1098,6 +1440,16 @@ protected:
         update();
     }
     void restart() {
+        if (m_mode == MODE_POMODORO) {
+            stopAlarmSound();
+            m_pomoRemainingMs = pomoPhaseDurationMs();
+            m_pomoSteadyStart = Clock::now();
+            m_pomoRunning = true;
+            refreshTimer();
+            saveState();
+            update();
+            return;
+        }
         if (m_mode == MODE_TIMER) {
             stopAlarm();
             m_timerFinished = false;
@@ -1116,6 +1468,17 @@ protected:
         update();
     }
     void resetAll() {
+        if (m_mode == MODE_POMODORO) {
+            stopAlarmSound();
+            m_pomoRunning = false;
+            m_pomoPhase = PHASE_FOCUS;
+            m_pomoCycle = 1;
+            m_pomoRemainingMs = pomoPhaseDurationMs();
+            refreshTimer();
+            saveState();
+            update();
+            return;
+        }
         if (m_mode == MODE_TIMER) {
             stopAlarm();
             m_timerRunning = false;
@@ -1132,8 +1495,9 @@ protected:
         update();
     }
     void copyTime() {
-        QGuiApplication::clipboard()->setText(
-            FormatFull(m_mode == MODE_TIMER ? timerRemainingMs() : elapsedMs()));
+        QGuiApplication::clipboard()->setText(FormatFull(
+            m_mode == MODE_TIMER ? timerRemainingMs()
+            : m_mode == MODE_POMODORO ? pomoRemainingMs() : elapsedMs()));
     }
     void exportCsv() {
         if (m_laps.empty()) return;
@@ -1169,9 +1533,18 @@ protected:
     void doButton(int id) {
         switch (id) {
             case BTN_HELP: m_helpOpen = !m_helpOpen; update(); break;
+            case BTN_POMO_INFO: m_pomoInfoOpen = true; update(); break;
+            case BTN_POMO_INFO_CLOSE: m_pomoInfoOpen = false; update(); break;
             case BTN_HELP_CLOSE: m_helpOpen = false; update(); break;
             case BTN_MODE_SW: setMode(MODE_STOPWATCH); break;
             case BTN_MODE_TIMER: setMode(MODE_TIMER); break;
+            case BTN_MODE_POMO: setMode(MODE_POMODORO); break;
+            case BTN_SKIP: pomoSkip(); break;
+            case BTN_POMO_FIELD_FOCUS: case BTN_POMO_FIELD_BREAK:
+                m_pomoSelectedField = id - BTN_POMO_FIELD_FOCUS;
+                m_pomoFieldFresh = true;
+                update();
+                break;
             case BTN_FIELD_H: case BTN_FIELD_M: case BTN_FIELD_S:
                 m_selectedField = id - BTN_FIELD_H;
                 m_fieldFresh = true;
@@ -1179,7 +1552,7 @@ protected:
                 break;
             case BTN_ALARM_TOGGLE:
                 m_alarmOn = !m_alarmOn;
-                if (!m_alarmOn && m_alarmRinging) stopAlarm();
+                if (!m_alarmOn) { stopAlarm(); stopAlarmSound(); }
                 saveState(); update();
                 break;
             case BTN_TEST_SOUND: startAlarmSound(false); break;
@@ -1231,6 +1604,11 @@ protected:
             update();
             return;
         }
+        if (m_pomoInfoOpen && !L.pomoInfoCard.contains(e->position())) {
+            m_pomoInfoOpen = false;
+            update();
+            return;
+        }
         int hit = hitButton(L, e->position());
         if (hit != BTN_NONE && buttonEnabled(hit)) {
             m_pressed = hit;
@@ -1254,9 +1632,20 @@ protected:
             toggleFullscreen();
     }
     void wheelEvent(QWheelEvent* e) override {
-        if (m_helpOpen) return;
+        if (m_helpOpen || m_pomoInfoOpen) return;
         int delta = e->angleDelta().y();
         if (delta == 0) return;
+        if (m_mode == MODE_POMODORO) {
+            Layout L = computeLayout();
+            for (int i = 0; i < 2; ++i) {
+                if (L.pomoFieldRect[i].contains(e->position())) {
+                    m_pomoSelectedField = i;
+                    pomoAdjustField(delta > 0 ? 1 : -1);
+                    return;
+                }
+            }
+            return;
+        }
         if (m_mode == MODE_TIMER) {
             Layout L = computeLayout();
             for (int i = 0; i < 3; ++i) {
@@ -1279,7 +1668,33 @@ protected:
             else if (e->key() == Qt::Key_F11) toggleFullscreen();
             return;
         }
+        if (m_pomoInfoOpen) {
+            if (e->key() == Qt::Key_Escape) { m_pomoInfoOpen = false; update(); }
+            else if (e->key() == Qt::Key_F11) toggleFullscreen();
+            return;
+        }
         bool ctrl = e->modifiers() & Qt::ControlModifier;
+        if (m_mode == MODE_POMODORO && !ctrl) {
+            if (e->key() >= Qt::Key_0 && e->key() <= Qt::Key_9) {
+                pomoTypeDigit(e->key() - Qt::Key_0);
+                return;
+            }
+            switch (e->key()) {
+                case Qt::Key_Tab:
+                case Qt::Key_Right:
+                    m_pomoSelectedField = (m_pomoSelectedField + 1) % 2;
+                    m_pomoFieldFresh = true; update(); return;
+                case Qt::Key_Left:
+                    m_pomoSelectedField = (m_pomoSelectedField + 1) % 2;
+                    m_pomoFieldFresh = true; update(); return;
+                case Qt::Key_Up: pomoAdjustField(1); return;
+                case Qt::Key_Down: pomoAdjustField(-1); return;
+                case Qt::Key_Return:
+                case Qt::Key_Enter: toggleStartPause(); return;
+                case Qt::Key_N: pomoSkip(); return;
+                default: break;
+            }
+        }
         if (m_mode == MODE_TIMER && !ctrl) {
             if (e->key() >= Qt::Key_0 && e->key() <= Qt::Key_9) {
                 typeDigit(e->key() - Qt::Key_0);
@@ -1331,7 +1746,15 @@ private:
     bool m_timerExpiredWhileClosed = false;
     int m_selectedField = 1;
     bool m_fieldFresh = true;
+    int m_pomoFocusMin = 25, m_pomoBreakMin = 5;
+    int m_pomoPhase = PHASE_FOCUS, m_pomoCycle = 1;
+    qint64 m_pomoRemainingMs = 25LL * 60 * 1000;
+    bool m_pomoRunning = false;
+    Clock::time_point m_pomoSteadyStart;
+    int m_pomoSelectedField = 0;
+    bool m_pomoFieldFresh = true;
     bool m_helpOpen = false;
+    bool m_pomoInfoOpen = false;
     int m_hover = BTN_NONE, m_pressed = BTN_NONE;
     QSize m_savedSize, m_preFullSize;
     bool m_hasSavedSize = false;
@@ -1345,14 +1768,19 @@ int main(int argc, char* argv[]) {
     QApplication::setApplicationName(QStringLiteral("study-timer"));
     QApplication::setApplicationDisplayName(QStringLiteral("Study Timer"));
     QApplication::setOrganizationName(QStringLiteral("Felpscripter"));
-    QApplication::setApplicationVersion(QStringLiteral("1.5.1"));
+    QApplication::setApplicationVersion(QStringLiteral("1.6.0"));
 
     QStringList args = app.arguments();
     int shotIdx = args.indexOf(QStringLiteral("--screenshot"));
     if (shotIdx >= 0 && shotIdx + 2 < args.size()) {
-        // --screenshot <stopwatch|timer> <path.png>
+        // --screenshot <stopwatch|timer|pomodoro> <path.png>
         StudyTimer w(true);
-        w.setDemoMode(args[shotIdx + 1] == "timer" ? MODE_TIMER : MODE_STOPWATCH);
+        if (args[shotIdx + 1].startsWith(QStringLiteral("pomodoro-info")))
+            w.setDemoPomoInfo(args[shotIdx + 1].endsWith(QStringLiteral("-pt")));
+        else
+            w.setDemoMode(args[shotIdx + 1] == "timer" ? MODE_TIMER
+                          : args[shotIdx + 1] == "pomodoro" ? MODE_POMODORO
+                                                            : MODE_STOPWATCH);
         w.show();
         app.processEvents();
         bool ok = w.grab().save(args[shotIdx + 2]);
