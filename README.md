@@ -23,9 +23,20 @@ can be switched with the **EN/PT** button.
 and run it to install. A portable version, `StudyTimer-portable.exe`, is also
 available there and needs no installation.
 
-**Linux:** download `StudyTimer-x86_64.AppImage` from the same release, make
-it executable (`chmod +x`) and run it on any distro. On Arch Linux and
-CachyOS, the native package in `packaging/arch` builds with `makepkg -si`.
+**Linux:** download `StudyTimer-x86_64.AppImage` from the same release and
+run it on any distro, no installation needed:
+
+```bash
+chmod +x StudyTimer-x86_64.AppImage
+./StudyTimer-x86_64.AppImage
+```
+
+On Ubuntu 24.04 and newer, if it fails with a FUSE error, install
+`libfuse2t64` (`sudo apt install libfuse2t64`) and run it again, or use
+`./StudyTimer-x86_64.AppImage --appimage-extract-and-run`.
+
+On Arch Linux and CachyOS, the native package in `packaging/arch` builds
+with `makepkg -si`.
 
 Windows may show a SmartScreen warning because the app is not signed yet.
 Click **More info**, then **Run anyway**.
