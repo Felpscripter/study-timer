@@ -1,4 +1,4 @@
-// Study Timer - cross-platform (Qt 6 Widgets), version 1.6.2
+// Study Timer - cross-platform (Qt 6 Widgets), version 1.6.3
 // Stopwatch + countdown timer + Pomodoro by Luiz Felipe Ribeiro (@Felpscripter).
 // Minimalist monochrome design, light/dark themes, English/Portuguese.
 // State is saved on disk so closing the app never loses time, laps or theme.
@@ -7,6 +7,7 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QFontDatabase>
@@ -18,6 +19,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QSaveFile>
+#include <QScreen>
 #include <QSoundEffect>
 #include <QStandardPaths>
 #include <QPalette>
@@ -153,6 +155,12 @@ public:
         m_pt = QLocale::system().language() == QLocale::Portuguese;
         loadState();
         if (m_hasSavedSize) resize(m_savedSize);
+        else if (!demo) { // restore rect default: 460x700 centered
+            QRect avail = QGuiApplication::primaryScreen()
+                              ? QGuiApplication::primaryScreen()->availableGeometry()
+                              : QRect(0, 0, 1280, 800);
+            move(avail.center() - QPoint(width() / 2, height() / 2));
+        }
         if (demo) {  // screenshot mode: dark, English, populated
             m_dark = true; m_pt = false; m_helpOpen = false;
             m_accumMs = 754321; m_running = false;
@@ -171,6 +179,7 @@ public:
                 m_transTimer->stop();
                 m_transFrom = -1;
                 m_transOld = QPixmap();
+                m_transNew = QPixmap();
             }
             update();
         });
@@ -194,7 +203,10 @@ public:
                 else busy = true;
             }
             if (!busy) { m_hoverTimer->stop(); m_hoverLastMs = 0; }
-            update();
+            Layout L = computeLayout();
+            QRectF row = L.lapBtn.united(L.mainBtn).united(L.restartBtn);
+            if (!L.skipBtn.isEmpty()) row = row.united(L.skipBtn);
+            update(row.adjusted(-14, -14, 14, 14).toAlignedRect());
         });
 
         m_tick = new QTimer(this);
@@ -220,10 +232,23 @@ public:
     }
     void setDemoTransition() { // frozen mid-transition frame for checks
         m_transOld = grab();
-        m_transFrom = MODE_STOPWATCH;
         m_mode = MODE_TIMER;
+        m_transFrom = -1;
+        m_transNew = grab(); // plain new frame, no crossfade baked in
+        m_transFrom = MODE_STOPWATCH;
         m_transFrozen = 0.5;
         update();
+    }
+    double benchTransition() { // dev check: ms per transition frame
+        setDemoTransition();
+        const int frames = 60;
+        QElapsedTimer t;
+        t.start();
+        for (int i = 0; i < frames; ++i) {
+            m_transFrozen = qreal(i) / frames;
+            repaint();
+        }
+        return double(t.elapsed()) / frames;
     }
     void setDemoLight() { m_dark = false; update(); }
     void setDemoPomoInfo(bool pt) {
@@ -517,8 +542,56 @@ protected:
         g.drawPixmap(0, 0, m_bgCache);
         (void)pal;
     }
-    void paintEvent(QPaintEvent*) override {
+    void paintEvent(QPaintEvent* e) override {
+        // Fast path: mode transition animates two pre-rendered frames
+        // with alpha blits only - no scene/text/watermark re-render.
+        if (m_transFrom >= 0 && !m_transOld.isNull() &&
+            !m_transNew.isNull() && m_transOld.size() == size() &&
+            m_transNew.size() == size() && !m_helpOpen && !m_pomoInfoOpen) {
+            QPainter g(this);
+            g.setRenderHint(QPainter::Antialiasing);
+            g.setRenderHint(QPainter::TextAntialiasing);
+            qreal s = scale(), w = width();
+            Palette pal = GetPalette(m_dark);
+            Layout L = computeLayout();
+            qreal e2 = transEase();
+            qreal top = L.modeSeg.bottom() + 2;
+            g.drawPixmap(0, 0, m_transOld); // header + old content
+            g.setOpacity(e2);
+            g.drawPixmap(QPointF(0, top + (1 - e2) * 10 * s), m_transNew,
+                         QRectF(0, top, w, height() - top));
+            g.setOpacity(1);
+            // segment band redrawn cheaply: pill slides, labels relight
+            QRectF band(0, L.modeSeg.top() - 4 * s, w,
+                        L.modeSeg.height() + 8 * s);
+            g.save();
+            g.setClipRect(band);
+            g.fillRect(band, pal.bg);
+            drawWatermark(g, pal, s, w, height());
+            g.restore();
+            QFont fBtn = font(14 * s, true);
+            fillRound(g, L.modeSeg, L.modeSeg.height() / 2, pal.surface);
+            strokeRound(g, L.modeSeg, L.modeSeg.height() / 2, pal.border);
+            QRectF btns[3] = {L.modeSwBtn, L.modeTimerBtn, L.modePomoBtn};
+            QRectF pill = btns[m_mode];
+            if (m_transFrom != m_mode)
+                pill.moveLeft(btns[m_transFrom].x() +
+                              (btns[m_mode].x() - btns[m_transFrom].x()) * e2);
+            fillRound(g, pill, pill.height() / 2, pal.primaryBg);
+            auto segBtn = [&](const QRectF& r, const QString& label, bool sel) {
+                textIn(g, label, fBtn,
+                       (sel && e2 >= 0.5) ? pal.primaryText : pal.secondary, r);
+            };
+            segBtn(L.modeSwBtn, T("Stopwatch", "Cronômetro"),
+                   m_mode == MODE_STOPWATCH);
+            segBtn(L.modeTimerBtn, T("Timer", "Temporizador"),
+                   m_mode == MODE_TIMER);
+            segBtn(L.modePomoBtn, QStringLiteral("Pomodoro"),
+                   m_mode == MODE_POMODORO);
+            return;
+        }
         QPainter g(this);
+        g.setClipRect(e->rect()); // partial repaints stay partial
         g.setRenderHint(QPainter::Antialiasing);
         g.setRenderHint(QPainter::TextAntialiasing);
         qreal s = scale(), w = width(), h = height();
@@ -662,15 +735,6 @@ protected:
         segBtn(L.modePomoBtn, BTN_MODE_POMO, QStringLiteral("Pomodoro"),
                m_mode == MODE_POMODORO);
 
-        // content crossfades in, rising ~10px (old frame drawn on top
-        // fading out, after the footer)
-        const bool transActive = m_transFrom >= 0 && !m_transOld.isNull();
-        const qreal transE = transEase();
-        if (transActive) {
-            g.save();
-            g.translate(0, (1 - transE) * 10 * s);
-            g.setOpacity(transE);
-        }
 
         // progress ring
         {
@@ -1109,15 +1173,6 @@ protected:
             }
         }
 
-        if (transActive) {
-            g.restore();
-            qreal top = L.modeSeg.bottom() + 2;
-            g.setOpacity(1 - transE);
-            g.drawPixmap(QRectF(0, top, w, h - top), m_transOld,
-                         QRectF(0, top, m_transOld.width(),
-                                m_transOld.height() - top));
-            g.setOpacity(1);
-        }
         if (m_helpOpen) paintHelp(g, L, pal, s, fBtn, fSmallSemi, fRow, fRowSemi);
         if (m_pomoInfoOpen) paintPomoInfo(g, L, pal, s, fBtn, fSmallSemi, fRow);
         if (m_alarmRinging && m_flashPhase) {
@@ -1287,7 +1342,8 @@ protected:
         m_pomoSteadyStart = Clock::now();
         m_pomoRunning = true;  // next phase counts right away, hands-free
         if (m_alarmOn) startAlarmSoundCount(2);
-        showNormal();
+        if (isMinimized())
+            setWindowState(windowState() & ~Qt::WindowMinimized);
         raise();
         refreshTimer();
         saveState();
@@ -1371,7 +1427,7 @@ protected:
         out += QString("running=%1\n").arg(m_running ? 1 : 0);
         out += QString("elapsed=%1\n").arg(elapsedMs());
         out += QString("savedAt=%1\n").arg(EpochMs());
-        QSize sz = isFullScreen() ? m_preFullSize : size();
+        QSize sz = isFullScreen() ? m_preFullSize : normalGeometry().size();
         out += QString("win=%1,%2\n").arg(sz.width()).arg(sz.height());
         out += QString("mode=%1\n").arg(m_mode);
         out += QString("timerDuration=%1\n").arg(m_timerDurationMs);
@@ -1531,7 +1587,8 @@ protected:
             m_lastFlashMs = EpochMs();
             startAlarmSound(true);
         }
-        showNormal();
+        if (isMinimized())
+            setWindowState(windowState() & ~Qt::WindowMinimized);
         raise();
         activateWindow();
         refreshTimer();
@@ -1553,7 +1610,11 @@ protected:
         }
         if ((m_running || m_timerRunning || m_pomoRunning) && EpochMs() - m_lastSaveMs > 1000)
             saveState();
-        update();
+        if (m_alarmRinging) update();
+        else {
+            Layout L = computeLayout();
+            update(L.ring.adjusted(-6, -6, 6, 6).toAlignedRect());
+        }
     }
     qreal transEase() const { // 0..1 ease-out cubic, 220 ms
         if (m_transFrom < 0) return 1;
@@ -1565,16 +1626,23 @@ protected:
         return 1 - q * q * q;
     }
     void setMode(int mode) {
-        if (mode != m_mode) {
-            // capture current frame for the crossfade; clicking another
-            // mode mid-animation restarts cleanly from what is on screen
+        if (mode != m_mode && isVisible() && !isMinimized()) {
+            // Pre-render old + new frames ONCE; animation frames are
+            // alpha blits only. Clicking another mode mid-animation
+            // restarts cleanly from what is on screen.
             m_transOld = grab();
-            m_transFrom = m_mode;
+            int from = m_mode;
+            m_mode = mode;
+            m_transFrom = -1;
+            m_transNew = grab(); // plain new frame
+            m_transFrom = from;
             m_transFrozen = -1;
             m_transStartMs = EpochMs();
             if (m_transTimer) m_transTimer->start();
+        } else {
+            m_mode = mode;
         }
-        m_mode = mode; saveState(); update();
+        saveState(); update();
     }
     void setDuration(qint64 ms) {
         if (m_timerRunning || m_alarmRinging) return;
@@ -1751,10 +1819,14 @@ protected:
     }
     void toggleFullscreen() {
         if (isFullScreen()) {
-            showNormal();
-            if (m_preFullSize.isValid()) resize(m_preFullSize);
+            if (m_preFullMaximized) showMaximized();
+            else {
+                showNormal();
+                if (m_preFullSize.isValid()) resize(m_preFullSize);
+            }
         } else {
-            m_preFullSize = size();
+            m_preFullMaximized = isMaximized();
+            m_preFullSize = normalGeometry().size();
             showFullScreen();
         }
         saveState();
@@ -1998,6 +2070,7 @@ private:
     bool m_pomoInfoOpen = false;
     int m_hover = BTN_NONE, m_pressed = BTN_NONE;
     QSize m_savedSize, m_preFullSize;
+    bool m_preFullMaximized = false;
     bool m_hasSavedSize = false;
     QPixmap m_bgCache;
     QSize m_bgSize;
@@ -2006,7 +2079,7 @@ private:
     int m_transFrom = -1;
     qint64 m_transStartMs = 0;
     qreal m_transFrozen = -1; // >=0: frozen progress (screenshot checks)
-    QPixmap m_transOld;
+    QPixmap m_transOld, m_transNew; // pre-rendered frames: blits only
     QTimer* m_transTimer = nullptr;
     qreal m_btnAmt[64] = {}; // hover grow: 0 normal, 1 = +5%, -0.4 pressed
     QTimer* m_hoverTimer = nullptr;
@@ -2026,9 +2099,16 @@ int main(int argc, char* argv[]) {
     QApplication::setApplicationName(QStringLiteral("study-timer"));
     QApplication::setApplicationDisplayName(QStringLiteral("Study Timer"));
     QApplication::setOrganizationName(QStringLiteral("Felpscripter"));
-    QApplication::setApplicationVersion(QStringLiteral("1.6.2"));
+    QApplication::setApplicationVersion(QStringLiteral("1.6.3"));
 
     QStringList args = app.arguments();
+    if (args.contains(QStringLiteral("--bench-transition"))) {
+        StudyTimer w(true);
+        w.show();
+        app.processEvents();
+        qInfo("transition frame: %.2f ms", w.benchTransition());
+        return 0;
+    }
     int shotIdx = args.indexOf(QStringLiteral("--screenshot"));
     if (shotIdx >= 0 && shotIdx + 2 < args.size()) {
         // --screenshot <stopwatch|timer|pomodoro> <path.png> [WxH]
@@ -2059,6 +2139,6 @@ int main(int argc, char* argv[]) {
     }
 
     StudyTimer w;
-    w.show();
+    w.showMaximized(); // opens maximized; restore returns to saved size
     return app.exec();
 }

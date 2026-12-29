@@ -49,6 +49,8 @@ static float g_scale = 1.0f;                    // escala efetiva da interface
 static float g_baseScale = 1.0f;                // escala DPI do monitor
 static bool g_fullscreen = false;
 static RECT g_preFullRect = {0, 0, 0, 0};       // janela antes da tela cheia
+static RECT g_preFullNormalRect = {0, 0, 0, 0}; // restore rect pre-fullscreen
+static bool g_preFullMaximized = false;
 static float g_scrollPx = 0.0f;                 // rolagem da lista de voltas
 static RECT g_savedRect = {0, 0, 0, 0};
 static bool g_hasSavedRect = false;
@@ -86,7 +88,13 @@ static long long EpochMs();
 static int g_transFromMode = -1;
 static long long g_transStartMs = 0;
 static HBITMAP g_transOldBmp = nullptr;
+static HDC g_transOldDC = nullptr;
+static HBITMAP g_transNewBmp = nullptr; // pre-rendered new frame
+static HDC g_transNewDC = nullptr;
+static bool g_transNewReady = false;
 static int g_transOldW = 0, g_transOldH = 0;
+static bool g_transTimerRes = false, g_hoverTimerRes = false;
+static void TransCleanup(); // fwd
 static bool g_poppinsLoaded = false;
 static float TransEase() { // 0..1 ease-out cubico, 220 ms
     if (g_transFromMode < 0) return 1.0f;
@@ -116,7 +124,9 @@ static int g_hoverBtn = BTN_NONE;
 static float g_btnAmt[64] = {};
 static long long g_hoverLastMs = 0;
 static void KickHoverAnim() {
-    if (g_hwnd) SetTimer(g_hwnd, 3, 16, nullptr);
+    if (!g_hwnd) return;
+    if (!g_hoverTimerRes) { timeBeginPeriod(1); g_hoverTimerRes = true; }
+    SetTimer(g_hwnd, 3, 16, nullptr);
 }
 static int g_pressedBtn = BTN_NONE;
 static bool g_trackingMouse = false;
@@ -245,8 +255,14 @@ static void SaveState() {
     std::wofstream f(tmp.c_str(), std::ios::trunc);
     if (!f) return;
     RECT rc = {0, 0, 0, 0};
-    if (g_fullscreen) rc = g_preFullRect;
-    else if (g_hwnd) GetWindowRect(g_hwnd, &rc);
+    if (g_fullscreen) rc = g_preFullNormalRect;
+    else if (g_hwnd) {
+        // store the RESTORE rect, never the maximized rect
+        WINDOWPLACEMENT wp = {};
+        wp.length = sizeof(wp);
+        if (GetWindowPlacement(g_hwnd, &wp)) rc = wp.rcNormalPosition;
+        else GetWindowRect(g_hwnd, &rc);
+    }
     f << L"dark=" << (g_dark ? 1 : 0) << L"\n";
     f << L"lang=" << (g_pt ? L"pt" : L"en") << L"\n";
     f << L"top=" << (g_alwaysTop ? 1 : 0) << L"\n";
@@ -625,25 +641,49 @@ static void LoadEmbeddedFonts() {
 }
 static Font* MakeFont(float size, bool semibold) {
     float px = size * g_scale;
+    // cache: creating 9 GDI+ fonts per frame was pure overhead.
+    // px rounded to 0.5 so hover-grow sizes share entries.
+    struct FontEntry { float px; bool semi; Font* font; };
+    static FontEntry cache[96];
+    static int cacheCount = 0;
+    float keyPx = floorf(px * 2.0f + 0.5f) / 2.0f;
+    for (int i = 0; i < cacheCount; ++i)
+        if (cache[i].px == keyPx && cache[i].semi == semibold)
+            return cache[i].font;
+    if (cacheCount >= 96) {
+        for (int i = 0; i < cacheCount; ++i) delete cache[i].font;
+        cacheCount = 0;
+    }
+    Font* made = nullptr;
+    auto finish = [&]() {
+        cache[cacheCount++] = {keyPx, semibold, made};
+        return made;
+    };
+    px = keyPx;
     if (g_poppinsLoaded) {
         if (semibold) {
             FontFamily fam(L"Poppins SemiBold");
-            if (fam.IsAvailable())
-                return new Font(&fam, px, FontStyleRegular, UnitPixel);
+            if (fam.IsAvailable()) {
+                made = new Font(&fam, px, FontStyleRegular, UnitPixel);
+                return finish();
+            }
             FontFamily base(L"Poppins");
-            return new Font(&base, px, FontStyleBold, UnitPixel);
+            made = new Font(&base, px, FontStyleBold, UnitPixel); return finish();
         }
         FontFamily base(L"Poppins");
-        return new Font(&base, px, FontStyleRegular, UnitPixel);
+        made = new Font(&base, px, FontStyleRegular, UnitPixel); return finish();
     }
     if (semibold) {
         FontFamily fam(L"Segoe UI Semibold");
-        if (fam.IsAvailable()) return new Font(&fam, px, FontStyleRegular, UnitPixel);
+        if (fam.IsAvailable()) {
+            made = new Font(&fam, px, FontStyleRegular, UnitPixel);
+            return finish();
+        }
         FontFamily base(L"Segoe UI");
-        return new Font(&base, px, FontStyleBold, UnitPixel);
+        made = new Font(&base, px, FontStyleBold, UnitPixel); return finish();
     }
     FontFamily base(L"Segoe UI");
-    return new Font(&base, px, FontStyleRegular, UnitPixel);
+    made = new Font(&base, px, FontStyleRegular, UnitPixel); return finish();
 }
 static void DrawTextIn(Graphics& g, const std::wstring& text, Font* font,
                        const Color& color, const RectF& rect,
@@ -782,6 +822,89 @@ static void DrawWatermark(Graphics& g, float s, float w, float h) {
     }
     g.DrawImage(g_bgBmp, 0, 0);
 }
+
+// ---- mode transition: pre-rendered frames, alpha blits only per frame ----
+// (before: full GDI+ scene + bitmap alloc + 2 ColorMatrix composites
+// every 16 ms frame - that was the 3 fps lag)
+typedef BOOL(WINAPI* AlphaBlendFn)(HDC, int, int, int, int, HDC, int, int,
+                                   int, int, BLENDFUNCTION);
+static AlphaBlendFn GetAlphaBlend() {
+    static AlphaBlendFn fn = [] {
+        HMODULE m = LoadLibraryW(L"msimg32.dll");
+        AlphaBlendFn fn = nullptr;
+        if (m) {
+            FARPROC proc = GetProcAddress(m, "AlphaBlend");
+            memcpy(&fn, &proc, sizeof(fn));
+        }
+        return fn;
+    }();
+    return fn;
+}
+static void TransCleanup() {
+    if (g_transOldDC) { DeleteDC(g_transOldDC); g_transOldDC = nullptr; }
+    if (g_transOldBmp) { DeleteObject(g_transOldBmp); g_transOldBmp = nullptr; }
+    if (g_transNewDC) { DeleteDC(g_transNewDC); g_transNewDC = nullptr; }
+    if (g_transNewBmp) { DeleteObject(g_transNewBmp); g_transNewBmp = nullptr; }
+    g_transNewReady = false;
+    g_transFromMode = -1;
+    if (g_hwnd) KillTimer(g_hwnd, 2);
+    if (g_transTimerRes) { timeEndPeriod(1); g_transTimerRes = false; }
+}
+static void CaptureFrame(HBITMAP& bmp, HDC& dc, int w, int h) {
+    if (dc) DeleteDC(dc);
+    if (bmp) DeleteObject(bmp);
+    dc = CreateCompatibleDC(g_memDC);
+    bmp = CreateCompatibleBitmap(g_memDC, w, h);
+    SelectObject(dc, bmp);
+    BitBlt(dc, 0, 0, w, h, g_memDC, 0, 0, SRCCOPY);
+}
+// Compose one transition frame into g_memDC: old frame blit + new
+// content AlphaBlend + cheap segment redraw. No scene re-render.
+static void ComposeTransitionFrame(int w, int h) {
+    float s = g_scale;
+    Palette pal = GetPalette();
+    Layout L = ComputeLayout((float)w, (float)h);
+    float e = TransEase();
+    float top = L.modeSeg.GetBottom() + 2.0f;
+    int topI = (int)top;
+    BitBlt(g_memDC, 0, 0, w, h, g_transOldDC, 0, 0, SRCCOPY);
+    AlphaBlendFn alphaBlend = GetAlphaBlend();
+    int dy = (int)((1.0f - e) * 10.0f * s);
+    if (alphaBlend && e > 0.0f) {
+        BLENDFUNCTION bf = {AC_SRC_OVER, 0, (BYTE)(e * 255.0f), 0};
+        alphaBlend(g_memDC, 0, topI + dy, w, h - topI - dy,
+                   g_transNewDC, 0, topI, w, h - topI - dy, bf);
+    }
+    // segment band: pill slides, labels relight (small GDI+ redraw)
+    Graphics g(g_memDC);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    RectF band(0, L.modeSeg.Y - 4 * s, (float)w, L.modeSeg.Height + 8 * s);
+    {
+        GraphicsState st = g.Save();
+        g.SetClip(band);
+        SolidBrush bgBrush(pal.bg);
+        g.FillRectangle(&bgBrush, band);
+        DrawWatermark(g, s, (float)w, (float)h);
+        g.Restore(st);
+    }
+    FillRound(g, L.modeSeg, L.modeSeg.Height / 2, pal.surface);
+    StrokeRound(g, L.modeSeg, L.modeSeg.Height / 2, pal.border);
+    RectF btns[3] = {L.modeSwBtn, L.modeTimerBtn, L.modePomoBtn};
+    RectF pill = btns[g_mode];
+    if (g_transFromMode >= 0 && g_transFromMode != g_mode)
+        pill.X = btns[g_transFromMode].X +
+                 (btns[g_mode].X - btns[g_transFromMode].X) * e;
+    FillRound(g, pill, pill.Height / 2, pal.primaryBg);
+    Font* fBtn = MakeFont(14, true);
+    auto segBtn = [&](const RectF& r, const std::wstring& label, bool sel) {
+        DrawTextIn(g, label, fBtn,
+                   (sel && e >= 0.5f) ? pal.primaryText : pal.secondary, r);
+    };
+    segBtn(L.modeSwBtn, T(L"Stopwatch", L"Cronômetro"), g_mode == MODE_STOPWATCH);
+    segBtn(L.modeTimerBtn, T(L"Timer", L"Temporizador"), g_mode == MODE_TIMER);
+    segBtn(L.modePomoBtn, L"Pomodoro", g_mode == MODE_POMODORO);
+}
 static void Paint(HWND hwnd) {
     RECT rc;
     GetClientRect(hwnd, &rc);
@@ -798,6 +921,22 @@ static void Paint(HWND hwnd) {
         g_memW = w; g_memH = h;
     }
 
+    // transition fast path: blits only, no scene re-render
+    if (g_transFromMode >= 0 && g_transNewReady && g_transOldBmp &&
+        g_transOldW == w && g_transOldH == h && !g_helpOpen &&
+        !g_pomoInfoOpen) {
+        ComposeTransitionFrame(w, h);
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        BitBlt(dc, 0, 0, w, h, g_memDC, 0, 0, SRCCOPY);
+        EndPaint(hwnd, &ps);
+        return;
+    }
+    if (g_transFromMode >= 0 && (g_transOldW != w || g_transOldH != h))
+        TransCleanup(); // resized mid-transition: cancel cleanly
+    RECT upd = {0, 0, w, h};
+    GetUpdateRect(hwnd, &upd, FALSE);
+
     float s = g_scale;
     Palette pal = GetPalette();
     Layout L = ComputeLayout((float)w, (float)h);
@@ -811,6 +950,11 @@ static void Paint(HWND hwnd) {
         Graphics g(g_memDC);
         g.SetSmoothingMode(SmoothingModeAntiAlias);
         g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+        // partial repaints (ring tick, hover row) rasterize only the
+        // dirty rect; the backbuffer keeps the rest of the frame
+        g.SetClip(RectF((float)upd.left, (float)upd.top,
+                        (float)(upd.right - upd.left),
+                        (float)(upd.bottom - upd.top)));
 
         SolidBrush bgBrush(pal.bg);
         g.FillRectangle(&bgBrush, 0, 0, w, h);
@@ -1134,7 +1278,7 @@ static void Paint(HWND hwnd) {
             DrawTextIn(g, label, fUse, fg,
                        RectF(gx + iconSpace, rr.Y, labelSize.Width + 4, rr.Height),
                        StringAlignmentNear);
-            delete fBtnScaled;
+            // fBtnScaled: cached font, do not delete
         };
         for (int pass = 0; pass < 2; ++pass) {
         hoverPass = pass == 1;
@@ -1549,44 +1693,16 @@ static void Paint(HWND hwnd) {
             g.DrawRectangle(&flashPen, 1.5f, 1.5f, w - 3.0f, h - 3.0f);
         }
 
-        delete fTitle; delete fSmall; delete fSmallSemi; delete fBtn; delete fField;
-        delete fTime; delete fCentis; delete fRow; delete fRowSemi;
+        // fonts are cached (MakeFont), nothing to delete per frame
     }
 
-    // crossfade do conteudo (abaixo do seletor): quadro antigo some,
-    // quadro novo entra subindo ~10px
-    if (g_transFromMode >= 0 && g_transOldBmp &&
+    // first transition frame: scene above rendered the new mode once;
+    // capture it, then compose by blits (later frames take fast path)
+    if (g_transFromMode >= 0 && !g_transNewReady && g_transOldBmp &&
         g_transOldW == w && g_transOldH == h) {
-        float e = TransEase();
-        if (e < 1.0f) {
-            float top = L.modeSeg.GetBottom() + 2.0f;
-            float dy = (1.0f - e) * 10.0f * s;
-            // copia o quadro novo, limpa a area e compoe os dois
-            HDC newDC = CreateCompatibleDC(g_memDC);
-            HBITMAP newBmp = CreateCompatibleBitmap(g_memDC, w, h);
-            HBITMAP newOld = (HBITMAP)SelectObject(newDC, newBmp);
-            BitBlt(newDC, 0, 0, w, h, g_memDC, 0, 0, SRCCOPY);
-            {
-                Graphics g(g_memDC);
-                SolidBrush bgBrush(pal.bg);
-                g.FillRectangle(&bgBrush, 0.0f, top, (float)w, h - top);
-                DrawWatermark(g, s, (float)w, (float)h);
-                auto drawAlpha = [&](HBITMAP bmp, float alpha, float offY) {
-                    Bitmap img(bmp, nullptr);
-                    ColorMatrix m = {{{1,0,0,0,0},{0,1,0,0,0},{0,0,1,0,0},
-                                      {0,0,0,alpha,0},{0,0,0,0,1}}};
-                    ImageAttributes attr;
-                    attr.SetColorMatrix(&m);
-                    g.DrawImage(&img, RectF(0, top + offY, (float)w, h - top),
-                                0, top, (float)w, h - top, UnitPixel, &attr);
-                };
-                drawAlpha(g_transOldBmp, 1.0f - e, 0.0f);
-                drawAlpha(newBmp, e, dy);
-            }
-            SelectObject(newDC, newOld);
-            DeleteObject(newBmp);
-            DeleteDC(newDC);
-        }
+        CaptureFrame(g_transNewBmp, g_transNewDC, w, h);
+        g_transNewReady = true;
+        ComposeTransitionFrame(w, h);
     }
 
     PAINTSTRUCT ps;
@@ -1687,19 +1803,19 @@ static void UpdateWindowTitle() {
     SetWindowTextW(g_hwnd, L"Study Timer");
 }
 static void SetMode(int mode) {
-    if (mode != g_mode && g_hwnd && g_memDC && g_memBmp) {
-        // captura o quadro atual para o crossfade (reinicia limpo se
-        // clicar em outro modo no meio da animacao)
-        if (g_transOldBmp) DeleteObject(g_transOldBmp);
-        HDC capDC = CreateCompatibleDC(g_memDC);
-        g_transOldBmp = CreateCompatibleBitmap(g_memDC, g_memW, g_memH);
-        HBITMAP capOld = (HBITMAP)SelectObject(capDC, g_transOldBmp);
-        BitBlt(capDC, 0, 0, g_memW, g_memH, g_memDC, 0, 0, SRCCOPY);
-        SelectObject(capDC, capOld);
-        DeleteDC(capDC);
+    if (mode != g_mode && g_hwnd && g_memDC && g_memBmp &&
+        !IsIconic(g_hwnd)) {
+        // capture current frame; new frame is captured on the next
+        // paint (rendered once), then animation is blits only.
+        // Clicking another mode mid-animation restarts from screen.
+        CaptureFrame(g_transOldBmp, g_transOldDC, g_memW, g_memH);
+        if (g_transNewDC) { DeleteDC(g_transNewDC); g_transNewDC = nullptr; }
+        if (g_transNewBmp) { DeleteObject(g_transNewBmp); g_transNewBmp = nullptr; }
+        g_transNewReady = false;
         g_transOldW = g_memW; g_transOldH = g_memH;
         g_transFromMode = g_mode;
         g_transStartMs = EpochMs();
+        if (!g_transTimerRes) { timeBeginPeriod(1); g_transTimerRes = true; }
         SetTimer(g_hwnd, 2, 16, nullptr); // ~60 fps so na transicao
     }
     g_mode = mode;
@@ -2014,6 +2130,13 @@ static void UpdateEffectiveScale(int w, int h) {
 static void ToggleFullscreen() {
     if (!g_fullscreen) {
         GetWindowRect(g_hwnd, &g_preFullRect);
+        g_preFullMaximized = IsZoomed(g_hwnd) != FALSE;
+        WINDOWPLACEMENT wp = {};
+        wp.length = sizeof(wp);
+        if (GetWindowPlacement(g_hwnd, &wp))
+            g_preFullNormalRect = wp.rcNormalPosition;
+        else
+            g_preFullNormalRect = g_preFullRect;
         HMONITOR mon = MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST);
         MONITORINFO mi = {};
         mi.cbSize = sizeof(mi);
@@ -2026,10 +2149,11 @@ static void ToggleFullscreen() {
     } else {
         g_fullscreen = false; // WM_SIZE recomputes the scale
         SetWindowPos(g_hwnd, g_alwaysTop ? HWND_TOPMOST : HWND_NOTOPMOST,
-                     g_preFullRect.left, g_preFullRect.top,
-                     g_preFullRect.right - g_preFullRect.left,
-                     g_preFullRect.bottom - g_preFullRect.top,
+                     g_preFullNormalRect.left, g_preFullNormalRect.top,
+                     g_preFullNormalRect.right - g_preFullNormalRect.left,
+                     g_preFullNormalRect.bottom - g_preFullNormalRect.top,
                      SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        if (g_preFullMaximized) ShowWindow(g_hwnd, SW_MAXIMIZE);
     }
     SaveState();
     InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -2134,19 +2258,27 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     if (fabsf(target - amt) < 0.002f) amt = target;
                     else busy = true;
                 }
-                if (!busy) { KillTimer(hwnd, 3); g_hoverLastMs = 0; }
-                InvalidateRect(hwnd, nullptr, FALSE);
+                if (!busy) {
+                    KillTimer(hwnd, 3); g_hoverLastMs = 0;
+                    if (g_hoverTimerRes) {
+                        timeEndPeriod(1); g_hoverTimerRes = false;
+                    }
+                }
+                // repaint only the main button row, not the whole scene
+                RECT rc; GetClientRect(hwnd, &rc);
+                Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
+                RectF row = L.lapBtn;
+                row.Union(row, row, L.mainBtn);
+                row.Union(row, row, L.restartBtn);
+                if (L.skipBtn.Width > 0) row.Union(row, row, L.skipBtn);
+                RECT dirty = {(LONG)row.X - 14, (LONG)row.Y - 14,
+                              (LONG)row.GetRight() + 14,
+                              (LONG)row.GetBottom() + 14};
+                InvalidateRect(hwnd, &dirty, FALSE);
                 return 0;
             }
             if (wp == 2) { // animacao de transicao entre modos
-                if (TransEase() >= 1.0f) {
-                    KillTimer(hwnd, 2);
-                    g_transFromMode = -1;
-                    if (g_transOldBmp) {
-                        DeleteObject(g_transOldBmp);
-                        g_transOldBmp = nullptr;
-                    }
-                }
+                if (TransEase() >= 1.0f) TransCleanup();
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
@@ -2495,7 +2627,11 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     }
 
     int winW = (int)(460 * g_scale), winH = (int)(700 * g_scale);
-    int winX = CW_USEDEFAULT, winY = CW_USEDEFAULT;
+    RECT work = {0, 0, GetSystemMetrics(SM_CXSCREEN),
+                 GetSystemMetrics(SM_CYSCREEN)};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    int winX = work.left + ((work.right - work.left) - winW) / 2;
+    int winY = work.top + ((work.bottom - work.top) - winH) / 2;
     if (g_hasSavedRect) {
         RECT virt = {GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
                      GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
@@ -2524,7 +2660,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     }
 
     ApplyAlwaysTop();
-    ShowWindow(g_hwnd, SW_SHOW);
+    // opens maximized; restoring returns to the saved/default rect above
+    ShowWindow(g_hwnd, SW_SHOWMAXIMIZED);
     UpdateWindow(g_hwnd);
     SetFocus(g_hwnd);
     UpdateWindowTitle();
