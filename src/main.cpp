@@ -401,8 +401,11 @@ static Layout ComputeLayout(float w, float h) {
     L.helpBtn = RectF(L.themeBtn.X - 6 * s - 62 * s, btnY, 62 * s, btnH);
     L.langBtn = RectF(L.helpBtn.X - 6 * s - 44 * s, btnY, 44 * s, btnH);
 
+    // taller than the design aspect: center the content group,
+    // the card below absorbs the other half of the extra height
+    float extraY = std::max(0.0f, (h - 700 * s) / 2.0f);
     float segW = std::min(392 * s, w - 48 * s), segH = 36 * s;
-    L.modeSeg = RectF((w - segW) / 2.0f, L.titleH + 8 * s, segW, segH);
+    L.modeSeg = RectF((w - segW) / 2.0f, L.titleH + 8 * s + extraY, segW, segH);
     float segBtnW = (segW - 8 * s) / 3;
     L.modeSwBtn = RectF(L.modeSeg.X + 3 * s, L.modeSeg.Y + 3 * s,
                         segBtnW, segH - 6 * s);
@@ -413,7 +416,7 @@ static Layout ComputeLayout(float w, float h) {
 
     float ringD = std::min(w - 120 * s, 272 * s);
     ringD = std::max(ringD, 190 * s);
-    float ringTop = L.titleH + 58 * s;
+    float ringTop = L.titleH + 58 * s + extraY;
     L.ring = RectF((w - ringD) / 2.0f, ringTop, ringD, ringD);
 
     float btnsY = ringTop + ringD + 24 * s;
@@ -435,16 +438,21 @@ static Layout ComputeLayout(float w, float h) {
         L.skipBtn = RectF(0, 0, 0, 0);
     }
 
-    float linksY = btnsY + bh + 8 * s;
-    float linkW = 104 * s, linkH = 26 * s;
-    float lx = (w - linkW * 3) / 2.0f;
-    L.resetLink = RectF(lx, linksY, linkW, linkH);
-    L.copyLink = RectF(lx + linkW, linksY, linkW, linkH);
-    L.exportLink = RectF(lx + linkW * 2, linksY, linkW, linkH);
+    float linksY = btnsY + bh + 10 * s, linkH = 28 * s, linkGap = 8 * s;
+    float linkW[3];
+    if (g_mode == MODE_STOPWATCH) { linkW[0] = 86; linkW[1] = 114; linkW[2] = 120; }
+    else { linkW[0] = 138; linkW[1] = 106; linkW[2] = 114; }
+    float linksTotal = (linkW[0] + linkW[1] + linkW[2]) * s + linkGap * 2;
+    float lx = (w - linksTotal) / 2.0f;
+    L.resetLink = RectF(lx, linksY, linkW[0] * s, linkH);
+    L.copyLink = RectF(L.resetLink.GetRight() + linkGap, linksY, linkW[1] * s, linkH);
+    L.exportLink = RectF(L.copyLink.GetRight() + linkGap, linksY, linkW[2] * s, linkH);
 
-    float cardTop = linksY + linkH + 14 * s;
+    float cardTop = linksY + linkH + 12 * s;
     float cardBottom = h - 48 * s;
-    L.lapsCard = RectF(L.pad, cardTop, w - L.pad * 2, std::max(cardBottom - cardTop, 60 * s));
+    float cardW = std::min(w - L.pad * 2, 612 * s);
+    L.lapsCard = RectF((w - cardW) / 2.0f, cardTop, cardW,
+                       std::max(cardBottom - cardTop, 60 * s));
     L.clearLapsBtn = RectF(L.lapsCard.GetRight() - 76 * s, cardTop + 8 * s, 64 * s, 24 * s);
     L.githubLink = RectF(w - L.pad - 112 * s, h - 34 * s, 112 * s, 24 * s);
     {
@@ -650,6 +658,79 @@ static void DrawPin(Graphics& g, float cx, float cy, float s, const Color& c, bo
     g.DrawLine(&pen, cx, cy + 4 * s, cx, cy + 8 * s);
 }
 
+// subtle pencil/book watermark, cached per size/theme/scale
+static Bitmap* g_bgBmp = nullptr;
+static int g_bgW = 0, g_bgH = 0;
+static bool g_bgDark = true;
+static float g_bgScale = 0;
+static void DrawWatermark(Graphics& g, float s, float w, float h) {
+    int iw = (int)w, ih = (int)h;
+    if (!g_bgBmp || g_bgW != iw || g_bgH != ih || g_bgDark != g_dark ||
+        fabsf(g_bgScale - s) > 0.001f) {
+        delete g_bgBmp;
+        g_bgBmp = new Bitmap(iw, ih, PixelFormat32bppARGB);
+        Graphics bg(g_bgBmp);
+        bg.SetSmoothingMode(SmoothingModeAntiAlias);
+        bg.Clear(Color(0, 0, 0, 0));
+        Color ink = g_dark ? Color(14, 255, 255, 255) : Color(18, 0, 0, 0);
+        Pen pen(ink, 1.4f);
+        pen.SetStartCap(LineCapRound);
+        pen.SetEndCap(LineCapRound);
+        pen.SetLineJoin(LineJoinRound);
+        float step = 80 * s;
+        int row = 0;
+        for (float y = step * 0.55f; y < h + step; y += step, ++row) {
+            int col = 0;
+            float x0 = (row % 2) ? step * 0.95f : step * 0.45f;
+            for (float x = x0; x < w + step; x += step, ++col) {
+                int kind = (col + row) % 3;
+                float rot = kind == 0 ? -14.0f : kind == 1 ? 7.0f : -5.0f;
+                bg.ResetTransform();
+                bg.TranslateTransform(x, y);
+                bg.RotateTransform(rot);
+                bg.ScaleTransform(s, s);
+                if (kind == 0) {  // pencil
+                    bg.DrawLine(&pen, -4.0f, -11.0f, 4.0f, -11.0f);
+                    bg.DrawLine(&pen, -4.0f, -11.0f, -4.0f, 6.0f);
+                    bg.DrawLine(&pen, 4.0f, -11.0f, 4.0f, 6.0f);
+                    bg.DrawLine(&pen, -4.0f, 6.0f, 0.0f, 13.0f);
+                    bg.DrawLine(&pen, 4.0f, 6.0f, 0.0f, 13.0f);
+                    bg.DrawLine(&pen, -4.0f, -6.0f, 4.0f, -6.0f);
+                } else if (kind == 1) {  // open book
+                    GraphicsPath book;
+                    book.AddBezier(0.0f, -8.0f, -5.0f, -11.0f, -10.0f, -11.0f, -14.0f, -9.0f);
+                    book.AddLine(-14.0f, -9.0f, -14.0f, 9.0f);
+                    book.AddBezier(-14.0f, 9.0f, -10.0f, 7.0f, -5.0f, 7.0f, 0.0f, 10.0f);
+                    book.AddBezier(0.0f, 10.0f, 5.0f, 7.0f, 10.0f, 7.0f, 14.0f, 9.0f);
+                    book.AddLine(14.0f, 9.0f, 14.0f, -9.0f);
+                    book.AddBezier(14.0f, -9.0f, 10.0f, -11.0f, 5.0f, -11.0f, 0.0f, -8.0f);
+                    bg.DrawPath(&pen, &book);
+                    bg.DrawLine(&pen, 0.0f, -8.0f, 0.0f, 10.0f);
+                    bg.DrawLine(&pen, -10.0f, -4.0f, -4.0f, -4.0f);
+                    bg.DrawLine(&pen, -10.0f, 1.0f, -4.0f, 1.0f);
+                    bg.DrawLine(&pen, 4.0f, -4.0f, 10.0f, -4.0f);
+                    bg.DrawLine(&pen, 4.0f, 1.0f, 10.0f, 1.0f);
+                } else {  // notebook
+                    RectF nb(-9, -12, 18, 24);
+                    GraphicsPath path;
+                    RoundRectPath(path, nb, 2.0f);
+                    bg.DrawPath(&pen, &path);
+                    bg.DrawLine(&pen, -4.0f, -12.0f, -4.0f, 12.0f);
+                    for (int i = 0; i < 4; ++i) {
+                        float yy = -8.0f + i * 5.5f;
+                        bg.DrawLine(&pen, -9.0f, yy, -4.0f, yy);
+                    }
+                    bg.DrawLine(&pen, 0.0f, -5.0f, 6.0f, -5.0f);
+                    bg.DrawLine(&pen, 0.0f, 0.0f, 6.0f, 0.0f);
+                    bg.DrawLine(&pen, 0.0f, 5.0f, 4.0f, 5.0f);
+                }
+            }
+        }
+        bg.ResetTransform();
+        g_bgW = iw; g_bgH = ih; g_bgDark = g_dark; g_bgScale = s;
+    }
+    g.DrawImage(g_bgBmp, 0, 0);
+}
 static void Paint(HWND hwnd) {
     RECT rc;
     GetClientRect(hwnd, &rc);
@@ -683,14 +764,8 @@ static void Paint(HWND hwnd) {
         SolidBrush bgBrush(pal.bg);
         g.FillRectangle(&bgBrush, 0, 0, w, h);
 
-        // grade de pontos sutil ao fundo
-        {
-            SolidBrush dotBrush(pal.dot);
-            float step = 24 * s, r = 1.1f * s;
-            for (float y = step; y < h; y += step)
-                for (float x = step; x < w; x += step)
-                    g.FillEllipse(&dotBrush, x - r, y - r, r * 2, r * 2);
-        }
+        // marca dagua sutil de lapis/livro ao fundo
+        DrawWatermark(g, s, (float)w, (float)h);
         // borda da janela
         {
             Pen borderPen(pal.border, 1.0f);
@@ -1012,20 +1087,68 @@ static void Paint(HWND hwnd) {
             drawButton(L.restartBtn, BTN_RESTART, T(L"Restart", L"Reiniciar"), false);
         }
 
-        // ----- links secundarios -----
-        auto drawLink = [&](const RectF& r, int id, const std::wstring& label) {
+        // ----- acoes secundarias: chips sutis com icone -----
+        auto drawLink = [&](const RectF& r0, int id, const std::wstring& label) {
             bool enabled = ButtonEnabled(id);
             bool hov = g_hoverBtn == id && enabled;
+            RectF r = r0;
+            if (g_pressedBtn == id && enabled) r.Y += 1 * s;
             Color fg = !enabled ? Color(90, pal.tertiary.GetR(), pal.tertiary.GetG(), pal.tertiary.GetB())
                                 : (hov ? pal.text : pal.secondary);
-            DrawTextIn(g, label, fSmall, fg, r);
-            if (hov) {
-                SizeF sz = Measure(g, label, fSmall);
-                Pen pen(pal.text, 1.0f);
-                float y = r.Y + r.Height / 2 + 9 * s;
-                g.DrawLine(&pen, r.X + (r.Width - sz.Width) / 2, y,
-                           r.X + (r.Width + sz.Width) / 2, y);
+            FillRound(g, r, r.Height / 2, hov ? pal.hoverBg : pal.surface);
+            Color border = pal.border;
+            if (!enabled) border = Color(120, border.GetR(), border.GetG(), border.GetB());
+            StrokeRound(g, r, r.Height / 2, border);
+            float lw = Measure(g, label, fSmall).Width;
+            float groupW = 15 * s + 6 * s + lw;
+            float gx = r.X + (r.Width - groupW) / 2;
+            float icx = gx + 7.5f * s, icy = r.Y + r.Height / 2;
+            Pen pen(fg, 1.4f * s);
+            pen.SetStartCap(LineCapRound);
+            pen.SetEndCap(LineCapRound);
+            pen.SetLineJoin(LineJoinRound);
+            auto P = [&](float x, float y) {
+                return PointF(icx + x * s, icy + y * s);
+            };
+            if (id == BTN_RESET) {  // circular arrow
+                g.DrawArc(&pen, icx - 5.5f * s, icy - 5.5f * s,
+                          11 * s, 11 * s, -40.0f, 290.0f);
+                g.DrawLine(&pen, P(5.5f, -4.5f), P(2.2f, -5.2f));
+                g.DrawLine(&pen, P(5.5f, -4.5f), P(5.0f, -1.2f));
+            } else if (id == BTN_COPY) {  // two squares
+                RectF sq(icx - 6 * s, icy - 3 * s, 9 * s, 9 * s);
+                GraphicsPath path;
+                RoundRectPath(path, sq, 1.5f * s);
+                g.DrawPath(&pen, &path);
+                g.DrawLine(&pen, P(-3, -3), P(-3, -6));
+                g.DrawLine(&pen, P(-3, -6), P(6, -6));
+                g.DrawLine(&pen, P(6, -6), P(6, 3));
+                g.DrawLine(&pen, P(6, 3), P(3, 3));
+            } else if (id == BTN_EXPORT) {  // arrow down to tray
+                g.DrawLine(&pen, P(0, -6), P(0, 3));
+                g.DrawLine(&pen, P(-3.5f, 0), P(0, 3.5f));
+                g.DrawLine(&pen, P(3.5f, 0), P(0, 3.5f));
+                g.DrawLine(&pen, P(-6, 3), P(-6, 6));
+                g.DrawLine(&pen, P(-6, 6), P(6, 6));
+                g.DrawLine(&pen, P(6, 6), P(6, 3));
+            } else if (id == BTN_ALARM_TOGGLE) {  // bell
+                GraphicsPath bell;
+                bell.AddBezier(P(-5, 4), P(-5, -1), P(-4, -6), P(0, -6));
+                bell.AddBezier(P(0, -6), P(4, -6), P(5, -1), P(5, 4));
+                bell.AddLine(P(5, 4), P(-5, 4));
+                g.DrawPath(&pen, &bell);
+                g.DrawArc(&pen, icx - 2 * s, icy + 4 * s, 4 * s, 4 * s,
+                          0.0f, 180.0f);
+            } else {  // speaker (test sound)
+                PointF sp[6] = {P(-6, -2), P(-2.5f, -2), P(2, -6),
+                                P(2, 6), P(-2.5f, 2), P(-6, 2)};
+                g.DrawPolygon(&pen, sp, 6);
+                g.DrawArc(&pen, icx + 1 * s, icy - 4.5f * s, 7 * s, 9 * s,
+                          -55.0f, 110.0f);
             }
+            DrawTextIn(g, label, fSmall, fg,
+                       RectF(gx + 21 * s, r.Y, lw + 4, r.Height),
+                       StringAlignmentNear);
         };
         if (g_mode == MODE_TIMER || g_mode == MODE_POMODORO) {
             drawLink(L.resetLink, BTN_ALARM_TOGGLE,
@@ -1197,9 +1320,6 @@ static void Paint(HWND hwnd) {
         }
 
         // ----- rodape -----
-        DrawTextIn(g, L"© Luiz Felipe Ribeiro", fSmall, pal.tertiary,
-                   RectF(L.pad, h - 34 * s, 200 * s, 24 * s),
-                   StringAlignmentNear);
         {
             bool hov = g_hoverBtn == BTN_GITHUB;
             DrawTextIn(g, L"@Felpscripter", fSmallSemi, hov ? pal.text : pal.secondary,
@@ -1755,15 +1875,13 @@ static void ApplyAlwaysTop() {
                  0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 static void UpdateEffectiveScale(int w, int h) {
-    if (g_fullscreen && g_baseScale > 0) {
-        // a interface cresce junto com a tela, sem esticar os elementos
-        float logicalW = w / g_baseScale, logicalH = h / g_baseScale;
-        float factor = std::min(logicalW / 460.0f, logicalH / 700.0f);
-        factor = std::max(1.0f, std::min(factor, 2.0f));
-        g_scale = g_baseScale * factor;
-    } else {
-        g_scale = g_baseScale;
-    }
+    if (g_baseScale <= 0 || w <= 0 || h <= 0) return;
+    // content follows the window size smoothly, up and down,
+    // in fullscreen and while dragging the window edges
+    float logicalW = w / g_baseScale, logicalH = h / g_baseScale;
+    float factor = std::min(logicalW / 460.0f, logicalH / 700.0f);
+    factor = std::max(0.75f, std::min(factor, 2.0f));
+    g_scale = g_baseScale * factor;
 }
 static void ToggleFullscreen() {
     if (!g_fullscreen) {
@@ -1778,8 +1896,7 @@ static void ToggleFullscreen() {
                      mi.rcMonitor.bottom - mi.rcMonitor.top,
                      SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     } else {
-        g_fullscreen = false;
-        g_scale = g_baseScale;
+        g_fullscreen = false; // WM_SIZE recomputes the scale
         SetWindowPos(g_hwnd, g_alwaysTop ? HWND_TOPMOST : HWND_NOTOPMOST,
                      g_preFullRect.left, g_preFullRect.top,
                      g_preFullRect.right - g_preFullRect.left,
@@ -2092,7 +2209,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             ScreenToClient(hwnd, &pt);
             RECT rc; GetClientRect(hwnd, &rc);
-            int edge = (int)(6 * g_scale);
+            int edge = (int)(8 * g_baseScale);
             bool left = pt.x < edge, right = pt.x >= rc.right - edge;
             bool top = pt.y < edge, bottom = pt.y >= rc.bottom - edge;
             if (top && left) return HTTOPLEFT;
@@ -2115,8 +2232,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_GETMINMAXINFO: {
             MINMAXINFO* mmi = (MINMAXINFO*)lp;
-            mmi->ptMinTrackSize.x = (LONG)(420 * g_baseScale);
-            mmi->ptMinTrackSize.y = (LONG)(640 * g_baseScale);
+            mmi->ptMinTrackSize.x = (LONG)(380 * g_baseScale);
+            mmi->ptMinTrackSize.y = (LONG)(560 * g_baseScale);
             return 0;
         }
         case WM_SIZE:
@@ -2128,8 +2245,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_DPICHANGED: {
             g_baseScale = HIWORD(wp) / 96.0f;
-            if (!g_fullscreen) g_scale = g_baseScale;
             RECT* suggested = (RECT*)lp;
+            UpdateEffectiveScale(suggested->right - suggested->left,
+                                 suggested->bottom - suggested->top);
             SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
                          suggested->right - suggested->left,
                          suggested->bottom - suggested->top,
@@ -2196,8 +2314,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
         if (IntersectRect(&inter, &g_savedRect, &virt)) {
             winX = g_savedRect.left;
             winY = g_savedRect.top;
-            winW = std::max((int)(g_savedRect.right - g_savedRect.left), (int)(420 * g_scale));
-            winH = std::max((int)(g_savedRect.bottom - g_savedRect.top), (int)(640 * g_scale));
+            winW = std::max((int)(g_savedRect.right - g_savedRect.left), (int)(380 * g_scale));
+            winH = std::max((int)(g_savedRect.bottom - g_savedRect.top), (int)(560 * g_scale));
         }
     }
 

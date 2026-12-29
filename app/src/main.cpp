@@ -1,4 +1,4 @@
-// Study Timer - cross-platform (Qt 6 Widgets), version 1.6.0
+// Study Timer - cross-platform (Qt 6 Widgets), version 1.6.1
 // Stopwatch + countdown timer + Pomodoro by Luiz Felipe Ribeiro (@Felpscripter).
 // Minimalist monochrome design, light/dark themes, English/Portuguese.
 // State is saved on disk so closing the app never loses time, laps or theme.
@@ -139,7 +139,7 @@ public:
     explicit StudyTimer(bool demo = false) : m_demo(demo) {
         setWindowTitle(QStringLiteral("Study Timer"));
         setWindowIcon(QIcon(QStringLiteral(":/study-timer.svg")));
-        setMinimumSize(420, 640);
+        setMinimumSize(380, 560);
         resize(460, 700);
         setMouseTracking(true);
         setFocusPolicy(Qt::StrongFocus);
@@ -179,6 +179,7 @@ public:
     }
 
     void setDemoMode(int mode) { m_mode = mode; update(); }
+    void setDemoLight() { m_dark = false; update(); }
     void setDemoPomoInfo(bool pt) {
         m_mode = MODE_POMODORO; m_pt = pt; m_pomoInfoOpen = true; update();
     }
@@ -196,9 +197,9 @@ protected:
 
     // ------------------------------------------------------------- layout --
     qreal scale() const {
-        if (!isFullScreen()) return 1.0;
+        // content follows the window size smoothly, up and down
         qreal f = std::min(width() / 460.0, height() / 700.0);
-        return std::max(1.0, std::min(f, 2.0));
+        return std::max(0.75, std::min(f, 2.0));
     }
     Layout computeLayout() const {
         qreal s = scale(), w = width(), h = height();
@@ -212,8 +213,11 @@ protected:
         L.helpBtn  = QRectF(L.themeBtn.x() - 6 * s - 62 * s, btnY, 62 * s, btnH);
         L.langBtn  = QRectF(L.helpBtn.x() - 6 * s - 44 * s, btnY, 44 * s, btnH);
 
+        // taller than the design aspect: center the content group,
+        // the card below absorbs the other half of the extra height
+        qreal extraY = std::max(0.0, (h - 700 * s) / 2);
         qreal segW = std::min(392 * s, w - 48 * s), segH = 36 * s;
-        L.modeSeg = QRectF((w - segW) / 2, L.titleH + 8 * s, segW, segH);
+        L.modeSeg = QRectF((w - segW) / 2, L.titleH + 8 * s + extraY, segW, segH);
         qreal segBtnW = (segW - 8 * s) / 3;
         L.modeSwBtn = QRectF(L.modeSeg.x() + 3 * s, L.modeSeg.y() + 3 * s,
                              segBtnW, segH - 6 * s);
@@ -223,7 +227,7 @@ protected:
                                segBtnW, segH - 6 * s);
 
         qreal ringD = std::max(std::min(w - 120 * s, 272 * s), 190 * s);
-        qreal ringTop = L.titleH + 58 * s;
+        qreal ringTop = L.titleH + 58 * s + extraY;
         L.ring = QRectF((w - ringD) / 2, ringTop, ringD, ringD);
 
         qreal btnsY = ringTop + ringD + 24 * s, bh = 44 * s;
@@ -243,15 +247,20 @@ protected:
             L.skipBtn = QRectF();
         }
 
-        qreal linksY = btnsY + bh + 8 * s, linkW = 104 * s, linkH = 26 * s;
-        qreal lx = (w - linkW * 3) / 2;
-        L.resetLink = QRectF(lx, linksY, linkW, linkH);
-        L.copyLink = QRectF(lx + linkW, linksY, linkW, linkH);
-        L.exportLink = QRectF(lx + linkW * 2, linksY, linkW, linkH);
+        qreal linksY = btnsY + bh + 10 * s, linkH = 28 * s, linkGap = 8 * s;
+        qreal linkW[3];
+        if (m_mode == MODE_STOPWATCH) { linkW[0] = 86; linkW[1] = 114; linkW[2] = 120; }
+        else { linkW[0] = 138; linkW[1] = 106; linkW[2] = 114; }
+        qreal linksTotal = (linkW[0] + linkW[1] + linkW[2]) * s + linkGap * 2;
+        qreal lx = (w - linksTotal) / 2;
+        L.resetLink = QRectF(lx, linksY, linkW[0] * s, linkH);
+        L.copyLink = QRectF(L.resetLink.right() + linkGap, linksY, linkW[1] * s, linkH);
+        L.exportLink = QRectF(L.copyLink.right() + linkGap, linksY, linkW[2] * s, linkH);
 
-        qreal cardTop = linksY + linkH + 14 * s;
+        qreal cardTop = linksY + linkH + 12 * s;
         qreal cardBottom = h - 48 * s;
-        L.lapsCard = QRectF(L.pad, cardTop, w - L.pad * 2,
+        qreal cardW = std::min(w - L.pad * 2, 612 * s);
+        L.lapsCard = QRectF((w - cardW) / 2, cardTop, cardW,
                             std::max(cardBottom - cardTop, 60 * s));
         L.clearLapsBtn = QRectF(L.lapsCard.right() - 76 * s, cardTop + 8 * s,
                                 64 * s, 24 * s);
@@ -391,6 +400,74 @@ protected:
         return QFontMetricsF(f, g.device()).horizontalAdvance(t);
     }
 
+    // subtle pencil/book watermark, cached per size/theme/scale
+    void drawWatermark(QPainter& g, const Palette& pal, qreal s,
+                       qreal w, qreal h) {
+        QSize sz{int(w), int(h)};
+        if (m_bgCache.isNull() || m_bgSize != sz || m_bgDark != m_dark ||
+            std::abs(m_bgScale - s) > 0.001) {
+            m_bgCache = QPixmap(sz);
+            m_bgCache.fill(Qt::transparent);
+            QPainter bg(&m_bgCache);
+            bg.setRenderHint(QPainter::Antialiasing);
+            QColor ink = m_dark ? QColor(255, 255, 255, 14)
+                                : QColor(0, 0, 0, 18);
+            bg.setPen(QPen(ink, 1.4 * s, Qt::SolidLine, Qt::RoundCap,
+                           Qt::RoundJoin));
+            bg.setBrush(Qt::NoBrush);
+            qreal step = 80 * s;
+            int row = 0;
+            for (qreal y = step * 0.55; y < h + step; y += step, ++row) {
+                int col = 0;
+                qreal x0 = (row % 2) ? step * 0.95 : step * 0.45;
+                for (qreal x = x0; x < w + step; x += step, ++col) {
+                    int kind = (col + row) % 3;
+                    qreal rot = kind == 0 ? -14 : kind == 1 ? 7 : -5;
+                    bg.save();
+                    bg.translate(x, y);
+                    bg.rotate(rot);
+                    bg.scale(s, s);
+                    if (kind == 0) {  // pencil
+                        bg.drawLine(QPointF(-4, -11), QPointF(4, -11));
+                        bg.drawLine(QPointF(-4, -11), QPointF(-4, 6));
+                        bg.drawLine(QPointF(4, -11), QPointF(4, 6));
+                        bg.drawLine(QPointF(-4, 6), QPointF(0, 13));
+                        bg.drawLine(QPointF(4, 6), QPointF(0, 13));
+                        bg.drawLine(QPointF(-4, -6), QPointF(4, -6));
+                    } else if (kind == 1) {  // open book
+                        QPainterPath book;
+                        book.moveTo(0, -8);
+                        book.cubicTo(-5, -11, -10, -11, -14, -9);
+                        book.lineTo(-14, 9);
+                        book.cubicTo(-10, 7, -5, 7, 0, 10);
+                        book.cubicTo(5, 7, 10, 7, 14, 9);
+                        book.lineTo(14, -9);
+                        book.cubicTo(10, -11, 5, -11, 0, -8);
+                        bg.drawPath(book);
+                        bg.drawLine(QPointF(0, -8), QPointF(0, 10));
+                        bg.drawLine(QPointF(-10, -4), QPointF(-4, -4));
+                        bg.drawLine(QPointF(-10, 1), QPointF(-4, 1));
+                        bg.drawLine(QPointF(4, -4), QPointF(10, -4));
+                        bg.drawLine(QPointF(4, 1), QPointF(10, 1));
+                    } else {  // notebook
+                        bg.drawRoundedRect(QRectF(-9, -12, 18, 24), 2, 2);
+                        bg.drawLine(QPointF(-4, -12), QPointF(-4, 12));
+                        for (int i = 0; i < 4; ++i) {
+                            qreal yy = -8 + i * 5.5;
+                            bg.drawLine(QPointF(-9, yy), QPointF(-4, yy));
+                        }
+                        bg.drawLine(QPointF(0, -5), QPointF(6, -5));
+                        bg.drawLine(QPointF(0, 0), QPointF(6, 0));
+                        bg.drawLine(QPointF(0, 5), QPointF(4, 5));
+                    }
+                    bg.restore();
+                }
+            }
+            m_bgSize = sz; m_bgDark = m_dark; m_bgScale = s;
+        }
+        g.drawPixmap(0, 0, m_bgCache);
+        (void)pal;
+    }
     void paintEvent(QPaintEvent*) override {
         QPainter g(this);
         g.setRenderHint(QPainter::Antialiasing);
@@ -404,11 +481,7 @@ protected:
                            : m_mode == MODE_POMODORO ? pomoLeft : elapsed;
 
         g.fillRect(rect(), pal.bg);
-        g.setPen(Qt::NoPen);
-        g.setBrush(pal.dot);
-        for (qreal y = 24 * s; y < h; y += 24 * s)
-            for (qreal x = 24 * s; x < w; x += 24 * s)
-                g.drawEllipse(QPointF(x, y), 1.1 * s, 1.1 * s);
+        drawWatermark(g, pal, s, w, h);
 
         QFont fTitle = font(13 * s, true), fSmall = font(11 * s, false);
         QFont fSmallSemi = font(11 * s, true), fBtn = font(14 * s, true);
@@ -715,21 +788,65 @@ protected:
             drawButton(L.restartBtn, BTN_RESTART, T("Restart", "Reiniciar"), false);
         }
 
-        // secondary links
-        auto drawLink = [&](const QRectF& r, int id, const QString& label) {
+        // secondary actions as subtle chips with a small line icon
+        auto drawLink = [&](const QRectF& r0, int id, const QString& label) {
             bool enabled = buttonEnabled(id);
             bool hov = m_hover == id && enabled;
+            QRectF r = r0;
+            if (m_pressed == id && enabled) r.translate(0, 1 * s);
             QColor fg = !enabled ? QColor(pal.tertiary.red(), pal.tertiary.green(),
                                           pal.tertiary.blue(), 90)
                                  : (hov ? pal.text : pal.secondary);
-            textIn(g, label, fSmall, fg, r);
-            if (hov) {
-                qreal lw = textWidth(g, label, fSmall);
-                g.setPen(QPen(pal.text, 1));
-                qreal y = r.center().y() + 9 * s;
-                g.drawLine(QPointF(r.center().x() - lw / 2, y),
-                           QPointF(r.center().x() + lw / 2, y));
+            fillRound(g, r, r.height() / 2, hov ? pal.hoverBg : pal.surface);
+            QColor border = pal.border;
+            if (!enabled) border.setAlpha(120);
+            strokeRound(g, r, r.height() / 2, border);
+            qreal lw = textWidth(g, label, fSmall);
+            qreal groupW = 15 * s + 6 * s + lw;
+            qreal gx = r.x() + (r.width() - groupW) / 2;
+            QPointF ic(gx + 7.5 * s, r.center().y());
+            g.setPen(QPen(fg, 1.4 * s, Qt::SolidLine, Qt::RoundCap,
+                          Qt::RoundJoin));
+            g.setBrush(Qt::NoBrush);
+            g.save();
+            g.translate(ic);
+            g.scale(s, s);
+            if (id == BTN_RESET) {  // circular arrow
+                g.drawArc(QRectF(-5.5, -5.5, 11, 11), 40 * 16, 290 * 16);
+                g.drawLine(QPointF(5.5, -4.5), QPointF(2.2, -5.2));
+                g.drawLine(QPointF(5.5, -4.5), QPointF(5.0, -1.2));
+            } else if (id == BTN_COPY) {  // two squares
+                g.drawRoundedRect(QRectF(-6, -3, 9, 9), 1.5, 1.5);
+                g.drawLine(QPointF(-3, -3), QPointF(-3, -6));
+                g.drawLine(QPointF(-3, -6), QPointF(6, -6));
+                g.drawLine(QPointF(6, -6), QPointF(6, 3));
+                g.drawLine(QPointF(6, 3), QPointF(3, 3));
+            } else if (id == BTN_EXPORT) {  // arrow down to tray
+                g.drawLine(QPointF(0, -6), QPointF(0, 3));
+                g.drawLine(QPointF(-3.5, 0), QPointF(0, 3.5));
+                g.drawLine(QPointF(3.5, 0), QPointF(0, 3.5));
+                g.drawLine(QPointF(-6, 3), QPointF(-6, 6));
+                g.drawLine(QPointF(-6, 6), QPointF(6, 6));
+                g.drawLine(QPointF(6, 6), QPointF(6, 3));
+            } else if (id == BTN_ALARM_TOGGLE) {  // bell
+                QPainterPath bell;
+                bell.moveTo(-5, 4);
+                bell.cubicTo(-5, -1, -4, -6, 0, -6);
+                bell.cubicTo(4, -6, 5, -1, 5, 4);
+                bell.lineTo(-5, 4);
+                g.drawPath(bell);
+                g.drawArc(QRectF(-2, 4, 4, 4), 180 * 16, 180 * 16);
+            } else {  // speaker (test sound)
+                QPolygonF sp;
+                sp << QPointF(-6, -2) << QPointF(-2.5, -2) << QPointF(2, -6)
+                   << QPointF(2, 6) << QPointF(-2.5, 2) << QPointF(-6, 2);
+                g.drawPolygon(sp);
+                g.drawArc(QRectF(1, -4.5, 7, 9), -55 * 16, 110 * 16);
             }
+            g.restore();
+            textIn(g, label, fSmall, fg,
+                   QRectF(gx + 21 * s, r.y(), lw + 4, r.height()),
+                   Qt::AlignLeft);
         };
         if (m_mode == MODE_TIMER || m_mode == MODE_POMODORO) {
             drawLink(L.resetLink, BTN_ALARM_TOGGLE,
@@ -893,8 +1010,6 @@ protected:
         }
 
         // footer
-        textIn(g, QString::fromUtf8("© Luiz Felipe Ribeiro"), fSmall, pal.tertiary,
-               QRectF(L.pad, h - 34 * s, 200 * s, 24 * s), Qt::AlignLeft);
         {
             bool hov = m_hover == BTN_GITHUB;
             textIn(g, QStringLiteral("@Felpscripter"), fSmallSemi,
@@ -1758,6 +1873,10 @@ private:
     int m_hover = BTN_NONE, m_pressed = BTN_NONE;
     QSize m_savedSize, m_preFullSize;
     bool m_hasSavedSize = false;
+    QPixmap m_bgCache;
+    QSize m_bgSize;
+    bool m_bgDark = true;
+    qreal m_bgScale = 0;
     QTimer* m_tick = nullptr;
     QTimer* m_alarmLimit = nullptr;
     QSoundEffect* m_sound = nullptr;
@@ -1768,19 +1887,25 @@ int main(int argc, char* argv[]) {
     QApplication::setApplicationName(QStringLiteral("study-timer"));
     QApplication::setApplicationDisplayName(QStringLiteral("Study Timer"));
     QApplication::setOrganizationName(QStringLiteral("Felpscripter"));
-    QApplication::setApplicationVersion(QStringLiteral("1.6.0"));
+    QApplication::setApplicationVersion(QStringLiteral("1.6.1"));
 
     QStringList args = app.arguments();
     int shotIdx = args.indexOf(QStringLiteral("--screenshot"));
     if (shotIdx >= 0 && shotIdx + 2 < args.size()) {
-        // --screenshot <stopwatch|timer|pomodoro> <path.png>
+        // --screenshot <stopwatch|timer|pomodoro> <path.png> [WxH]
         StudyTimer w(true);
         if (args[shotIdx + 1].startsWith(QStringLiteral("pomodoro-info")))
             w.setDemoPomoInfo(args[shotIdx + 1].endsWith(QStringLiteral("-pt")));
-        else
-            w.setDemoMode(args[shotIdx + 1] == "timer" ? MODE_TIMER
-                          : args[shotIdx + 1] == "pomodoro" ? MODE_POMODORO
-                                                            : MODE_STOPWATCH);
+        else {
+            w.setDemoMode(args[shotIdx + 1].startsWith("timer") ? MODE_TIMER
+                          : args[shotIdx + 1].startsWith("pomodoro")
+                              ? MODE_POMODORO : MODE_STOPWATCH);
+            if (args[shotIdx + 1].endsWith("-light")) w.setDemoLight();
+        }
+        if (shotIdx + 3 < args.size()) {
+            QStringList wh = args[shotIdx + 3].split('x');
+            if (wh.size() == 2) w.resize(wh[0].toInt(), wh[1].toInt());
+        }
         w.show();
         app.processEvents();
         bool ok = w.grab().save(args[shotIdx + 2]);
