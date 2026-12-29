@@ -1261,20 +1261,21 @@ static void DrawPin(Graphics& g, float cx, float cy, float s, const Color& c, bo
 }
 
 // subtle pencil/book/notebook watermark, cached per size/theme/scale
-// (rebuilt only when one of those changes). The cache is rendered at
-// 2x supersampling and downscaled with high-quality interpolation,
-// so the vector strokes stay clean at default, maximized, fullscreen
-// and hi-DPI sizes instead of looking blurry/pixelated. Very large
-// windows fall back to 1x (still full device resolution) to bound
-// the cache memory.
+// (rebuilt only when one of those changes). Icons are small and faint
+// so they read as texture, never competing with the UI. Supersampled
+// 2x only on smaller windows; large/maximized windows render at 1x
+// device resolution and blit bilinear (bicubic full-screen every
+// repaint was a real cost while the timer ticked).
 static Bitmap* g_bgBmp = nullptr;
 static int g_bgW = 0, g_bgH = 0;
 static bool g_bgDark = true;
 static float g_bgScale = 0;
+static int g_bgSS = 1;
 static void DrawWatermark(Graphics& g, float s, float w, float h) {
     int iw = (int)w, ih = (int)h;
     if (iw <= 0 || ih <= 0) return;
-    int ss = (long long)iw * ih <= 3000000LL ? 2 : 1; // 2x ate ~12 Mpx
+    int ss = iw <= 1280 ? 2 : 1; // 2x so em janela menor
+    ss = g_bgBmp && g_bgW == iw && g_bgH == ih ? g_bgSS : ss;
     if (!g_bgBmp || g_bgW != iw || g_bgH != ih || g_bgDark != g_dark ||
         fabsf(g_bgScale - s) > 0.001f) {
         delete g_bgBmp;
@@ -1284,12 +1285,12 @@ static void DrawWatermark(Graphics& g, float s, float w, float h) {
         bg.SetPixelOffsetMode(PixelOffsetModeHalf);
         bg.SetCompositingQuality(CompositingQualityHighQuality);
         bg.Clear(Color(0, 0, 0, 0));
-        Color ink = g_dark ? Color(14, 255, 255, 255) : Color(18, 0, 0, 0);
-        Pen pen(ink, 1.5f);
+        Color ink = g_dark ? Color(11, 255, 255, 255) : Color(14, 0, 0, 0);
+        Pen pen(ink, 1.25f);
         pen.SetStartCap(LineCapRound);
         pen.SetEndCap(LineCapRound);
         pen.SetLineJoin(LineJoinRound);
-        float step = 80 * s;
+        float step = 96 * s;
         int row = 0;
         for (float y = step * 0.55f; y < h + step; y += step, ++row) {
             int col = 0;
@@ -1301,7 +1302,7 @@ static void DrawWatermark(Graphics& g, float s, float w, float h) {
                 bg.ScaleTransform((float)ss, (float)ss);
                 bg.TranslateTransform(x, y);
                 bg.RotateTransform(rot);
-                bg.ScaleTransform(s * 1.18f, s * 1.18f); // icone maior
+                bg.ScaleTransform(s * 0.72f, s * 0.72f); // icone menor, disfarca
                 if (kind == 0) {  // pencil
                     bg.DrawLine(&pen, -4.0f, -11.0f, 4.0f, -11.0f);
                     bg.DrawLine(&pen, -4.0f, -11.0f, -4.0f, 6.0f);
@@ -1340,12 +1341,18 @@ static void DrawWatermark(Graphics& g, float s, float w, float h) {
             }
         }
         bg.ResetTransform();
-        g_bgW = iw; g_bgH = ih; g_bgDark = g_dark; g_bgScale = s;
+        g_bgW = iw; g_bgH = ih; g_bgDark = g_dark; g_bgScale = s; g_bgSS = ss;
     }
+    // blit only the dirty clip region, bilinear: cheap every repaint
     GraphicsState st = g.Save();
-    g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+    g.SetInterpolationMode(InterpolationModeBilinear);
     g.SetPixelOffsetMode(PixelOffsetModeHalf);
-    g.DrawImage(g_bgBmp, RectF(0, 0, w, h));
+    RectF clip;
+    g.GetClipBounds(&clip);
+    clip.Intersect(RectF(0, 0, w, h));
+    if (clip.Width > 0 && clip.Height > 0)
+        g.DrawImage(g_bgBmp, clip, clip.X * ss, clip.Y * ss,
+                    clip.Width * ss, clip.Height * ss, UnitPixel);
     g.Restore(st);
 }
 
@@ -2043,7 +2050,9 @@ static void Paint(HWND hwnd) {
                         (float)(upd.bottom - upd.top)));
 
         SolidBrush bgBrush(pal.bg);
-        g.FillRectangle(&bgBrush, 0, 0, w, h);
+        g.FillRectangle(&bgBrush, (float)upd.left, (float)upd.top,
+                        (float)(upd.right - upd.left),
+                        (float)(upd.bottom - upd.top));
 
         // marca dagua sutil de lapis/livro ao fundo
         DrawWatermark(g, s, (float)w, (float)h);
@@ -2256,15 +2265,32 @@ static void Paint(HWND hwnd) {
 
             std::wstring mainPart, centisPart;
             FormatParts(displayMs, mainPart, centisPart);
-            SizeF mainSize = Measure(g, mainPart, fTime);
-            SizeF centisSize = Measure(g, centisPart, fCentis);
+            // Auto-fit: Poppins HH:MM:SS.cs at 46px is wider than the
+            // ring; shrink both parts together so the whole unit fits
+            // in ~78% of the ring diameter, then center the measured
+            // unit exactly on the ring center at any window scale.
+            Font* fT = fTime;
+            Font* fC = fCentis;
+            SizeF mainSize = Measure(g, mainPart, fT);
+            SizeF centisSize = Measure(g, centisPart, fC);
+            float maxW = L.ring.Width * 0.78f;
+            float fit = 1.0f;
+            if (mainSize.Width + centisSize.Width > maxW) {
+                fit = maxW / (mainSize.Width + centisSize.Width);
+                fT = MakeFont(46 * fit, true);
+                fC = MakeFont(22 * fit, false);
+                mainSize = Measure(g, mainPart, fT);
+                centisSize = Measure(g, centisPart, fC);
+            }
             float totalW = mainSize.Width + centisSize.Width;
             float tx = cx - totalW / 2;
-            float ty = cy - 30 * s;
-            DrawTextIn(g, mainPart, fTime, pal.text,
-                       RectF(tx, ty, mainSize.Width + 2, 60 * s), StringAlignmentNear);
-            DrawTextIn(g, centisPart, fCentis, pal.tertiary,
-                       RectF(tx + mainSize.Width, ty + 22 * s, centisSize.Width + 2, 34 * s),
+            float ty = cy - 30 * s * fit;
+            DrawTextIn(g, mainPart, fT, pal.text,
+                       RectF(tx, ty, mainSize.Width + 2, 60 * s * fit),
+                       StringAlignmentNear);
+            DrawTextIn(g, centisPart, fC, pal.tertiary,
+                       RectF(tx + mainSize.Width, ty + 22 * s * fit,
+                             centisSize.Width + 2, 34 * s * fit),
                        StringAlignmentNear);
 
             std::wstring sub;
@@ -2809,7 +2835,11 @@ static void Paint(HWND hwnd) {
 
     PAINTSTRUCT ps;
     HDC dc = BeginPaint(hwnd, &ps);
-    BitBlt(dc, 0, 0, w, h, g_memDC, 0, 0, SRCCOPY);
+    // blit only the dirty rect, not the whole maximized window
+    BitBlt(dc, ps.rcPaint.left, ps.rcPaint.top,
+           ps.rcPaint.right - ps.rcPaint.left,
+           ps.rcPaint.bottom - ps.rcPaint.top,
+           g_memDC, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY);
     EndPaint(hwnd, &ps);
 }
 
@@ -2897,9 +2927,14 @@ static void StopAlarmSound() { g_alarmStop = true; }
 
 // ---------------------------------------------------------------- acoes ----
 static void RefreshTimer() {
-    if (g_running || g_timerRunning || g_pomoRunning || g_alarmRinging)
-        SetTimer(g_hwnd, 1, 15, nullptr);
-    else KillTimer(g_hwnd, 1);
+    if (g_running || g_timerRunning || g_pomoRunning || g_alarmRinging) {
+        // stopwatch centiseconds at ~30 fps is plenty; timer/pomodoro
+        // at 10 fps; alarm flash slower still. 15 ms full ticks were
+        // burning CPU for no visible gain.
+        UINT ms = g_alarmRinging ? 250
+                  : g_mode == MODE_STOPWATCH && g_running ? 33 : 100;
+        SetTimer(g_hwnd, 1, ms, nullptr);
+    } else KillTimer(g_hwnd, 1);
 }
 static void UpdateWindowTitle() {
     SetWindowTextW(g_hwnd, L"Study Timer");
@@ -2921,6 +2956,7 @@ static void SetMode(int mode) {
         SetTimer(g_hwnd, 2, 16, nullptr); // ~60 fps so na transicao
     }
     g_mode = mode;
+    RefreshTimer(); // tick rate follows the visible mode
     UpdateWindowTitle();
     SaveState();
     InvalidateRect(g_hwnd, nullptr, FALSE);

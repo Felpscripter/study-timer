@@ -1,4 +1,4 @@
-// Study Timer - cross-platform (Qt 6 Widgets), version 1.7.3
+// Study Timer - cross-platform (Qt 6 Widgets), version 1.7.4
 // Stopwatch + countdown timer + Pomodoro by Luiz Felipe Ribeiro (@Felpscripter).
 // Minimalist monochrome design, light/dark themes, English/Portuguese.
 // State is saved on disk so closing the app never loses time, laps or theme.
@@ -236,7 +236,7 @@ public:
         });
 
         m_tick = new QTimer(this);
-        m_tick->setInterval(15);
+        m_tick->setInterval(33);
         connect(m_tick, &QTimer::timeout, this, [this] { onTick(); });
         refreshTimer();
 
@@ -264,6 +264,24 @@ public:
         m_transFrom = MODE_STOPWATCH;
         m_transFrozen = 0.5;
         update();
+    }
+    double benchPaint() { // dev check: ms per ring-tick repaint, large
+        resize(1600, 1000);
+        show();
+        QCoreApplication::processEvents();
+        Layout L = computeLayout();
+        QRect ring = L.ring.adjusted(-6, -6, 6, 6).toAlignedRect();
+        const int frames = 120;
+        QElapsedTimer t;
+        t.start();
+        for (int i = 0; i < frames; ++i) repaint(ring);
+        double ringMs = double(t.elapsed()) / frames;
+        t.restart();
+        for (int i = 0; i < frames; ++i) repaint();
+        double fullMs = double(t.elapsed()) / frames;
+        qInfo("paint ring-tick: %.2f ms, full: %.2f ms (1600x1000)",
+              ringMs, fullMs);
+        return ringMs;
     }
     double benchTransition() { // dev check: ms per transition frame
         setDemoTransition();
@@ -712,12 +730,14 @@ protected:
     }
 
     // subtle pencil/book watermark, cached per size/theme/scale.
-    // Rendered at 2x supersampling (more on hi-DPI) so the thin line
-    // icons stay crisp instead of blurry/pixelated when maximized.
+    // Small faint icons = texture only. Supersampled 2x on smaller
+    // windows; large/maximized render at device resolution and blit
+    // only the dirty clip without smooth-transform cost per repaint.
     void drawWatermark(QPainter& g, const Palette& pal, qreal s,
                        qreal w, qreal h) {
         QSize sz{int(w), int(h)};
-        qreal superSample = std::max<qreal>(2.0, devicePixelRatioF());
+        qreal superSample = w <= 1280 ? std::max<qreal>(2.0, devicePixelRatioF())
+                                      : devicePixelRatioF();
         if (m_bgCache.isNull() || m_bgSize != sz || m_bgDark != m_dark ||
             std::abs(m_bgScale - s) > 0.001 ||
             std::abs(m_bgSuperSample - superSample) > 0.001) {
@@ -728,12 +748,12 @@ protected:
             QPainter bg(&m_bgCache);
             bg.setRenderHint(QPainter::Antialiasing);
             bg.setRenderHint(QPainter::SmoothPixmapTransform);
-            QColor ink = m_dark ? QColor(255, 255, 255, 14)
-                                : QColor(0, 0, 0, 18);
-            bg.setPen(QPen(ink, 1.5 * s, Qt::SolidLine, Qt::RoundCap,
+            QColor ink = m_dark ? QColor(255, 255, 255, 11)
+                                : QColor(0, 0, 0, 14);
+            bg.setPen(QPen(ink, 1.25 * s, Qt::SolidLine, Qt::RoundCap,
                            Qt::RoundJoin));
             bg.setBrush(Qt::NoBrush);
-            qreal step = 84 * s;
+            qreal step = 96 * s;
             int row = 0;
             for (qreal y = step * 0.55; y < h + step; y += step, ++row) {
                 int col = 0;
@@ -744,7 +764,7 @@ protected:
                     bg.save();
                     bg.translate(x, y);
                     bg.rotate(rot);
-                    bg.scale(s * 1.18, s * 1.18); // slightly larger icons
+                    bg.scale(s * 0.72, s * 0.72); // smaller icons, disguised
                     if (kind == 0) {  // pencil
                         bg.drawLine(QPointF(-4, -11), QPointF(4, -11));
                         bg.drawLine(QPointF(-4, -11), QPointF(-4, 6));
@@ -784,8 +804,10 @@ protected:
             m_bgSize = sz; m_bgDark = m_dark; m_bgScale = s;
             m_bgSuperSample = superSample;
         }
-        g.setRenderHint(QPainter::SmoothPixmapTransform);
-        g.drawPixmap(0, 0, m_bgCache);
+        // blit only the dirty clip region, no smooth transform
+        QRectF clip = g.clipBoundingRect().intersected(QRectF(0, 0, w, h));
+        if (!clip.isEmpty())
+            g.drawPixmap(clip.topLeft(), m_bgCache, clip);
         (void)pal;
     }
     void paintEvent(QPaintEvent* e) override {
@@ -849,7 +871,7 @@ protected:
         qint64 displayMs = m_mode == MODE_TIMER ? timerLeft
                            : m_mode == MODE_POMODORO ? pomoLeft : elapsed;
 
-        g.fillRect(rect(), pal.bg);
+        g.fillRect(e->rect(), pal.bg);
         drawWatermark(g, pal, s, w, h);
 
         QFont fHeader = font(14 * s, true); // Poppins, not a title font
@@ -1062,13 +1084,27 @@ protected:
                    Qt::AlignLeft);
 
             QString main = FormatMain(displayMs), centis = FormatCentis(displayMs);
-            qreal mainW = textWidth(g, main, fTime);
-            qreal centisW = textWidth(g, centis, fCentis);
-            qreal tx = c.x() - (mainW + centisW) / 2, ty = c.y() - 30 * s;
-            textIn(g, main, fTime, pal.text,
-                   QRectF(tx, ty, mainW + 2, 60 * s), Qt::AlignLeft);
-            textIn(g, centis, fCentis, pal.tertiary,
-                   QRectF(tx + mainW, ty + 22 * s, centisW + 2, 34 * s),
+            // Auto-fit: Poppins HH:MM:SS.cs at 46px overflows the ring;
+            // shrink both parts so the unit fits ~78% of ring diameter,
+            // then center the measured unit on the ring center.
+            QFont fT = fTime, fC = fCentis;
+            qreal mainW = textWidth(g, main, fT);
+            qreal centisW = textWidth(g, centis, fC);
+            qreal maxW = L.ring.width() * 0.78, fit = 1;
+            if (mainW + centisW > maxW) {
+                fit = maxW / (mainW + centisW);
+                fT = font(46 * s * fit, true);
+                fC = font(22 * s * fit, false);
+                mainW = textWidth(g, main, fT);
+                centisW = textWidth(g, centis, fC);
+            }
+            qreal tx = c.x() - (mainW + centisW) / 2;
+            qreal ty = c.y() - 30 * s * fit;
+            textIn(g, main, fT, pal.text,
+                   QRectF(tx, ty, mainW + 2, 60 * s * fit), Qt::AlignLeft);
+            textIn(g, centis, fC, pal.tertiary,
+                   QRectF(tx + mainW, ty + 22 * s * fit, centisW + 2,
+                          34 * s * fit),
                    Qt::AlignLeft);
 
             QString sub;
@@ -2880,8 +2916,14 @@ protected:
 
     // ------------------------------------------------------------ actions --
     void refreshTimer() {
-        if (m_running || m_timerRunning || m_pomoRunning || m_alarmRinging) m_tick->start();
-        else m_tick->stop();
+        if (m_running || m_timerRunning || m_pomoRunning || m_alarmRinging) {
+            // stopwatch centiseconds ~30 fps; timer/pomodoro 10 fps;
+            // alarm flash slower. 15 ms ticks burned CPU for nothing.
+            m_tick->setInterval(m_alarmRinging ? 250
+                                : m_mode == MODE_STOPWATCH && m_running ? 33
+                                                                        : 100);
+            m_tick->start();
+        } else m_tick->stop();
     }
     void onTick() {
         if (m_pomoRunning && pomoRemainingMs() <= 0) { pomoPhaseEnded(); return; }
@@ -2897,7 +2939,13 @@ protected:
             sessIsCounting() && m_activeSession >= 0 &&
             EpochMs() - m_sessUiTickMs >= 200) {
             m_sessUiTickMs = EpochMs(); // session seconds tick live
-            update();
+            Layout L = computeLayout();
+            QRectF area = m_sessUi == SESS_DROPDOWN
+                              ? sessPanelRect(L, scale())
+                              : m_sessUi == SESS_STARTUP
+                                    ? sessStartupCard(scale())
+                                    : sessRankingCard(scale());
+            update(area.adjusted(-2, -2, 2, 2).toAlignedRect());
             return;
         }
         if (m_alarmRinging) update();
@@ -2932,6 +2980,7 @@ protected:
         } else {
             m_mode = mode;
         }
+        refreshTimer(); // tick rate follows the visible mode
         saveState(); update();
     }
     void setDuration(qint64 ms) {
@@ -3530,7 +3579,7 @@ int main(int argc, char* argv[]) {
     QApplication::setApplicationName(QStringLiteral("study-timer"));
     QApplication::setApplicationDisplayName(QStringLiteral("Study Timer"));
     QApplication::setOrganizationName(QStringLiteral("Felpscripter"));
-    QApplication::setApplicationVersion(QStringLiteral("1.7.3"));
+    QApplication::setApplicationVersion(QStringLiteral("1.7.4"));
 
     QStringList args = app.arguments();
     int testIdx = args.indexOf(QStringLiteral("--test-sessions"));
@@ -3540,6 +3589,11 @@ int main(int argc, char* argv[]) {
                                                  : QStringLiteral("print");
         if (what == QStringLiteral("setup")) w.testSessionsSetup();
         else w.printSessions();
+        return 0;
+    }
+    if (args.contains(QStringLiteral("--bench-paint"))) {
+        StudyTimer w(true);
+        w.benchPaint();
         return 0;
     }
     if (args.contains(QStringLiteral("--bench-transition"))) {
