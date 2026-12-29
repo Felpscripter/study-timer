@@ -74,3 +74,7 @@ certificate by [SignPath Foundation](https://signpath.org).
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+The interface font is [Poppins](https://github.com/itfoundry/Poppins),
+embedded in the app and licensed under the SIL Open Font License 1.1.
+See [licenses/Poppins-OFL.txt](licenses/Poppins-OFL.txt).

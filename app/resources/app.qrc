@@ -1,5 +1,8 @@
 <RCC>
     <qresource prefix="/">
         <file alias="study-timer.svg">study-timer.svg</file>
+        <file alias="fonts/Poppins-Regular.ttf">../fonts/Poppins-Regular.ttf</file>
+        <file alias="fonts/Poppins-Medium.ttf">../fonts/Poppins-Medium.ttf</file>
+        <file alias="fonts/Poppins-SemiBold.ttf">../fonts/Poppins-SemiBold.ttf</file>
     </qresource>
 </RCC>

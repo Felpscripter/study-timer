@@ -81,6 +81,20 @@ static std::atomic<bool> g_alarmStop{false};
 static std::atomic<bool> g_alarmPlaying{false};
 
 // backbuffer reutilizado (sem alocacao por frame)
+static long long EpochMs();
+// transicao entre modos (pilula desliza + conteudo crossfade/sobe)
+static int g_transFromMode = -1;
+static long long g_transStartMs = 0;
+static HBITMAP g_transOldBmp = nullptr;
+static int g_transOldW = 0, g_transOldH = 0;
+static bool g_poppinsLoaded = false;
+static float TransEase() { // 0..1 ease-out cubico, 220 ms
+    if (g_transFromMode < 0) return 1.0f;
+    float p = (float)(EpochMs() - g_transStartMs) / 220.0f;
+    p = std::max(0.0f, std::min(p, 1.0f));
+    float q = 1.0f - p;
+    return 1.0f - q * q * q;
+}
 static HDC g_memDC = nullptr;
 static HBITMAP g_memBmp = nullptr;
 static HBITMAP g_memOld = nullptr;
@@ -97,6 +111,13 @@ enum BtnId {
 };
 static bool g_helpOpen = false;
 static int g_hoverBtn = BTN_NONE;
+// crescimento suave dos botoes principais no hover (0 = normal,
+// 1 = +5%, -0.4 = pressionado 0.98x); vizinhos nao se movem
+static float g_btnAmt[64] = {};
+static long long g_hoverLastMs = 0;
+static void KickHoverAnim() {
+    if (g_hwnd) SetTimer(g_hwnd, 3, 16, nullptr);
+}
 static int g_pressedBtn = BTN_NONE;
 static bool g_trackingMouse = false;
 
@@ -393,13 +414,14 @@ static Layout ComputeLayout(float w, float h) {
     Layout L;
     L.w = w; L.h = h; L.pad = 24 * s; L.titleH = 48 * s;
     float btnY = 10 * s, btnH = 28 * s;
-    L.closeBtn = RectF(w - 12 * s - 36 * s, btnY, 36 * s, btnH);
-    L.minBtn = RectF(L.closeBtn.X - 4 * s - 36 * s, btnY, 36 * s, btnH);
-    L.fullBtn = RectF(L.minBtn.X - 4 * s - 36 * s, btnY, 36 * s, btnH);
-    L.pinBtn = RectF(L.fullBtn.X - 4 * s - 36 * s, btnY, 36 * s, btnH);
-    L.themeBtn = RectF(L.pinBtn.X - 8 * s - 52 * s, btnY, 52 * s, btnH);
-    L.helpBtn = RectF(L.themeBtn.X - 6 * s - 62 * s, btnY, 62 * s, btnH);
-    L.langBtn = RectF(L.helpBtn.X - 6 * s - 44 * s, btnY, 44 * s, btnH);
+    // ordem da direita: fechar, maximizar, minimizar, pin
+    L.closeBtn = RectF(w - 12 * s - 32 * s, btnY, 32 * s, btnH);
+    L.fullBtn = RectF(L.closeBtn.X - 4 * s - 32 * s, btnY, 32 * s, btnH);
+    L.minBtn = RectF(L.fullBtn.X - 4 * s - 32 * s, btnY, 32 * s, btnH);
+    L.pinBtn = RectF(L.minBtn.X - 4 * s - 32 * s, btnY, 32 * s, btnH);
+    L.themeBtn = RectF(L.pinBtn.X - 8 * s - 44 * s, btnY, 44 * s, btnH);
+    L.helpBtn = RectF(L.themeBtn.X - 4 * s - 54 * s, btnY, 54 * s, btnH);
+    L.langBtn = RectF(L.helpBtn.X - 4 * s - 40 * s, btnY, 40 * s, btnH);
 
     // taller than the design aspect: center the content group,
     // the card below absorbs the other half of the extra height
@@ -583,8 +605,37 @@ static void StrokeRound(Graphics& g, const RectF& r, float radius, const Color& 
     Pen pen(c, width);
     g.DrawPath(&pen, &path);
 }
+// Poppins embutida no .exe (recursos 201-203, licenca OFL em
+// licenses/Poppins-OFL.txt); sem ela, cai para Segoe UI
+static void LoadEmbeddedFonts() {
+    HMODULE mod = GetModuleHandleW(nullptr);
+    int loaded = 0;
+    for (int id = 201; id <= 203; ++id) {
+        HRSRC res = FindResourceW(mod, MAKEINTRESOURCEW(id), RT_RCDATA);
+        if (!res) continue;
+        HGLOBAL data = LoadResource(mod, res);
+        void* ptr = data ? LockResource(data) : nullptr;
+        DWORD size = SizeofResource(mod, res);
+        DWORD count = 0;
+        if (ptr && size && AddFontMemResourceEx(ptr, size, nullptr, &count))
+            ++loaded;
+    }
+    FontFamily fam(L"Poppins");
+    g_poppinsLoaded = loaded > 0 && fam.IsAvailable();
+}
 static Font* MakeFont(float size, bool semibold) {
     float px = size * g_scale;
+    if (g_poppinsLoaded) {
+        if (semibold) {
+            FontFamily fam(L"Poppins SemiBold");
+            if (fam.IsAvailable())
+                return new Font(&fam, px, FontStyleRegular, UnitPixel);
+            FontFamily base(L"Poppins");
+            return new Font(&base, px, FontStyleBold, UnitPixel);
+        }
+        FontFamily base(L"Poppins");
+        return new Font(&base, px, FontStyleRegular, UnitPixel);
+    }
     if (semibold) {
         FontFamily fam(L"Segoe UI Semibold");
         if (fam.IsAvailable()) return new Font(&fam, px, FontStyleRegular, UnitPixel);
@@ -826,8 +877,8 @@ static void Paint(HWND hwnd) {
         // pin / minimizar / fechar
         {
             struct IconBtn { RectF r; int id; };
-            IconBtn icons[4] = {{L.pinBtn, BTN_PIN}, {L.fullBtn, BTN_FULL},
-                                {L.minBtn, BTN_MIN}, {L.closeBtn, BTN_CLOSE}};
+            IconBtn icons[4] = {{L.pinBtn, BTN_PIN}, {L.minBtn, BTN_MIN},
+                                {L.fullBtn, BTN_FULL}, {L.closeBtn, BTN_CLOSE}};
             for (auto& ib : icons) {
                 bool hov = g_hoverBtn == ib.id;
                 if (hov) {
@@ -869,11 +920,23 @@ static void Paint(HWND hwnd) {
         {
             FillRound(g, L.modeSeg, L.modeSeg.Height / 2, pal.surface);
             StrokeRound(g, L.modeSeg, L.modeSeg.Height / 2, pal.border);
+            // pilula selecionada desliza entre os modos na transicao
+            {
+                RectF btns[3] = {L.modeSwBtn, L.modeTimerBtn, L.modePomoBtn};
+                RectF pill = btns[g_mode];
+                if (g_transFromMode >= 0 && g_transFromMode != g_mode) {
+                    float e = TransEase();
+                    pill.X = btns[g_transFromMode].X +
+                             (btns[g_mode].X - btns[g_transFromMode].X) * e;
+                }
+                FillRound(g, pill, pill.Height / 2, pal.primaryBg);
+            }
             auto segBtn = [&](const RectF& r, int id, const std::wstring& label, bool selected) {
-                if (selected) FillRound(g, r, r.Height / 2, pal.primaryBg);
-                else if (g_hoverBtn == id) FillRound(g, r, r.Height / 2, pal.hoverBg);
+                if (!selected && g_hoverBtn == id)
+                    FillRound(g, r, r.Height / 2, pal.hoverBg);
+                bool lit = selected && TransEase() >= 0.5f;
                 DrawTextIn(g, label, fBtn,
-                           selected ? pal.primaryText : pal.secondary, r);
+                           lit ? pal.primaryText : pal.secondary, r);
             };
             segBtn(L.modeSwBtn, BTN_MODE_SW, T(L"Stopwatch", L"Cronômetro"), g_mode == MODE_STOPWATCH);
             segBtn(L.modeTimerBtn, BTN_MODE_TIMER, T(L"Timer", L"Temporizador"), g_mode == MODE_TIMER);
@@ -1018,12 +1081,20 @@ static void Paint(HWND hwnd) {
         }
 
         // ----- botoes principais -----
+        bool hoverPass = false; // hover por ultimo: cresce por cima
         auto drawButton = [&](const RectF& r, int id, const std::wstring& label, bool primary) {
+            if ((g_hoverBtn == id) != hoverPass) return;
             bool enabled = ButtonEnabled(id);
             bool hov = g_hoverBtn == id && enabled;
-            bool pressed = g_pressedBtn == id && enabled;
-            RectF rr = r;
-            if (pressed) rr.Y += 1 * s;
+            float amt = (id >= 0 && id < 64) ? g_btnAmt[id] : 0.0f;
+            float k = 1.0f + 0.05f * amt;
+            float ss = s * k;
+            RectF rr(r.X + r.Width * (1 - k) / 2, r.Y + r.Height * (1 - k) / 2,
+                     r.Width * k, r.Height * k);
+            if (amt > 0.01f) { // sombra suave aprofunda com o crescimento
+                FillRound(g, RectF(rr.X, rr.Y + 3 * s, rr.Width, rr.Height),
+                          8 * ss, Color((BYTE)(70 * amt), 0, 0, 0));
+            }
             Color fill, fg;
             if (primary && g_alarmRinging && g_mode == MODE_TIMER) {
                 fill = pal.red;
@@ -1036,32 +1107,37 @@ static void Paint(HWND hwnd) {
                 fg = pal.text;
             }
             if (!enabled) fg = Color(110, fg.GetR(), fg.GetG(), fg.GetB());
-            FillRound(g, rr, 8 * s, fill);
-            if (!primary) StrokeRound(g, rr, 8 * s, pal.border);
-            float iconSpace = (id == BTN_MAIN) ? 22 * s : 0;
-            SizeF labelSize = Measure(g, label, fBtn);
+            FillRound(g, rr, 8 * ss, fill);
+            if (!primary) StrokeRound(g, rr, 8 * ss, pal.border);
+            float iconSpace = (id == BTN_MAIN) ? 22 * ss : 0;
+            Font* fBtnScaled = amt != 0.0f ? MakeFont(14 * k, true) : nullptr;
+            Font* fUse = fBtnScaled ? fBtnScaled : fBtn;
+            SizeF labelSize = Measure(g, label, fUse);
             float groupW = iconSpace + labelSize.Width;
             float gx = rr.X + (rr.Width - groupW) / 2;
             if (id == BTN_MAIN) {
-                float icx = gx + 7 * s, icy = rr.Y + rr.Height / 2;
+                float icx = gx + 7 * ss, icy = rr.Y + rr.Height / 2;
                 SolidBrush iconBrush(fg);
                 if (g_alarmRinging && g_mode == MODE_TIMER) {
-                    g.FillRectangle(&iconBrush, icx - 5.5f * s, icy - 5.5f * s, 11 * s, 11 * s);
+                    g.FillRectangle(&iconBrush, icx - 5.5f * ss, icy - 5.5f * ss, 11 * ss, 11 * ss);
                 } else if (g_mode == MODE_TIMER ? g_timerRunning
                            : g_mode == MODE_POMODORO ? g_pomoRunning : g_running) {
-                    g.FillRectangle(&iconBrush, icx - 5 * s, icy - 6 * s, 3.6f * s, 12 * s);
-                    g.FillRectangle(&iconBrush, icx + 1.4f * s, icy - 6 * s, 3.6f * s, 12 * s);
+                    g.FillRectangle(&iconBrush, icx - 5 * ss, icy - 6 * ss, 3.6f * ss, 12 * ss);
+                    g.FillRectangle(&iconBrush, icx + 1.4f * ss, icy - 6 * ss, 3.6f * ss, 12 * ss);
                 } else {
-                    PointF tri[3] = {PointF(icx - 4 * s, icy - 6.5f * s),
-                                     PointF(icx - 4 * s, icy + 6.5f * s),
-                                     PointF(icx + 7 * s, icy)};
+                    PointF tri[3] = {PointF(icx - 4 * ss, icy - 6.5f * ss),
+                                     PointF(icx - 4 * ss, icy + 6.5f * ss),
+                                     PointF(icx + 7 * ss, icy)};
                     g.FillPolygon(&iconBrush, tri, 3);
                 }
             }
-            DrawTextIn(g, label, fBtn, fg,
+            DrawTextIn(g, label, fUse, fg,
                        RectF(gx + iconSpace, rr.Y, labelSize.Width + 4, rr.Height),
                        StringAlignmentNear);
+            delete fBtnScaled;
         };
+        for (int pass = 0; pass < 2; ++pass) {
+        hoverPass = pass == 1;
         if (g_mode == MODE_POMODORO) {
             drawButton(L.lapBtn, BTN_RESET, T(L"Reset", L"Zerar"), false);
             bool atStart = pomoLeft == PomoPhaseDurationMs();
@@ -1085,6 +1161,7 @@ static void Paint(HWND hwnd) {
             drawButton(L.mainBtn, BTN_MAIN,
                        g_running ? T(L"Pause", L"Pausar") : (elapsed > 0 ? T(L"Resume", L"Continuar") : T(L"Start", L"Iniciar")), true);
             drawButton(L.restartBtn, BTN_RESTART, T(L"Restart", L"Reiniciar"), false);
+        }
         }
 
         // ----- acoes secundarias: chips sutis com icone -----
@@ -1476,6 +1553,42 @@ static void Paint(HWND hwnd) {
         delete fTime; delete fCentis; delete fRow; delete fRowSemi;
     }
 
+    // crossfade do conteudo (abaixo do seletor): quadro antigo some,
+    // quadro novo entra subindo ~10px
+    if (g_transFromMode >= 0 && g_transOldBmp &&
+        g_transOldW == w && g_transOldH == h) {
+        float e = TransEase();
+        if (e < 1.0f) {
+            float top = L.modeSeg.GetBottom() + 2.0f;
+            float dy = (1.0f - e) * 10.0f * s;
+            // copia o quadro novo, limpa a area e compoe os dois
+            HDC newDC = CreateCompatibleDC(g_memDC);
+            HBITMAP newBmp = CreateCompatibleBitmap(g_memDC, w, h);
+            HBITMAP newOld = (HBITMAP)SelectObject(newDC, newBmp);
+            BitBlt(newDC, 0, 0, w, h, g_memDC, 0, 0, SRCCOPY);
+            {
+                Graphics g(g_memDC);
+                SolidBrush bgBrush(pal.bg);
+                g.FillRectangle(&bgBrush, 0.0f, top, (float)w, h - top);
+                DrawWatermark(g, s, (float)w, (float)h);
+                auto drawAlpha = [&](HBITMAP bmp, float alpha, float offY) {
+                    Bitmap img(bmp, nullptr);
+                    ColorMatrix m = {{{1,0,0,0,0},{0,1,0,0,0},{0,0,1,0,0},
+                                      {0,0,0,alpha,0},{0,0,0,0,1}}};
+                    ImageAttributes attr;
+                    attr.SetColorMatrix(&m);
+                    g.DrawImage(&img, RectF(0, top + offY, (float)w, h - top),
+                                0, top, (float)w, h - top, UnitPixel, &attr);
+                };
+                drawAlpha(g_transOldBmp, 1.0f - e, 0.0f);
+                drawAlpha(newBmp, e, dy);
+            }
+            SelectObject(newDC, newOld);
+            DeleteObject(newBmp);
+            DeleteDC(newDC);
+        }
+    }
+
     PAINTSTRUCT ps;
     HDC dc = BeginPaint(hwnd, &ps);
     BitBlt(dc, 0, 0, w, h, g_memDC, 0, 0, SRCCOPY);
@@ -1574,6 +1687,21 @@ static void UpdateWindowTitle() {
     SetWindowTextW(g_hwnd, L"Study Timer");
 }
 static void SetMode(int mode) {
+    if (mode != g_mode && g_hwnd && g_memDC && g_memBmp) {
+        // captura o quadro atual para o crossfade (reinicia limpo se
+        // clicar em outro modo no meio da animacao)
+        if (g_transOldBmp) DeleteObject(g_transOldBmp);
+        HDC capDC = CreateCompatibleDC(g_memDC);
+        g_transOldBmp = CreateCompatibleBitmap(g_memDC, g_memW, g_memH);
+        HBITMAP capOld = (HBITMAP)SelectObject(capDC, g_transOldBmp);
+        BitBlt(capDC, 0, 0, g_memW, g_memH, g_memDC, 0, 0, SRCCOPY);
+        SelectObject(capDC, capOld);
+        DeleteDC(capDC);
+        g_transOldW = g_memW; g_transOldH = g_memH;
+        g_transFromMode = g_mode;
+        g_transStartMs = EpochMs();
+        SetTimer(g_hwnd, 2, 16, nullptr); // ~60 fps so na transicao
+    }
     g_mode = mode;
     UpdateWindowTitle();
     SaveState();
@@ -1989,6 +2117,39 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             Paint(hwnd);
             return 0;
         case WM_TIMER:
+            if (wp == 3) { // crescimento dos botoes no hover (~150 ms)
+                long long now = EpochMs();
+                float dt = g_hoverLastMs ? (float)(now - g_hoverLastMs) : 16.0f;
+                g_hoverLastMs = now;
+                float rate = 1.0f - expf(-dt / 45.0f);
+                bool busy = false;
+                const int ids[] = {BTN_LAP, BTN_MAIN, BTN_RESTART, BTN_SKIP,
+                                   BTN_RESET};
+                for (int id : ids) {
+                    float target = !ButtonEnabled(id) ? 0.0f
+                                   : g_pressedBtn == id ? -0.4f
+                                   : g_hoverBtn == id ? 1.0f : 0.0f;
+                    float& amt = g_btnAmt[id];
+                    amt += (target - amt) * rate;
+                    if (fabsf(target - amt) < 0.002f) amt = target;
+                    else busy = true;
+                }
+                if (!busy) { KillTimer(hwnd, 3); g_hoverLastMs = 0; }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (wp == 2) { // animacao de transicao entre modos
+                if (TransEase() >= 1.0f) {
+                    KillTimer(hwnd, 2);
+                    g_transFromMode = -1;
+                    if (g_transOldBmp) {
+                        DeleteObject(g_transOldBmp);
+                        g_transOldBmp = nullptr;
+                    }
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             if (wp == 1) {
                 if (g_pomoRunning && PomoRemainingMs() <= 0) {
                     PomoPhaseEnded();
@@ -2026,6 +2187,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int hit = HitButton(L, x, y);
             if (hit != g_hoverBtn) {
                 g_hoverBtn = hit;
+                KickHoverAnim();
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             SetCursor(LoadCursorW(nullptr, (hit != BTN_NONE && ButtonEnabled(hit))
@@ -2041,6 +2203,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_trackingMouse = false;
             if (g_hoverBtn != BTN_NONE) {
                 g_hoverBtn = BTN_NONE;
+                KickHoverAnim();
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
@@ -2061,6 +2224,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int hit = HitButton(L, x, y);
             if (hit != BTN_NONE && ButtonEnabled(hit)) {
                 g_pressedBtn = hit;
+                KickHoverAnim();
                 SetCapture(hwnd);
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
@@ -2074,6 +2238,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int hit = HitButton(L, x, y);
             int pressed = g_pressedBtn;
             g_pressedBtn = BTN_NONE;
+            KickHoverAnim();
             ReleaseCapture();
             InvalidateRect(hwnd, nullptr, FALSE);
             if (pressed != BTN_NONE && hit == pressed && ButtonEnabled(pressed)) {
@@ -2204,27 +2369,51 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        case WM_NCCALCSIZE:
+            // sem moldura: area cliente ocupa a janela inteira (o
+            // WS_THICKFRAME existe so para o loop de resize funcionar)
+            if (wp) {
+                if (IsZoomed(hwnd)) { // maximizado respeita a area de trabalho
+                    NCCALCSIZE_PARAMS* p = (NCCALCSIZE_PARAMS*)lp;
+                    int fx = GetSystemMetrics(SM_CXFRAME) +
+                             GetSystemMetrics(SM_CXPADDEDBORDER);
+                    int fy = GetSystemMetrics(SM_CYFRAME) +
+                             GetSystemMetrics(SM_CXPADDEDBORDER);
+                    p->rgrc[0].left += fx; p->rgrc[0].right -= fx;
+                    p->rgrc[0].top += fy; p->rgrc[0].bottom -= fy;
+                }
+                return 0;
+            }
+            break;
+        case WM_NCACTIVATE:
+            return TRUE; // nao redesenha moldura ao ativar/desativar
         case WM_NCHITTEST: {
             if (g_fullscreen) return HTCLIENT;
             POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             ScreenToClient(hwnd, &pt);
             RECT rc; GetClientRect(hwnd, &rc);
-            int edge = (int)(8 * g_baseScale);
-            bool left = pt.x < edge, right = pt.x >= rc.right - edge;
-            bool top = pt.y < edge, bottom = pt.y >= rc.bottom - edge;
-            if (top && left) return HTTOPLEFT;
-            if (top && right) return HTTOPRIGHT;
-            if (bottom && left) return HTBOTTOMLEFT;
-            if (bottom && right) return HTBOTTOMRIGHT;
-            if (left) return HTLEFT;
-            if (right) return HTRIGHT;
-            if (top) return HTTOP;
-            if (bottom) return HTBOTTOM;
+            // 1) botoes da barra primeiro (ficam perto da borda)
             if (pt.y < 48 * g_scale) {
                 Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
-                int hit = HitButton(L, (float)pt.x, (float)pt.y);
-                if (hit == BTN_NONE) return HTCAPTION; // arrasta pela barra
+                if (HitButton(L, (float)pt.x, (float)pt.y) != BTN_NONE)
+                    return HTCLIENT;
             }
+            // 2) zonas de resize nas bordas/cantos (~10px)
+            if (!IsZoomed(hwnd)) {
+                int edge = (int)(10 * g_baseScale);
+                bool left = pt.x < edge, right = pt.x >= rc.right - edge;
+                bool top = pt.y < edge, bottom = pt.y >= rc.bottom - edge;
+                if (top && left) return HTTOPLEFT;
+                if (top && right) return HTTOPRIGHT;
+                if (bottom && left) return HTBOTTOMLEFT;
+                if (bottom && right) return HTBOTTOMRIGHT;
+                if (left) return HTLEFT;
+                if (right) return HTRIGHT;
+                if (top) return HTTOP;
+                if (bottom) return HTBOTTOM;
+            }
+            // 3) arrasta pela barra de titulo
+            if (pt.y < 48 * g_scale) return HTCAPTION;
             return HTCLIENT;
         }
         case WM_NCLBUTTONDBLCLK:
@@ -2285,6 +2474,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     GdiplusStartupInput gdiInput;
     ULONG_PTR gdiToken;
     GdiplusStartup(&gdiToken, &gdiInput, nullptr);
+    LoadEmbeddedFonts();
 
     WNDCLASSW wc = {};
     wc.style = CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW | CS_DBLCLKS;
@@ -2320,7 +2510,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     }
 
     g_hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"Study Timer",
-                             WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
+                             WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX |
+                                 WS_MAXIMIZEBOX | WS_SYSMENU,
                              winX, winY, winW, winH,
                              nullptr, nullptr, hInst, nullptr);
     if (!g_hwnd) return 1;

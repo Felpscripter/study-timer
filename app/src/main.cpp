@@ -1,4 +1,4 @@
-// Study Timer - cross-platform (Qt 6 Widgets), version 1.6.1
+// Study Timer - cross-platform (Qt 6 Widgets), version 1.6.2
 // Stopwatch + countdown timer + Pomodoro by Luiz Felipe Ribeiro (@Felpscripter).
 // Minimalist monochrome design, light/dark themes, English/Portuguese.
 // State is saved on disk so closing the app never loses time, laps or theme.
@@ -9,6 +9,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeyEvent>
@@ -116,7 +117,7 @@ enum BtnId {
     BTN_RESTART, BTN_RESET, BTN_EXPORT, BTN_COPY, BTN_CLEAR_LAPS,
     BTN_GITHUB, BTN_MODE_SW, BTN_MODE_TIMER, BTN_ALARM_TOGGLE,
     BTN_TEST_SOUND, BTN_FIELD_H, BTN_FIELD_M, BTN_FIELD_S,
-    BTN_HELP, BTN_HELP_CLOSE, BTN_LANG, BTN_CLOSE,
+    BTN_HELP, BTN_HELP_CLOSE, BTN_LANG, BTN_CLOSE, BTN_MIN,
     BTN_MODE_POMO, BTN_SKIP, BTN_POMO_FIELD_FOCUS, BTN_POMO_FIELD_BREAK,
     BTN_POMO_INFO, BTN_POMO_INFO_CLOSE
 };
@@ -125,7 +126,7 @@ enum PomoPhase { PHASE_FOCUS = 0, PHASE_BREAK = 1, PHASE_LONG_BREAK = 2 };
 
 struct Layout {
     qreal pad, titleH;
-    QRectF themeBtn, pinBtn, fullBtn, closeBtn, helpBtn, langBtn, githubLink;
+    QRectF themeBtn, pinBtn, minBtn, fullBtn, closeBtn, helpBtn, langBtn, githubLink;
     QRectF modeSeg, modeSwBtn, modeTimerBtn, modePomoBtn, ring;
     QRectF lapBtn, mainBtn, restartBtn, skipBtn;
     QRectF resetLink, copyLink, exportLink;
@@ -163,6 +164,39 @@ public:
             m_pomoRunning = false;
         }
 
+        m_transTimer = new QTimer(this);
+        m_transTimer->setInterval(16); // ~60 fps, transition only
+        connect(m_transTimer, &QTimer::timeout, this, [this] {
+            if (transEase() >= 1) {
+                m_transTimer->stop();
+                m_transFrom = -1;
+                m_transOld = QPixmap();
+            }
+            update();
+        });
+
+        m_hoverTimer = new QTimer(this);
+        m_hoverTimer->setInterval(16); // ~60 fps while animating
+        connect(m_hoverTimer, &QTimer::timeout, this, [this] {
+            qint64 now = EpochMs();
+            qreal dt = m_hoverLastMs ? qreal(now - m_hoverLastMs) : 16;
+            m_hoverLastMs = now;
+            qreal rate = 1 - std::exp(-dt / 45.0); // ~150 ms ease-out
+            bool busy = false;
+            for (int id : {BTN_LAP, BTN_MAIN, BTN_RESTART, BTN_SKIP,
+                           BTN_RESET}) {
+                qreal target = !buttonEnabled(id) ? 0
+                               : m_pressed == id ? -0.4
+                               : m_hover == id ? 1 : 0;
+                qreal& amt = m_btnAmt[id];
+                amt += (target - amt) * rate;
+                if (std::abs(target - amt) < 0.002) amt = target;
+                else busy = true;
+            }
+            if (!busy) { m_hoverTimer->stop(); m_hoverLastMs = 0; }
+            update();
+        });
+
         m_tick = new QTimer(this);
         m_tick->setInterval(15);
         connect(m_tick, &QTimer::timeout, this, [this] { onTick(); });
@@ -179,6 +213,18 @@ public:
     }
 
     void setDemoMode(int mode) { m_mode = mode; update(); }
+    void setDemoHover() { // frozen full hover-grow for checks
+        m_hover = BTN_MAIN;
+        m_btnAmt[BTN_MAIN] = 1;
+        update();
+    }
+    void setDemoTransition() { // frozen mid-transition frame for checks
+        m_transOld = grab();
+        m_transFrom = MODE_STOPWATCH;
+        m_mode = MODE_TIMER;
+        m_transFrozen = 0.5;
+        update();
+    }
     void setDemoLight() { m_dark = false; update(); }
     void setDemoPomoInfo(bool pt) {
         m_mode = MODE_POMODORO; m_pt = pt; m_pomoInfoOpen = true; update();
@@ -206,12 +252,14 @@ protected:
         Layout L;
         L.pad = 24 * s; L.titleH = 48 * s;
         qreal btnY = 10 * s, btnH = 28 * s;
-        L.closeBtn = QRectF(w - 12 * s - 36 * s, btnY, 36 * s, btnH);
-        L.fullBtn  = QRectF(L.closeBtn.x() - 4 * s - 36 * s, btnY, 36 * s, btnH);
-        L.pinBtn   = QRectF(L.fullBtn.x() - 4 * s - 36 * s, btnY, 36 * s, btnH);
-        L.themeBtn = QRectF(L.pinBtn.x() - 8 * s - 52 * s, btnY, 52 * s, btnH);
-        L.helpBtn  = QRectF(L.themeBtn.x() - 6 * s - 62 * s, btnY, 62 * s, btnH);
-        L.langBtn  = QRectF(L.helpBtn.x() - 6 * s - 44 * s, btnY, 44 * s, btnH);
+        // order from the right: close, maximize, minimize, pin
+        L.closeBtn = QRectF(w - 12 * s - 32 * s, btnY, 32 * s, btnH);
+        L.fullBtn  = QRectF(L.closeBtn.x() - 4 * s - 32 * s, btnY, 32 * s, btnH);
+        L.minBtn   = QRectF(L.fullBtn.x() - 4 * s - 32 * s, btnY, 32 * s, btnH);
+        L.pinBtn   = QRectF(L.minBtn.x() - 4 * s - 32 * s, btnY, 32 * s, btnH);
+        L.themeBtn = QRectF(L.pinBtn.x() - 8 * s - 44 * s, btnY, 44 * s, btnH);
+        L.helpBtn  = QRectF(L.themeBtn.x() - 4 * s - 54 * s, btnY, 54 * s, btnH);
+        L.langBtn  = QRectF(L.helpBtn.x() - 4 * s - 40 * s, btnY, 40 * s, btnH);
 
         // taller than the design aspect: center the content group,
         // the card below absorbs the other half of the extra height
@@ -307,6 +355,7 @@ protected:
         if (in(L.langBtn)) return BTN_LANG;
         if (in(L.closeBtn)) return BTN_CLOSE;
         if (in(L.fullBtn)) return BTN_FULL;
+        if (in(L.minBtn)) return BTN_MIN;
         if (in(L.pinBtn)) return BTN_PIN;
         if (in(L.themeBtn)) return BTN_THEME;
         if (in(L.modeSwBtn)) return BTN_MODE_SW;
@@ -371,7 +420,7 @@ protected:
 
     // -------------------------------------------------------------- paint --
     static QFont font(qreal px, bool semibold) {
-        QFont f;
+        QFont f(QStringLiteral("Poppins")); // embedded, see main()
         f.setPixelSize(int(px));
         f.setWeight(semibold ? QFont::DemiBold : QFont::Normal);
         return f;
@@ -562,6 +611,9 @@ protected:
                 }
                 g.setPen(m_alwaysTop ? QPen(pal.text, 1.6 * s) : pen);
                 g.drawLine(c + QPointF(0, 4 * s), c + QPointF(0, 8 * s));
+            } else if (id == BTN_MIN) {
+                g.setPen(pen);
+                g.drawLine(c + QPointF(-6 * s, 0), c + QPointF(6 * s, 0));
             } else if (id == BTN_CLOSE) {
                 g.setPen(pen);
                 qreal a = 5.5 * s;
@@ -580,16 +632,28 @@ protected:
             }
         };
         iconBtn(L.pinBtn, BTN_PIN);
+        iconBtn(L.minBtn, BTN_MIN);
         iconBtn(L.fullBtn, BTN_FULL);
         iconBtn(L.closeBtn, BTN_CLOSE);
 
         // mode selector
         fillRound(g, L.modeSeg, L.modeSeg.height() / 2, pal.surface);
         strokeRound(g, L.modeSeg, L.modeSeg.height() / 2, pal.border);
+        { // selected pill slides between modes during the transition
+            QRectF btns[3] = {L.modeSwBtn, L.modeTimerBtn, L.modePomoBtn};
+            QRectF pill = btns[m_mode];
+            if (m_transFrom >= 0 && m_transFrom != m_mode)
+                pill.moveLeft(btns[m_transFrom].x() +
+                              (btns[m_mode].x() - btns[m_transFrom].x()) *
+                                  transEase());
+            fillRound(g, pill, pill.height() / 2, pal.primaryBg);
+        }
         auto segBtn = [&](const QRectF& r, int id, const QString& label, bool sel) {
-            if (sel) fillRound(g, r, r.height() / 2, pal.primaryBg);
-            else if (m_hover == id) fillRound(g, r, r.height() / 2, pal.hoverBg);
-            textIn(g, label, fBtn, sel ? pal.primaryText : pal.secondary, r);
+            if (!sel && m_hover == id)
+                fillRound(g, r, r.height() / 2, pal.hoverBg);
+            textIn(g, label, fBtn,
+                   (sel && transEase() >= 0.5) ? pal.primaryText
+                                               : pal.secondary, r);
         };
         segBtn(L.modeSwBtn, BTN_MODE_SW, T("Stopwatch", "Cronômetro"),
                m_mode == MODE_STOPWATCH);
@@ -597,6 +661,16 @@ protected:
                m_mode == MODE_TIMER);
         segBtn(L.modePomoBtn, BTN_MODE_POMO, QStringLiteral("Pomodoro"),
                m_mode == MODE_POMODORO);
+
+        // content crossfades in, rising ~10px (old frame drawn on top
+        // fading out, after the footer)
+        const bool transActive = m_transFrom >= 0 && !m_transOld.isNull();
+        const qreal transE = transEase();
+        if (transActive) {
+            g.save();
+            g.translate(0, (1 - transE) * 10 * s);
+            g.setOpacity(transE);
+        }
 
         // progress ring
         {
@@ -716,13 +790,21 @@ protected:
             }
         }
 
-        // main buttons
+        // main buttons (hovered one grows ~5% over its siblings)
+        bool hoverPass = false;
         auto drawButton = [&](const QRectF& r, int id, const QString& label,
                               bool primary) {
+            if ((m_hover == id) != hoverPass) return;
             bool enabled = buttonEnabled(id);
             bool hov = m_hover == id && enabled;
-            QRectF rr = r;
-            if (m_pressed == id && enabled) rr.translate(0, 1 * s);
+            qreal amt = (id >= 0 && id < 64) ? m_btnAmt[id] : 0;
+            qreal k = 1 + 0.05 * amt, ss = s * k;
+            QRectF rr(r.center().x() - r.width() * k / 2,
+                      r.center().y() - r.height() * k / 2,
+                      r.width() * k, r.height() * k);
+            if (amt > 0.01) // soft shadow deepens as it grows
+                fillRound(g, rr.translated(0, 3 * s), 8 * ss,
+                          QColor(0, 0, 0, int(70 * amt)));
             QColor fill, fg;
             if (primary && m_alarmRinging && m_mode == MODE_TIMER) {
                 fill = pal.red; fg = QColor(255, 255, 255);
@@ -734,33 +816,36 @@ protected:
                 fg = pal.text;
             }
             if (!enabled) fg.setAlpha(110);
-            fillRound(g, rr, 8 * s, fill);
-            if (!primary) strokeRound(g, rr, 8 * s, pal.border);
-            qreal iconSpace = id == BTN_MAIN ? 22 * s : 0;
-            qreal labelW = textWidth(g, label, fBtn);
+            fillRound(g, rr, 8 * ss, fill);
+            if (!primary) strokeRound(g, rr, 8 * ss, pal.border);
+            QFont fUse = amt != 0 ? font(14 * s * k, true) : fBtn;
+            qreal iconSpace = id == BTN_MAIN ? 22 * ss : 0;
+            qreal labelW = textWidth(g, label, fUse);
             qreal gx = rr.x() + (rr.width() - iconSpace - labelW) / 2;
             if (id == BTN_MAIN) {
-                QPointF ic(gx + 7 * s, rr.center().y());
+                QPointF ic(gx + 7 * ss, rr.center().y());
                 g.setPen(Qt::NoPen); g.setBrush(fg);
                 bool running = m_mode == MODE_TIMER ? m_timerRunning
                                : m_mode == MODE_POMODORO ? m_pomoRunning : m_running;
                 if (m_alarmRinging && m_mode == MODE_TIMER) {
-                    g.drawRect(QRectF(ic.x() - 5.5 * s, ic.y() - 5.5 * s,
-                                      11 * s, 11 * s));
+                    g.drawRect(QRectF(ic.x() - 5.5 * ss, ic.y() - 5.5 * ss,
+                                      11 * ss, 11 * ss));
                 } else if (running) {
-                    g.drawRect(QRectF(ic.x() - 5 * s, ic.y() - 6 * s, 3.6 * s, 12 * s));
-                    g.drawRect(QRectF(ic.x() + 1.4 * s, ic.y() - 6 * s, 3.6 * s, 12 * s));
+                    g.drawRect(QRectF(ic.x() - 5 * ss, ic.y() - 6 * ss, 3.6 * ss, 12 * ss));
+                    g.drawRect(QRectF(ic.x() + 1.4 * ss, ic.y() - 6 * ss, 3.6 * ss, 12 * ss));
                 } else {
                     QPolygonF tri;
-                    tri << ic + QPointF(-4, -6.5) * s << ic + QPointF(-4, 6.5) * s
-                        << ic + QPointF(7, 0) * s;
+                    tri << ic + QPointF(-4, -6.5) * ss << ic + QPointF(-4, 6.5) * ss
+                        << ic + QPointF(7, 0) * ss;
                     g.drawPolygon(tri);
                 }
             }
-            textIn(g, label, fBtn, fg,
+            textIn(g, label, fUse, fg,
                    QRectF(gx + iconSpace, rr.y(), labelW + 4, rr.height()),
                    Qt::AlignLeft);
         };
+        for (int pass = 0; pass < 2; ++pass) {
+        hoverPass = pass == 1;
         if (m_mode == MODE_POMODORO) {
             drawButton(L.lapBtn, BTN_RESET, T("Reset", "Zerar"), false);
             bool atStart = pomoLeft == pomoPhaseDurationMs();
@@ -786,6 +871,7 @@ protected:
                                  : (elapsed > 0 ? T("Resume", "Continuar")
                                                 : T("Start", "Iniciar")), true);
             drawButton(L.restartBtn, BTN_RESTART, T("Restart", "Reiniciar"), false);
+        }
         }
 
         // secondary actions as subtle chips with a small line icon
@@ -1023,6 +1109,15 @@ protected:
             }
         }
 
+        if (transActive) {
+            g.restore();
+            qreal top = L.modeSeg.bottom() + 2;
+            g.setOpacity(1 - transE);
+            g.drawPixmap(QRectF(0, top, w, h - top), m_transOld,
+                         QRectF(0, top, m_transOld.width(),
+                                m_transOld.height() - top));
+            g.setOpacity(1);
+        }
         if (m_helpOpen) paintHelp(g, L, pal, s, fBtn, fSmallSemi, fRow, fRowSemi);
         if (m_pomoInfoOpen) paintPomoInfo(g, L, pal, s, fBtn, fSmallSemi, fRow);
         if (m_alarmRinging && m_flashPhase) {
@@ -1460,7 +1555,27 @@ protected:
             saveState();
         update();
     }
-    void setMode(int mode) { m_mode = mode; saveState(); update(); }
+    qreal transEase() const { // 0..1 ease-out cubic, 220 ms
+        if (m_transFrom < 0) return 1;
+        qreal p = m_transFrozen >= 0
+                      ? m_transFrozen
+                      : qreal(EpochMs() - m_transStartMs) / 220.0;
+        p = std::clamp(p, qreal(0), qreal(1));
+        qreal q = 1 - p;
+        return 1 - q * q * q;
+    }
+    void setMode(int mode) {
+        if (mode != m_mode) {
+            // capture current frame for the crossfade; clicking another
+            // mode mid-animation restarts cleanly from what is on screen
+            m_transOld = grab();
+            m_transFrom = m_mode;
+            m_transFrozen = -1;
+            m_transStartMs = EpochMs();
+            if (m_transTimer) m_transTimer->start();
+        }
+        m_mode = mode; saveState(); update();
+    }
     void setDuration(qint64 ms) {
         if (m_timerRunning || m_alarmRinging) return;
         const qint64 maxMs = (99LL * 3600 + 59 * 60 + 59) * 1000;
@@ -1690,6 +1805,7 @@ protected:
                 saveState(); update();
                 break;
             }
+            case BTN_MIN: showMinimized(); break;
             case BTN_FULL: toggleFullscreen(); break;
             case BTN_CLOSE: close(); break;
             case BTN_GITHUB:
@@ -1703,12 +1819,20 @@ protected:
     // -------------------------------------------------------------- input --
     void mouseMoveEvent(QMouseEvent* e) override {
         int hit = hitButton(computeLayout(), e->position());
-        if (hit != m_hover) { m_hover = hit; update(); }
+        if (hit != m_hover) {
+            m_hover = hit;
+            if (m_hoverTimer) m_hoverTimer->start();
+            update();
+        }
         setCursor(hit != BTN_NONE && buttonEnabled(hit) ? Qt::PointingHandCursor
                                                          : Qt::ArrowCursor);
     }
     void leaveEvent(QEvent*) override {
-        if (m_hover != BTN_NONE) { m_hover = BTN_NONE; update(); }
+        if (m_hover != BTN_NONE) {
+            m_hover = BTN_NONE;
+            if (m_hoverTimer) m_hoverTimer->start();
+            update();
+        }
     }
     void mousePressEvent(QMouseEvent* e) override {
         if (e->button() != Qt::LeftButton) return;
@@ -1727,6 +1851,7 @@ protected:
         int hit = hitButton(L, e->position());
         if (hit != BTN_NONE && buttonEnabled(hit)) {
             m_pressed = hit;
+            if (m_hoverTimer) m_hoverTimer->start();
             update();
         }
         setFocus();
@@ -1736,6 +1861,7 @@ protected:
         int hit = hitButton(computeLayout(), e->position());
         int pressed = m_pressed;
         m_pressed = BTN_NONE;
+        if (m_hoverTimer) m_hoverTimer->start();
         update();
         if (pressed != BTN_NONE && hit == pressed && buttonEnabled(pressed))
             doButton(pressed);
@@ -1877,6 +2003,14 @@ private:
     QSize m_bgSize;
     bool m_bgDark = true;
     qreal m_bgScale = 0;
+    int m_transFrom = -1;
+    qint64 m_transStartMs = 0;
+    qreal m_transFrozen = -1; // >=0: frozen progress (screenshot checks)
+    QPixmap m_transOld;
+    QTimer* m_transTimer = nullptr;
+    qreal m_btnAmt[64] = {}; // hover grow: 0 normal, 1 = +5%, -0.4 pressed
+    QTimer* m_hoverTimer = nullptr;
+    qint64 m_hoverLastMs = 0;
     QTimer* m_tick = nullptr;
     QTimer* m_alarmLimit = nullptr;
     QSoundEffect* m_sound = nullptr;
@@ -1884,10 +2018,15 @@ private:
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
+    // Poppins embedded in resources (OFL, licenses/Poppins-OFL.txt)
+    for (const char* f : {":/fonts/Poppins-Regular.ttf",
+                          ":/fonts/Poppins-Medium.ttf",
+                          ":/fonts/Poppins-SemiBold.ttf"})
+        QFontDatabase::addApplicationFont(QString::fromLatin1(f));
     QApplication::setApplicationName(QStringLiteral("study-timer"));
     QApplication::setApplicationDisplayName(QStringLiteral("Study Timer"));
     QApplication::setOrganizationName(QStringLiteral("Felpscripter"));
-    QApplication::setApplicationVersion(QStringLiteral("1.6.1"));
+    QApplication::setApplicationVersion(QStringLiteral("1.6.2"));
 
     QStringList args = app.arguments();
     int shotIdx = args.indexOf(QStringLiteral("--screenshot"));
@@ -1908,6 +2047,13 @@ int main(int argc, char* argv[]) {
         }
         w.show();
         app.processEvents();
+        if (args[shotIdx + 1] == QStringLiteral("transition")) {
+            w.setDemoTransition();
+            app.processEvents();
+        } else if (args[shotIdx + 1] == QStringLiteral("hover")) {
+            w.setDemoHover();
+            app.processEvents();
+        }
         bool ok = w.grab().save(args[shotIdx + 2]);
         return ok ? 0 : 1;
     }
