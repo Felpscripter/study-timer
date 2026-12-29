@@ -98,7 +98,13 @@ static int g_transOldW = 0, g_transOldH = 0;
 static bool g_transTimerRes = false, g_hoverTimerRes = false;
 static void TransCleanup(); // fwd
 static bool g_poppinsLoaded = false;
-static bool g_chakraLoaded = false; // Chakra Petch for titles
+static bool g_chakraLoaded = false; // Chakra Petch ONLY for titles
+// Embedded families via PrivateFontCollection: AddFontMemResourceEx
+// fonts are not reliably visible to GDI+ FontFamily lookup, which
+// made the whole UI fall back to a different font on Windows.
+static PrivateFontCollection* g_privateFonts = nullptr;
+static FontFamily *g_famPoppins = nullptr, *g_famPoppinsSemi = nullptr,
+                  *g_famChakra = nullptr;
 static float TransEase() { // 0..1 ease-out cubico, 220 ms
     if (g_transFromMode < 0) return 1.0f;
     float p = (float)(EpochMs() - g_transStartMs) / 220.0f;
@@ -1105,27 +1111,38 @@ static void StrokeRound(Graphics& g, const RectF& r, float radius, const Color& 
     Pen pen(c, width);
     g.DrawPath(&pen, &path);
 }
-// Poppins + Chakra Petch (titulos) embutidas no .exe (recursos
-// 201-204, licencas OFL em licenses/); sem elas, cai para Segoe UI
+// Poppins (everything) + Chakra Petch (titles ONLY), embedded in
+// the .exe (resources 201-204, OFL licenses in licenses/).
+// Loaded into a PrivateFontCollection so GDI+ resolves the exact
+// families; without them the UI falls back to Segoe UI.
 static void LoadEmbeddedFonts() {
     HMODULE mod = GetModuleHandleW(nullptr);
-    int loaded = 0;
+    g_privateFonts = new PrivateFontCollection();
     for (int id = 201; id <= 204; ++id) {
         HRSRC res = FindResourceW(mod, MAKEINTRESOURCEW(id), RT_RCDATA);
         if (!res) continue;
         HGLOBAL data = LoadResource(mod, res);
         void* ptr = data ? LockResource(data) : nullptr;
         DWORD size = SizeofResource(mod, res);
-        DWORD count = 0;
-        if (ptr && size && AddFontMemResourceEx(ptr, size, nullptr, &count))
-            ++loaded;
+        if (ptr && size) g_privateFonts->AddMemoryFont(ptr, (INT)size);
     }
-    FontFamily fam(L"Poppins");
-    g_poppinsLoaded = loaded > 0 && fam.IsAvailable();
-    FontFamily chakra(L"Chakra Petch SemiBold");
-    FontFamily chakraBase(L"Chakra Petch");
-    g_chakraLoaded = loaded > 0 &&
-                     (chakra.IsAvailable() || chakraBase.IsAvailable());
+    int count = g_privateFonts->GetFamilyCount();
+    if (count > 0) {
+        std::vector<FontFamily> fams((size_t)count);
+        int found = 0;
+        g_privateFonts->GetFamilies(count, fams.data(), &found);
+        for (int i = 0; i < found; ++i) {
+            WCHAR name[LF_FACESIZE] = {};
+            if (fams[i].GetFamilyName(name) != Ok) continue;
+            if (wcscmp(name, L"Poppins") == 0) g_famPoppins = fams[i].Clone();
+            else if (wcscmp(name, L"Poppins SemiBold") == 0)
+                g_famPoppinsSemi = fams[i].Clone();
+            else if (wcscmp(name, L"Chakra Petch") == 0)
+                g_famChakra = fams[i].Clone();
+        }
+    }
+    g_poppinsLoaded = g_famPoppins && g_famPoppins->IsAvailable();
+    g_chakraLoaded = g_famChakra && g_famChakra->IsAvailable();
 }
 static Font* MakeFont(float size, bool semibold, bool title = false) {
     float px = size * g_scale;
@@ -1149,28 +1166,23 @@ static Font* MakeFont(float size, bool semibold, bool title = false) {
         return made;
     };
     px = keyPx;
+    // Chakra Petch is opt-in for TITLES only (title=true call sites);
+    // every other text in the app is Poppins, exactly as v1.7.1.
     if (title && g_chakraLoaded) {
-        FontFamily fam(L"Chakra Petch SemiBold");
-        if (fam.IsAvailable()) {
-            made = new Font(&fam, px, FontStyleRegular, UnitPixel);
-            return finish();
-        }
-        FontFamily base(L"Chakra Petch");
-        made = new Font(&base, px, FontStyleBold, UnitPixel);
+        made = new Font(g_famChakra, px, FontStyleBold, UnitPixel);
         return finish();
     }
     if (g_poppinsLoaded) {
-        if (semibold) {
-            FontFamily fam(L"Poppins SemiBold");
-            if (fam.IsAvailable()) {
-                made = new Font(&fam, px, FontStyleRegular, UnitPixel);
-                return finish();
-            }
-            FontFamily base(L"Poppins");
-            made = new Font(&base, px, FontStyleBold, UnitPixel); return finish();
+        if (semibold && g_famPoppinsSemi &&
+            g_famPoppinsSemi->IsAvailable()) {
+            made = new Font(g_famPoppinsSemi, px, FontStyleRegular,
+                            UnitPixel);
+            return finish();
         }
-        FontFamily base(L"Poppins");
-        made = new Font(&base, px, FontStyleRegular, UnitPixel); return finish();
+        made = new Font(g_famPoppins, px,
+                        semibold ? FontStyleBold : FontStyleRegular,
+                        UnitPixel);
+        return finish();
     }
     if (semibold) {
         FontFamily fam(L"Segoe UI Semibold");
@@ -2041,7 +2053,7 @@ static void Paint(HWND hwnd) {
             g.DrawRectangle(&borderPen, 0.5f, 0.5f, w - 1.0f, h - 1.0f);
         }
 
-        Font* fTitle = MakeFont(14, true, true);
+        Font* fHeader = MakeFont(14, true); // Poppins, not a title font
         Font* fSmall = MakeFont(11, false);
         Font* fSmallSemi = MakeFont(11, true);
         Font* fBtn = MakeFont(14, true);
@@ -2064,7 +2076,7 @@ static void Paint(HWND hwnd) {
             SolidBrush iconBrush(pal.text);
             g.FillEllipse(&iconBrush, cx - 1.4f * s, cy - 1.4f * s, 2.8f * s, 2.8f * s);
             FillRound(g, RectF(cx - 3.5f * s, ty - 10.5f * s, 7 * s, 3 * s), 1.5f * s, pal.text);
-            DrawTextIn(g, L"Study Timer", fTitle, pal.text,
+            DrawTextIn(g, L"Study Timer", fHeader, pal.text,
                        RectF(tx + 24 * s, 0, 160 * s, L.titleH),
                        StringAlignmentNear);
         }

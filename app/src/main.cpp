@@ -1,4 +1,4 @@
-// Study Timer - cross-platform (Qt 6 Widgets), version 1.7.2
+// Study Timer - cross-platform (Qt 6 Widgets), version 1.7.3
 // Stopwatch + countdown timer + Pomodoro by Luiz Felipe Ribeiro (@Felpscripter).
 // Minimalist monochrome design, light/dark themes, English/Portuguese.
 // State is saved on disk so closing the app never loses time, laps or theme.
@@ -852,7 +852,8 @@ protected:
         g.fillRect(rect(), pal.bg);
         drawWatermark(g, pal, s, w, h);
 
-        QFont fTitle = titleFont(14 * s), fSmall = font(11 * s, false);
+        QFont fHeader = font(14 * s, true); // Poppins, not a title font
+        QFont fSmall = font(11 * s, false);
         QFont fSmallSemi = font(11 * s, true), fBtn = font(14 * s, true);
         QFont fTime = font(46 * s, true), fCentis = font(22 * s, false);
         QFont fRow = font(13.5 * s, false), fRowSemi = font(13.5 * s, true);
@@ -872,7 +873,7 @@ protected:
             g.drawEllipse(QPointF(cx, cy), 1.4 * s, 1.4 * s);
             fillRound(g, QRectF(cx - 3.5 * s, ty - 10.5 * s, 7 * s, 3 * s),
                       1.5 * s, pal.text);
-            textIn(g, QStringLiteral("Study Timer"), fTitle, pal.text,
+            textIn(g, QStringLiteral("Study Timer"), fHeader, pal.text,
                    QRectF(tx + 24 * s, 0, 160 * s, L.titleH), Qt::AlignLeft);
         }
         // language + help
@@ -3525,10 +3526,11 @@ int main(int argc, char* argv[]) {
                           ":/fonts/Poppins-SemiBold.ttf",
                           ":/fonts/ChakraPetch-SemiBold.ttf"})
         QFontDatabase::addApplicationFont(QString::fromLatin1(f));
+    QApplication::setFont(QFont(QStringLiteral("Poppins")));
     QApplication::setApplicationName(QStringLiteral("study-timer"));
     QApplication::setApplicationDisplayName(QStringLiteral("Study Timer"));
     QApplication::setOrganizationName(QStringLiteral("Felpscripter"));
-    QApplication::setApplicationVersion(QStringLiteral("1.7.2"));
+    QApplication::setApplicationVersion(QStringLiteral("1.7.3"));
 
     QStringList args = app.arguments();
     int testIdx = args.indexOf(QStringLiteral("--test-sessions"));
