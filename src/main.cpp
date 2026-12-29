@@ -98,6 +98,7 @@ static int g_transOldW = 0, g_transOldH = 0;
 static bool g_transTimerRes = false, g_hoverTimerRes = false;
 static void TransCleanup(); // fwd
 static bool g_poppinsLoaded = false;
+static bool g_chakraLoaded = false; // Chakra Petch for titles
 static float TransEase() { // 0..1 ease-out cubico, 220 ms
     if (g_transFromMode < 0) return 1.0f;
     float p = (float)(EpochMs() - g_transStartMs) / 220.0f;
@@ -1104,12 +1105,12 @@ static void StrokeRound(Graphics& g, const RectF& r, float radius, const Color& 
     Pen pen(c, width);
     g.DrawPath(&pen, &path);
 }
-// Poppins embutida no .exe (recursos 201-203, licenca OFL em
-// licenses/Poppins-OFL.txt); sem ela, cai para Segoe UI
+// Poppins + Chakra Petch (titulos) embutidas no .exe (recursos
+// 201-204, licencas OFL em licenses/); sem elas, cai para Segoe UI
 static void LoadEmbeddedFonts() {
     HMODULE mod = GetModuleHandleW(nullptr);
     int loaded = 0;
-    for (int id = 201; id <= 203; ++id) {
+    for (int id = 201; id <= 204; ++id) {
         HRSRC res = FindResourceW(mod, MAKEINTRESOURCEW(id), RT_RCDATA);
         if (!res) continue;
         HGLOBAL data = LoadResource(mod, res);
@@ -1121,17 +1122,22 @@ static void LoadEmbeddedFonts() {
     }
     FontFamily fam(L"Poppins");
     g_poppinsLoaded = loaded > 0 && fam.IsAvailable();
+    FontFamily chakra(L"Chakra Petch SemiBold");
+    FontFamily chakraBase(L"Chakra Petch");
+    g_chakraLoaded = loaded > 0 &&
+                     (chakra.IsAvailable() || chakraBase.IsAvailable());
 }
-static Font* MakeFont(float size, bool semibold) {
+static Font* MakeFont(float size, bool semibold, bool title = false) {
     float px = size * g_scale;
     // cache: creating 9 GDI+ fonts per frame was pure overhead.
     // px rounded to 0.5 so hover-grow sizes share entries.
-    struct FontEntry { float px; bool semi; Font* font; };
+    struct FontEntry { float px; bool semi; bool title; Font* font; };
     static FontEntry cache[96];
     static int cacheCount = 0;
     float keyPx = floorf(px * 2.0f + 0.5f) / 2.0f;
     for (int i = 0; i < cacheCount; ++i)
-        if (cache[i].px == keyPx && cache[i].semi == semibold)
+        if (cache[i].px == keyPx && cache[i].semi == semibold &&
+            cache[i].title == title)
             return cache[i].font;
     if (cacheCount >= 96) {
         for (int i = 0; i < cacheCount; ++i) delete cache[i].font;
@@ -1139,10 +1145,20 @@ static Font* MakeFont(float size, bool semibold) {
     }
     Font* made = nullptr;
     auto finish = [&]() {
-        cache[cacheCount++] = {keyPx, semibold, made};
+        cache[cacheCount++] = {keyPx, semibold, title, made};
         return made;
     };
     px = keyPx;
+    if (title && g_chakraLoaded) {
+        FontFamily fam(L"Chakra Petch SemiBold");
+        if (fam.IsAvailable()) {
+            made = new Font(&fam, px, FontStyleRegular, UnitPixel);
+            return finish();
+        }
+        FontFamily base(L"Chakra Petch");
+        made = new Font(&base, px, FontStyleBold, UnitPixel);
+        return finish();
+    }
     if (g_poppinsLoaded) {
         if (semibold) {
             FontFamily fam(L"Poppins SemiBold");
@@ -1600,6 +1616,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
     if (g_sessUi == SESS_STARTUP) {
         float ms = SessModalScale(s), ratio = ms / s;
         Font* fBtnM = MakeFont(14 * ratio, true);
+        Font* fTitleM = MakeFont(15.5f * ratio, true, true);
         Font* fRowM = MakeFont(13.5f * ratio, false);
         Font* fRowSemiM = MakeFont(13.5f * ratio, true);
         Font* fSmallM = MakeFont(11 * ratio, false);
@@ -1608,7 +1625,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
         StrokeRound(g, card, 16 * ms, pal.border);
         float hx = card.X + 18 * ms;
         DrawTextIn(g, T(L"Select a session?", L"Deseja selecionar uma sessão?"),
-                   fBtnM, pal.text,
+                   fTitleM, pal.text,
                    RectF(hx, card.Y + 10 * ms, card.Width - 76 * ms, 28 * ms),
                    StringAlignmentNear);
         RectF qBtn(card.GetRight() - 46 * ms, card.Y + 10 * ms, 28 * ms,
@@ -1632,10 +1649,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
         }
         g.Restore(st);
         float y = card.Y + 48 * ms + (vis * 40 - 4) * ms + 8 * ms;
-        DrawSessButton(g, RectF(hx, y, card.Width - 36 * ms, 34 * ms),
-                       T(L"+  New session", L"+  Criar nova sessão"), false,
-                       g_sessHoverKind == 5, pal, ms, fBtnM);
-        y += 44 * ms;
+        // checkbox logo abaixo da lista de sessoes
         RectF box(hx, y + 3 * ms, 16 * ms, 16 * ms);
         FillRound(g, box, 5 * ms, g_sessionAsk ? pal.bg : pal.primaryBg);
         StrokeRound(g, box, 5 * ms, pal.border);
@@ -1654,6 +1668,10 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
                    RectF(hx + 26 * ms, y, card.Width - 62 * ms, 22 * ms),
                    StringAlignmentNear);
         y += 32 * ms;
+        DrawSessButton(g, RectF(hx, y, card.Width - 36 * ms, 34 * ms),
+                       T(L"+  New session", L"+  Criar nova sessão"), false,
+                       g_sessHoverKind == 5, pal, ms, fBtnM);
+        y += 44 * ms;
         DrawSessButton(g, RectF(hx, y, card.Width - 36 * ms, 38 * ms),
                        T(L"Select", L"Selecionar"), true,
                        g_sessHoverKind == 6, pal, ms, fBtnM);
@@ -1661,14 +1679,14 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
     }
     if (g_sessUi == SESS_RANKING) {
         float ms = SessModalScale(s), ratio = ms / s;
-        Font* fBtnM = MakeFont(14 * ratio, true);
+        Font* fTitleM = MakeFont(16.5f * ratio, true, true);
         Font* fRowSemiM = MakeFont(13.5f * ratio, true);
         Font* fSmallM = MakeFont(11 * ratio, false);
         RectF card = SessRankingCard(s);
         FillRound(g, card, 16 * ms, pal.surface);
         StrokeRound(g, card, 16 * ms, pal.border);
         float hx = card.X + 18 * ms;
-        DrawTextIn(g, T(L"Session ranking", L"Ranking de sessões"), fBtnM,
+        DrawTextIn(g, T(L"Session ranking", L"Ranking de sessões"), fTitleM,
                    pal.text,
                    RectF(hx, card.Y + 10 * ms, card.Width - 76 * ms, 28 * ms),
                    StringAlignmentNear);
@@ -1759,7 +1777,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
         float hx = card.X + 24 * s;
         DrawTextIn(g, g_editIdx < 0 ? T(L"New session", L"Nova sessão")
                                     : T(L"Rename session", L"Renomear sessão"),
-                   fBtn, pal.text,
+                   MakeFont(16, true, true), pal.text,
                    RectF(hx, card.Y + 16 * s, card.Width - 48 * s, 30 * s),
                    StringAlignmentNear);
         RectF input(hx, card.Y + 58 * s, card.Width - 48 * s, 46 * s);
@@ -1801,7 +1819,8 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
         FillRound(g, card, 16 * s, pal.surface);
         StrokeRound(g, card, 16 * s, pal.border);
         float hx = card.X + 24 * s;
-        DrawTextIn(g, T(L"Delete session?", L"Excluir sessão?"), fBtn, pal.text,
+        DrawTextIn(g, T(L"Delete session?", L"Excluir sessão?"),
+                   MakeFont(16, true, true), pal.text,
                    RectF(hx, card.Y + 16 * s, card.Width - 48 * s, 30 * s),
                    StringAlignmentNear);
         std::wstring name = g_deleteIdx >= 0 &&
@@ -1830,7 +1849,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
         StrokeRound(g, card, 16 * s, pal.border);
         float hx = card.X + 24 * s, hw = card.Width - 48 * s;
         DrawTextIn(g, T(L"What are sessions?", L"Para que servem as sessões?"),
-                   fBtn, pal.text,
+                   MakeFont(16, true, true), pal.text,
                    RectF(hx, card.Y + 16 * s, hw - 40 * s, 30 * s),
                    StringAlignmentNear);
         RectF closeBtn(card.GetRight() - 52 * s, card.Y + 14 * s, 32 * s, 32 * s);
@@ -1918,14 +1937,14 @@ static void SessHit(const Layout& L, float s, float x, float y, int& kind,
         float hx = card.X + 18 * ms;
         int vis = SessStartupVisible(s);
         float yy = card.Y + 48 * ms + (vis * 40 - 4) * ms + 8 * ms;
+        if (Inside(RectF(hx, yy, card.Width - 36 * ms, 24 * ms), x, y)) {
+            kind = 9; return; // checkbox abaixo da lista
+        }
+        yy += 32 * ms;
         if (Inside(RectF(hx, yy, card.Width - 36 * ms, 34 * ms), x, y)) {
             kind = 5; return;
         }
         yy += 44 * ms;
-        if (Inside(RectF(hx, yy, card.Width - 36 * ms, 24 * ms), x, y)) {
-            kind = 9; return;
-        }
-        yy += 32 * ms;
         if (Inside(RectF(hx, yy, card.Width - 36 * ms, 38 * ms), x, y)) {
             kind = 6; return;
         }
@@ -2022,7 +2041,7 @@ static void Paint(HWND hwnd) {
             g.DrawRectangle(&borderPen, 0.5f, 0.5f, w - 1.0f, h - 1.0f);
         }
 
-        Font* fTitle = MakeFont(13, true);
+        Font* fTitle = MakeFont(14, true, true);
         Font* fSmall = MakeFont(11, false);
         Font* fSmallSemi = MakeFont(11, true);
         Font* fBtn = MakeFont(14, true);
@@ -2620,8 +2639,9 @@ static void Paint(HWND hwnd) {
             float hx = L.helpCard.X + 24 * s;
             float hw = L.helpCard.Width - 48 * s;
             float y = L.helpCard.Y + 16 * s;
-            DrawTextIn(g, T(L"Help", L"Ajuda"), fBtn, pal.text,
-                       RectF(hx, y, 120 * s, 30 * s), StringAlignmentNear);
+            DrawTextIn(g, T(L"Help", L"Ajuda"), MakeFont(16, true, true),
+                       pal.text, RectF(hx, y, 160 * s, 30 * s),
+                       StringAlignmentNear);
             {
                 bool hov = g_hoverBtn == BTN_HELP_CLOSE;
                 if (hov) FillRound(g, L.helpCloseBtn, 7 * s, pal.hoverBg);
@@ -2672,7 +2692,8 @@ static void Paint(HWND hwnd) {
                 }, 4},
             };
             for (const HelpSection& section : sections) {
-                DrawTextIn(g, section.title, fSmallSemi, pal.tertiary,
+                DrawTextIn(g, section.title, MakeFont(11.5f, true, true),
+                           pal.tertiary,
                            RectF(hx, y, hw, 20 * s), StringAlignmentNear);
                 y += 20 * s;
                 for (int i = 0; i < section.count; ++i) {
@@ -2695,7 +2716,8 @@ static void Paint(HWND hwnd) {
             float hx = L.pomoInfoCard.X + 24 * s;
             float hw = L.pomoInfoCard.Width - 48 * s;
             float y = L.pomoInfoCard.Y + 16 * s;
-            DrawTextIn(g, T(L"What is Pomodoro?", L"O que é Pomodoro?"), fBtn,
+            DrawTextIn(g, T(L"What is Pomodoro?", L"O que é Pomodoro?"),
+                       MakeFont(16, true, true),
                        pal.text, RectF(hx, y, hw - 40 * s, 30 * s),
                        StringAlignmentNear);
             {
@@ -2729,7 +2751,7 @@ static void Paint(HWND hwnd) {
                      L"Depois de 4 blocos, faça uma pausa maior (15 minutos)."));
             y += 6 * s;
             DrawTextIn(g, T(L"HOW TO MAKE IT WORK", L"COMO FAZER FUNCIONAR"),
-                       fSmallSemi, pal.tertiary,
+                       MakeFont(11.5f, true, true), pal.tertiary,
                        RectF(hx, y, hw, 20 * s), StringAlignmentNear);
             y += 28 * s;
             bullet(T(L"Pick one task before starting; write it down.",

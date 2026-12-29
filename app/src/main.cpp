@@ -1,4 +1,4 @@
-// Study Timer - cross-platform (Qt 6 Widgets), version 1.7.1
+// Study Timer - cross-platform (Qt 6 Widgets), version 1.7.2
 // Stopwatch + countdown timer + Pomodoro by Luiz Felipe Ribeiro (@Felpscripter).
 // Minimalist monochrome design, light/dark themes, English/Portuguese.
 // State is saved on disk so closing the app never loses time, laps or theme.
@@ -678,6 +678,15 @@ protected:
         f.setWeight(semibold ? QFont::DemiBold : QFont::Normal);
         return f;
     }
+    // Titles/headings use Chakra Petch SemiBold (square, techy) so
+    // they stand apart from the Poppins body text. Embedded, see main().
+    static QFont titleFont(qreal px) {
+        QFont f(QStringLiteral("Chakra Petch"));
+        f.setPixelSize(int(px));
+        f.setWeight(QFont::DemiBold);
+        f.setLetterSpacing(QFont::AbsoluteSpacing, px * 0.02);
+        return f;
+    }
     static void fillRound(QPainter& g, const QRectF& r, qreal radius,
                           const QColor& c) {
         g.setPen(Qt::NoPen);
@@ -843,7 +852,7 @@ protected:
         g.fillRect(rect(), pal.bg);
         drawWatermark(g, pal, s, w, h);
 
-        QFont fTitle = font(13 * s, true), fSmall = font(11 * s, false);
+        QFont fTitle = titleFont(14 * s), fSmall = font(11 * s, false);
         QFont fSmallSemi = font(11 * s, true), fBtn = font(14 * s, true);
         QFont fTime = font(46 * s, true), fCentis = font(22 * s, false);
         QFont fRow = font(13.5 * s, false), fRowSemi = font(13.5 * s, true);
@@ -1416,8 +1425,8 @@ protected:
             }
         }
 
-        if (m_helpOpen) paintHelp(g, L, pal, s, fBtn, fSmallSemi, fRow, fRowSemi);
-        if (m_pomoInfoOpen) paintPomoInfo(g, L, pal, s, fBtn, fSmallSemi, fRow);
+        if (m_helpOpen) paintHelp(g, L, pal, s, fRow, fRowSemi);
+        if (m_pomoInfoOpen) paintPomoInfo(g, L, pal, s, fRow);
         if (m_sessUi != SESS_NONE)
             paintSessionUi(g, L, pal, s, fBtn, fSmall, fSmallSemi, fRow, fRowSemi);
         if (m_alarmRinging && m_flashPhase) {
@@ -1428,15 +1437,14 @@ protected:
     }
 
     void paintHelp(QPainter& g, const Layout& L, const Palette& pal, qreal s,
-                   const QFont& fBtn, const QFont& fSmallSemi,
                    const QFont& fRow, const QFont& fRowSemi) {
         g.fillRect(rect(), QColor(0, 0, 0, 165));
         fillRound(g, L.helpCard, 16 * s, pal.surface);
         strokeRound(g, L.helpCard, 16 * s, pal.border);
         qreal hx = L.helpCard.x() + 24 * s, hw = L.helpCard.width() - 48 * s;
         qreal y = L.helpCard.y() + 16 * s;
-        textIn(g, T("Help", "Ajuda"), fBtn, pal.text,
-               QRectF(hx, y, 120 * s, 30 * s), Qt::AlignLeft);
+        textIn(g, T("Help", "Ajuda"), titleFont(16 * s), pal.text,
+               QRectF(hx, y, 160 * s, 30 * s), Qt::AlignLeft);
         if (m_hover == BTN_HELP_CLOSE)
             fillRound(g, L.helpCloseBtn, 7 * s, pal.hoverBg);
         QPointF c = L.helpCloseBtn.center();
@@ -1499,7 +1507,7 @@ protected:
             }},
         };
         for (const Section& section : sections) {
-            textIn(g, section.title, fSmallSemi, pal.tertiary,
+            textIn(g, section.title, titleFont(11.5 * s), pal.tertiary,
                    QRectF(hx, y, hw, 18 * s), Qt::AlignLeft);
             y += 20 * s;
             for (const Row& row : section.rows) {
@@ -1519,15 +1527,15 @@ protected:
     }
 
     void paintPomoInfo(QPainter& g, const Layout& L, const Palette& pal,
-                       qreal s, const QFont& fBtn, const QFont& fSmallSemi,
-                       const QFont& fRow) {
+                       qreal s, const QFont& fRow) {
         g.fillRect(rect(), QColor(0, 0, 0, 165));
         fillRound(g, L.pomoInfoCard, 16 * s, pal.surface);
         strokeRound(g, L.pomoInfoCard, 16 * s, pal.border);
         qreal hx = L.pomoInfoCard.x() + 24 * s;
         qreal hw = L.pomoInfoCard.width() - 48 * s;
         qreal y = L.pomoInfoCard.y() + 16 * s;
-        textIn(g, T("What is Pomodoro?", "O que é Pomodoro?"), fBtn, pal.text,
+        textIn(g, T("What is Pomodoro?", "O que é Pomodoro?"),
+               titleFont(16 * s), pal.text,
                QRectF(hx, y, hw - 40 * s, 30 * s), Qt::AlignLeft);
         if (m_hover == BTN_POMO_INFO_CLOSE)
             fillRound(g, L.pomoInfoCloseBtn, 7 * s, pal.hoverBg);
@@ -1553,7 +1561,8 @@ protected:
         bullet(T("After 4 blocks, take a longer break (15 minutes).",
                  "Depois de 4 blocos, faça uma pausa maior (15 minutos)."));
         y += 6 * s;
-        textIn(g, T("HOW TO MAKE IT WORK", "COMO FAZER FUNCIONAR"), fSmallSemi,
+        textIn(g, T("HOW TO MAKE IT WORK", "COMO FAZER FUNCIONAR"),
+               titleFont(11.5 * s),
                pal.tertiary, QRectF(hx, y, hw, 20 * s), Qt::AlignLeft);
         y += 28 * s;
         bullet(T("Pick one task before starting; write it down.",
@@ -2003,7 +2012,7 @@ protected:
             // Compact card: capped scale, tight padding/rows, no
             // "No thanks" button (Esc keeps the last session).
             qreal cs = sessStartupScale(s);
-            QFont fTitleCs = font(14 * cs, true);
+            QFont fTitleCs = titleFont(15.5 * cs);
             QFont fBtnCs = font(13.5 * cs, true);
             QFont fRowCs = font(13 * cs, false);
             QFont fRowSemiCs = font(13 * cs, true);
@@ -2040,12 +2049,7 @@ protected:
             }
             g.restore();
             qreal y = card.y() + 50 * cs + vis * 40 * cs + 8 * cs;
-            QRectF newBtn(hx, y, card.width() - 32 * cs, 34 * cs);
-            drawSessButton(g, newBtn,
-                           T("+  New session", "+  Criar nova sessão"),
-                           false, m_sessHoverKind == 5, pal, cs, fBtnCs);
-            y += 42 * cs;
-            // don't-show-again checkbox
+            // don't-show-again checkbox, right below the session list
             QRectF box(hx, y + 2 * cs, 16 * cs, 16 * cs);
             fillRound(g, box, 5 * cs,
                       m_sessionAsk ? pal.bg : pal.primaryBg);
@@ -2065,6 +2069,11 @@ protected:
                           20 * cs),
                    Qt::AlignLeft);
             y += 30 * cs;
+            QRectF newBtn(hx, y, card.width() - 32 * cs, 34 * cs);
+            drawSessButton(g, newBtn,
+                           T("+  New session", "+  Criar nova sessão"),
+                           false, m_sessHoverKind == 5, pal, cs, fBtnCs);
+            y += 42 * cs;
             drawSessButton(g, QRectF(hx, y, card.width() - 32 * cs,
                                      38 * cs),
                            T("Select", "Selecionar"), true,
@@ -2073,7 +2082,7 @@ protected:
         }
         if (m_sessUi == SESS_RANKING) {
             qreal cs = sessRankingScale(s);
-            QFont fTitleCs = font(15 * cs, true);
+            QFont fTitleCs = titleFont(16.5 * cs);
             QFont fRowCs = font(13.5 * cs, false);
             QFont fRowSemiCs = font(13.5 * cs, true);
             QFont fSmallCs = font(11.5 * cs, false);
@@ -2184,7 +2193,7 @@ protected:
             qreal hx = card.x() + 24 * s;
             textIn(g, m_editIdx < 0 ? T("New session", "Nova sessão")
                                     : T("Rename session", "Renomear sessão"),
-                   fBtn, pal.text,
+                   titleFont(16 * s), pal.text,
                    QRectF(hx, card.y() + 16 * s, card.width() - 48 * s,
                           30 * s), Qt::AlignLeft);
             QRectF input(hx, card.y() + 58 * s, card.width() - 48 * s, 46 * s);
@@ -2228,7 +2237,8 @@ protected:
             fillRound(g, card, 16 * s, pal.surface);
             strokeRound(g, card, 16 * s, pal.border);
             qreal hx = card.x() + 24 * s;
-            textIn(g, T("Delete session?", "Excluir sessão?"), fBtn, pal.text,
+            textIn(g, T("Delete session?", "Excluir sessão?"),
+                   titleFont(16 * s), pal.text,
                    QRectF(hx, card.y() + 16 * s, card.width() - 48 * s,
                           30 * s), Qt::AlignLeft);
             QString name = m_deleteIdx >= 0 &&
@@ -2256,7 +2266,7 @@ protected:
             strokeRound(g, card, 16 * s, pal.border);
             qreal hx = card.x() + 24 * s, hw = card.width() - 48 * s;
             textIn(g, T("What are sessions?", "Para que servem as sessões?"),
-                   fBtn, pal.text,
+                   titleFont(16 * s), pal.text,
                    QRectF(hx, card.y() + 16 * s, hw - 40 * s, 30 * s),
                    Qt::AlignLeft);
             QRectF closeBtn(card.right() - 52 * s, card.y() + 14 * s, 32 * s,
@@ -2346,16 +2356,16 @@ protected:
             qreal hx = card.x() + 16 * cs;
             qreal y = card.y() + 50 * cs + sessStartupVisible(s) * 40 * cs +
                       8 * cs;
+            if (QRectF(hx, y, card.width() - 32 * cs, 22 * cs)
+                    .contains(p)) {
+                kind = 9; return; // checkbox below the list
+            }
+            y += 30 * cs;
             if (QRectF(hx, y, card.width() - 32 * cs, 34 * cs)
                     .contains(p)) {
                 kind = 5; return;
             }
             y += 42 * cs;
-            if (QRectF(hx, y, card.width() - 32 * cs, 22 * cs)
-                    .contains(p)) {
-                kind = 9; return;
-            }
-            y += 30 * cs;
             if (QRectF(hx, y, card.width() - 32 * cs, 38 * cs)
                     .contains(p)) {
                 kind = 6; return;
@@ -3508,15 +3518,17 @@ private:
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
-    // Poppins embedded in resources (OFL, licenses/Poppins-OFL.txt)
+    // Poppins + Chakra Petch (titles) embedded in resources
+    // (OFL, licenses/Poppins-OFL.txt, licenses/ChakraPetch-OFL.txt)
     for (const char* f : {":/fonts/Poppins-Regular.ttf",
                           ":/fonts/Poppins-Medium.ttf",
-                          ":/fonts/Poppins-SemiBold.ttf"})
+                          ":/fonts/Poppins-SemiBold.ttf",
+                          ":/fonts/ChakraPetch-SemiBold.ttf"})
         QFontDatabase::addApplicationFont(QString::fromLatin1(f));
     QApplication::setApplicationName(QStringLiteral("study-timer"));
     QApplication::setApplicationDisplayName(QStringLiteral("Study Timer"));
     QApplication::setOrganizationName(QStringLiteral("Felpscripter"));
-    QApplication::setApplicationVersion(QStringLiteral("1.7.1"));
+    QApplication::setApplicationVersion(QStringLiteral("1.7.2"));
 
     QStringList args = app.arguments();
     int testIdx = args.indexOf(QStringLiteral("--test-sessions"));

@@ -4,5 +4,6 @@
         <file alias="fonts/Poppins-Regular.ttf">../fonts/Poppins-Regular.ttf</file>
         <file alias="fonts/Poppins-Medium.ttf">../fonts/Poppins-Medium.ttf</file>
         <file alias="fonts/Poppins-SemiBold.ttf">../fonts/Poppins-SemiBold.ttf</file>
+        <file alias="fonts/ChakraPetch-SemiBold.ttf">../fonts/ChakraPetch-SemiBold.ttf</file>
     </qresource>
 </RCC>
