@@ -21,12 +21,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Luiz Felipe Ribeiro"
             VALUE "FileDescription", "Study Timer"
-            VALUE "FileVersion", "1.6.4.0"
+            VALUE "FileVersion", "1.7.0.0"
             VALUE "InternalName", "StudyTimer"
             VALUE "LegalCopyright", "© Luiz Felipe Ribeiro"
             VALUE "OriginalFilename", "StudyTimer.exe"
             VALUE "ProductName", "Study Timer"
-            VALUE "ProductVersion", "1.6.4.0"
+            VALUE "ProductVersion", "1.7.0.0"
         END
     END
     BLOCK "VarFileInfo"
