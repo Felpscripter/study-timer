@@ -1,4 +1,4 @@
-// Study Timer - cross-platform (Qt 6 Widgets), version 1.7.4
+// Study Timer - cross-platform (Qt 6 Widgets), version 1.8.0
 // Stopwatch + countdown timer + Pomodoro by Luiz Felipe Ribeiro (@Felpscripter).
 // Minimalist monochrome design, light/dark themes, English/Portuguese.
 // State is saved on disk so closing the app never loses time, laps or theme.
@@ -306,21 +306,31 @@ public:
     void setDemoPt() { m_pt = true; update(); }
     void setDemoHelp() { m_helpOpen = true; update(); }
     void setDemoRanking() {
-        // 3 ranked sessions with h/m/s totals, today and starts
+        // 3 ranked sessions + a seeded week for the chart screenshot.
+        auto day = [](int ago) {
+            return QDate::currentDate().addDays(-ago).toString(Qt::ISODate);
+        };
+        auto seed = [&](Session& se, const std::vector<qint64>& minutes,
+                        qint64 starts) {
+            se.days.clear();
+            se.totalMs = 0;
+            for (int i = 0; i < 7; ++i) {
+                qint64 ms = minutes[size_t(i)] * 60 * 1000;
+                if (ms > 0) se.days[day(6 - i)] = ms;
+                se.totalMs += ms;
+            }
+            se.starts = starts;
+        };
         if (m_sessions.size() >= 2) {
-            m_sessions[0].starts = 12;
-            m_sessions[1].totalMs = (3600LL + 23 * 60 + 45) * 1000;
-            m_sessions[1].days[sessTodayKey()] = (12LL * 60 + 34) * 1000;
-            m_sessions[1].starts = 4;
+            seed(m_sessions[0], {45, 80, 0, 120, 70, 150, 120}, 12);
+            seed(m_sessions[1], {0, 30, 0, 0, 50, 24, 13}, 4);
         }
         if (m_sessions.size() < 3) {
             Session port;
             port.name = QString::fromUtf8("Português");
-            port.totalMs = (12LL * 60 + 34) * 1000;
-            port.days[sessTodayKey()] = port.totalMs;
-            port.starts = 2;
             m_sessions.push_back(port);
         }
+        seed(m_sessions[2], {0, 0, 25, 0, 0, 13, 18}, 2);
         m_activeSession = 0;
         m_sessScroll = 0;
         m_sessUi = SESS_RANKING;
@@ -398,6 +408,56 @@ public:
                       m_sessions[0].days.contains(
                           QStringLiteral("2020-01-01")),
                   "no pruning of old days");
+        }
+        // weekly chart aggregation: last 7 days only, today rightmost,
+        // stacked segments per session; CSV daily rows + totals.
+        {
+            Session wa; wa.name = QString::fromUtf8("Matemática; avançada");
+            wa.starts = 3; wa.totalMs = (3LL * 3600 + 30 * 60) * 1000;
+            Session wb; wb.name = QStringLiteral("Biologia");
+            wb.starts = 1; wb.totalMs = (3600LL + 15 * 60) * 1000;
+            auto key = [](int ago) {
+                return QDate::currentDate().addDays(-ago)
+                    .toString(Qt::ISODate);
+            };
+            wa.days[key(0)] = 2LL * 3600 * 1000;
+            wa.days[key(1)] = 3600LL * 1000;
+            wa.days[key(6)] = 30LL * 60 * 1000;
+            wa.days[key(7)] = 9LL * 3600 * 1000; // outside chart window
+            wb.days[key(0)] = 30LL * 60 * 1000;
+            wb.days[key(3)] = 45LL * 60 * 1000;
+            m_sessions = {wa, wb};
+            m_activeSession = -1; m_sessCounting = false;
+            auto week = sessWeekSegments();
+            qint64 totals[7] = {};
+            for (int d = 0; d < 7; ++d)
+                for (qint64 v : week[size_t(d)]) totals[d] += v;
+            check(week.size() == 7 && totals[0] == 30LL * 60 * 1000 &&
+                      totals[3] == 45LL * 60 * 1000 &&
+                      totals[5] == 3600LL * 1000 &&
+                      totals[6] == (2LL * 3600 + 30 * 60) * 1000 &&
+                      week[6][0] == 2LL * 3600 * 1000 &&
+                      week[6][1] == 30LL * 60 * 1000,
+                  "weekly chart aggregation");
+            m_pt = false;
+            QString csv = sessSessionsCsv();
+            check(csv.startsWith(QStringLiteral(
+                      "Date;Session;Time;Starts\n")) &&
+                      csv.contains(key(6) +
+                          QString::fromUtf8(
+                              ";\"Matemática; avançada\";00:30:00;\n")) &&
+                      csv.contains(QString::fromUtf8(
+                          "\nTotal;\"Matemática; avançada\";"
+                          "03:30:00;3\n")) &&
+                      csv.contains(QStringLiteral(
+                          "Total;Biologia;01:15:00;1\n")) &&
+                      csv.indexOf(key(6)) < csv.indexOf(key(0)),
+                  "sessions CSV content EN");
+            m_pt = true;
+            check(sessSessionsCsv().startsWith(QString::fromUtf8(
+                      "Data;Sessão;Tempo;Inícios\n")),
+                  "sessions CSV header PT");
+            m_pt = false;
         }
         m_sessions.clear();
         Session a; a.name = QString::fromUtf8("Matemática");
@@ -1807,28 +1867,114 @@ protected:
                       card.width() - 28 * cs, 36 * cs);
     }
     // Ranking modal geometry (also scale-capped, scrolls if many).
+    // Below the list: last-7-days chart + Export CSV chip.
     static qreal sessRankingScale(qreal s) {
         return std::min(s, qreal(1.2));
+    }
+    static qreal sessRankingHeight(int vis) {
+        // header 72 + rows (or empty note) + chart/export section 214
+        return 72 + (vis > 0 ? vis * 54 : 54) + 214;
     }
     int sessRankingVisible(qreal s) const {
         if (m_sessions.empty()) return 0;
         qreal cs = sessRankingScale(s);
         int vis = std::min(int(m_sessions.size()), 6);
-        while (vis > 1 && (86 + vis * 54) * cs > height() - 32 * cs)
+        while (vis > 1 &&
+               sessRankingHeight(vis) * cs > height() - 32 * cs)
             --vis;
         return vis;
     }
     QRectF sessRankingCard(qreal s) const {
         qreal cs = sessRankingScale(s);
-        qreal hgt = m_sessions.empty()
-                        ? 150
-                        : 86 + sessRankingVisible(s) * 54;
-        return sessCardRect(440, hgt, cs);
+        return sessCardRect(440, sessRankingHeight(sessRankingVisible(s)),
+                            cs);
     }
     QRectF sessRankingRow(const QRectF& card, int row, qreal cs) const {
         return QRectF(card.x() + 12 * cs,
                       card.y() + 72 * cs + (row - m_sessScroll) * 54 * cs,
                       card.width() - 24 * cs, 50 * cs);
+    }
+    qreal sessRankingSectionY(const QRectF& card, qreal s, qreal cs) const {
+        int vis = sessRankingVisible(s);
+        return card.y() + (72 + (vis > 0 ? vis * 54 : 54)) * cs;
+    }
+    QRectF sessRankingExportRect(const QRectF& card, qreal s,
+                                 qreal cs) const {
+        qreal bw = std::min(190 * cs, card.width() - 36 * cs);
+        return QRectF(card.center().x() - bw / 2,
+                      sessRankingSectionY(card, s, cs) + 164 * cs, bw,
+                      36 * cs);
+    }
+    // Last 7 days, today rightmost: [day][session] ms, stacked.
+    // Live unsynced stretch lands in today's active-session segment.
+    std::vector<std::vector<qint64>> sessWeekSegments() const {
+        std::vector<std::vector<qint64>> week(
+            7, std::vector<qint64>(m_sessions.size(), 0));
+        QDate today = QDate::currentDate();
+        for (int d = 0; d < 7; ++d) {
+            QString key = today.addDays(d - 6).toString(Qt::ISODate);
+            for (size_t i = 0; i < m_sessions.size(); ++i)
+                week[size_t(d)][i] = m_sessions[i].days.value(key, 0);
+        }
+        if (m_activeSession >= 0 &&
+            m_activeSession < int(m_sessions.size()))
+            week[6][size_t(m_activeSession)] +=
+                sessLiveExtraMs(m_activeSession);
+        return week;
+    }
+    static QString sessChartFormatMs(qint64 ms) { // compact h/m label
+        qint64 mins = ms / 60000;
+        if (mins < 60) return QString::asprintf("%lldm", (long long)mins);
+        if (mins % 60 == 0)
+            return QString::asprintf("%lldh", (long long)(mins / 60));
+        return QString::asprintf("%lldh%02lld", (long long)(mins / 60),
+                                 (long long)(mins % 60));
+    }
+    static QString sessCsvField(const QString& v) {
+        if (!v.contains(';') && !v.contains('"') && !v.contains('\n'))
+            return v;
+        QString out = v;
+        out.replace('"', QStringLiteral("\"\""));
+        return '"' + out + '"';
+    }
+    // Daily rows (date, then session) + blank line + total rows.
+    // Starts are a per-session lifetime count, so they appear on the
+    // total rows only; daily Starts cells stay blank.
+    QString sessSessionsCsv() const {
+        if (m_sessions.empty()) return QString();
+        QString out = m_pt ? QString::fromUtf8("Data;Sessão;Tempo;Inícios\n")
+                           : QStringLiteral("Date;Session;Time;Starts\n");
+        QMap<QString, std::vector<std::pair<QString, qint64>>> byDate;
+        QString today = sessTodayKey();
+        for (size_t i = 0; i < m_sessions.size(); ++i) {
+            const Session& se = m_sessions[i];
+            for (auto it = se.days.begin(); it != se.days.end(); ++it) {
+                qint64 ms = it.value();
+                if (it.key() == today) ms += sessLiveExtraMs(int(i));
+                byDate[it.key()].push_back({se.name, ms});
+            }
+            if (!se.days.contains(today) && sessLiveExtraMs(int(i)) > 0)
+                byDate[today].push_back({se.name, sessLiveExtraMs(int(i))});
+        }
+        for (auto it = byDate.begin(); it != byDate.end(); ++it) {
+            auto& rows = it.value();
+            std::sort(rows.begin(), rows.end(),
+                      [](const auto& a, const auto& b) {
+                          return a.first.compare(b.first,
+                                                 Qt::CaseInsensitive) < 0;
+                      });
+            for (const auto& r : rows)
+                out += it.key() + ';' + sessCsvField(r.first) + ';' +
+                       FormatMain(r.second) + ";\n";
+        }
+        out += '\n';
+        for (size_t i = 0; i < m_sessions.size(); ++i) {
+            const Session& se = m_sessions[i];
+            out += QStringLiteral("Total;") + sessCsvField(se.name) + ';' +
+                   FormatMain(sessDisplayTotalMs(int(i))) + ';' +
+                   QString::number(se.starts) + '\n';
+        }
+        return out;
     }
     // Session indices sorted longest -> shortest total time.
     std::vector<int> sessRankingOrder() const {
@@ -2003,6 +2149,146 @@ protected:
         if (!primary) strokeRound(g, r, 10 * s, pal.border);
         textIn(g, label, fBtn, primary ? pal.primaryText : pal.text, r);
     }
+
+    // Last-7-days stacked bars + Export CSV chip, below the ranking.
+    void drawRankingChart(QPainter& g, const QRectF& card, qreal s,
+                          qreal cs, const Palette& pal) {
+        qreal hx = card.x() + 18 * cs;
+        qreal sectionY = sessRankingSectionY(card, s, cs);
+        // divider + chart title (Chakra Petch, titles only)
+        g.setPen(QPen(pal.border, 1 * cs));
+        g.drawLine(QPointF(hx, sectionY + 4 * cs),
+                   QPointF(card.right() - 18 * cs, sectionY + 4 * cs));
+        textIn(g, T("Last 7 days", "Últimos 7 dias"),
+               titleFont(14.5 * cs), pal.text,
+               QRectF(hx, sectionY + 10 * cs, card.width() - 36 * cs,
+                      24 * cs),
+               Qt::AlignLeft);
+        auto week = sessWeekSegments();
+        qint64 totals[7] = {};
+        qint64 maxMs = 0;
+        for (int d = 0; d < 7; ++d) {
+            for (qint64 v : week[size_t(d)]) totals[d] += v;
+            maxMs = std::max(maxMs, totals[d]);
+        }
+        QRectF plot(hx, sectionY + 40 * cs, card.width() - 36 * cs,
+                    96 * cs);
+        qreal baseY = plot.bottom() - 2 * cs;
+        qreal topY = plot.y() + 18 * cs; // room for value labels
+        // subtle gridline at the max + baseline
+        QColor grid = pal.border;
+        grid.setAlpha(m_dark ? 110 : 160);
+        g.setPen(QPen(grid, 1 * cs, Qt::DashLine));
+        g.drawLine(QPointF(plot.x(), topY),
+                   QPointF(plot.right(), topY));
+        g.setPen(QPen(pal.border, 1 * cs));
+        g.drawLine(QPointF(plot.x(), baseY),
+                   QPointF(plot.right(), baseY));
+        static const QColor kSeg[] = {
+            QColor(80, 227, 194), QColor(108, 178, 245),
+            QColor(177, 140, 255), QColor(255, 184, 107),
+            QColor(255, 126, 182), QColor(77, 208, 216),
+            QColor(245, 215, 110), QColor(156, 204, 101)};
+        int tallest = 0;
+        for (int d = 1; d < 7; ++d)
+            if (totals[d] > totals[tallest]) tallest = d;
+        static const char* kDayEn[7] = {"Sun", "Mon", "Tue", "Wed",
+                                        "Thu", "Fri", "Sat"};
+        static const char* kDayPt[7] = {"Dom", "Seg", "Ter", "Qua",
+                                        "Qui", "Sex", "Sáb"};
+        QDate today = QDate::currentDate();
+        qreal slotW = plot.width() / 7;
+        qreal barW = std::min(34 * cs, slotW * 0.58);
+        QFont fVal = font(11 * cs, true);
+        QFont fDay = font(11 * cs, false);
+        QFont fDaySemi = font(11 * cs, true);
+        for (int d = 0; d < 7; ++d) {
+            qreal cx = plot.x() + slotW * (d + 0.5);
+            qreal x = cx - barW / 2;
+            bool isToday = d == 6;
+            if (totals[d] > 0 && maxMs > 0) {
+                qreal totalH = (baseY - topY) * qreal(totals[d]) / maxMs;
+                qreal y = baseY;
+                // stacked segments, session order bottom -> top;
+                // clip to rounded-top bar shape
+                g.save();
+                QPainterPath clip;
+                QRectF bar(x, baseY - totalH, barW, totalH);
+                clip.addRoundedRect(bar, 4 * cs, 4 * cs);
+                clip.addRect(QRectF(x, baseY - 4 * cs, barW, 4 * cs));
+                g.setClipPath(clip);
+                for (size_t i = 0; i < m_sessions.size(); ++i) {
+                    qint64 v = week[size_t(d)][i];
+                    if (v <= 0) continue;
+                    qreal segH = totalH * qreal(v) / qreal(totals[d]);
+                    QColor c = kSeg[i % 8];
+                    if (!m_dark) c = c.darker(118);
+                    if (i == 0) c = pal.green;
+                    g.fillRect(QRectF(x, y - segH, barW, segH + 1), c);
+                    y -= segH;
+                }
+                g.restore();
+                if (isToday) { // today highlighted with green outline
+                    QPainterPath outline;
+                    outline.addRoundedRect(bar, 4 * cs, 4 * cs);
+                    g.setPen(QPen(pal.green, 1.6 * cs));
+                    g.setBrush(Qt::NoBrush);
+                    g.drawPath(outline);
+                }
+                if (d == tallest || isToday)
+                    textIn(g, sessChartFormatMs(totals[d]), fVal,
+                           isToday ? pal.green : pal.secondary,
+                           QRectF(cx - slotW / 2, bar.y() - 19 * cs,
+                                  slotW, 17 * cs));
+            } else { // zero day: small baseline tick
+                QColor tick = pal.tertiary;
+                tick.setAlpha(110);
+                fillRound(g, QRectF(x, baseY - 2.5 * cs, barW, 2.5 * cs),
+                          1.25 * cs, tick);
+            }
+            int dow = today.addDays(d - 6).dayOfWeek() % 7; // 0=Sun
+            textIn(g, m_pt ? QString::fromUtf8(kDayPt[dow])
+                           : QString::fromLatin1(kDayEn[dow]),
+                   isToday ? fDaySemi : fDay,
+                   isToday ? pal.green : pal.tertiary,
+                   QRectF(cx - slotW / 2, baseY + 4 * cs, slotW,
+                          17 * cs));
+        }
+        // Export CSV chip below the chart
+        QRectF btn = sessRankingExportRect(card, s, cs);
+        bool enabled = !m_sessions.empty();
+        bool hov = enabled && m_sessHoverKind == 14;
+        fillRound(g, btn, btn.height() / 2,
+                  hov ? pal.hoverBg : pal.surface);
+        QColor border = pal.border;
+        if (!enabled) border.setAlpha(110);
+        strokeRound(g, btn, btn.height() / 2, border);
+        QString label = T("Export CSV", "Exportar CSV");
+        QFont fChip = font(12 * cs, true);
+        qreal lw = QFontMetricsF(fChip).horizontalAdvance(label);
+        qreal groupW = 15 * cs + 6 * cs + lw;
+        qreal gx = btn.x() + (btn.width() - groupW) / 2;
+        QColor fg = !enabled ? pal.tertiary
+                             : hov ? pal.text : pal.secondary;
+        if (!enabled) fg.setAlpha(110);
+        QPointF ic(gx + 7.5 * cs, btn.center().y());
+        g.save();
+        g.translate(ic);
+        g.scale(cs, cs);
+        g.setPen(QPen(fg, 1.4, Qt::SolidLine, Qt::RoundCap,
+                      Qt::RoundJoin));
+        g.setBrush(Qt::NoBrush);
+        g.drawLine(QPointF(0, -6), QPointF(0, 3));
+        g.drawLine(QPointF(-3.5, 0), QPointF(0, 3.5));
+        g.drawLine(QPointF(3.5, 0), QPointF(0, 3.5));
+        g.drawLine(QPointF(-6, 3), QPointF(-6, 6));
+        g.drawLine(QPointF(-6, 6), QPointF(6, 6));
+        g.drawLine(QPointF(6, 6), QPointF(6, 3));
+        g.restore();
+        textIn(g, label, fChip, fg,
+               QRectF(gx + 21 * cs, btn.y(), lw + 4, btn.height()),
+               Qt::AlignLeft);
+    }
     void paintSessionUi(QPainter& g, const Layout& L, const Palette& pal,
                         qreal s, const QFont& fBtn, const QFont& fSmall,
                         const QFont& fSmallSemi, const QFont& fRow,
@@ -2149,12 +2435,13 @@ protected:
                 g.setFont(fRowCs);
                 g.setPen(pal.tertiary);
                 g.drawText(QRectF(hx, card.y() + 72 * cs,
-                                  card.width() - 36 * cs, 64 * cs),
+                                  card.width() - 36 * cs, 54 * cs),
                            Qt::AlignCenter | Qt::TextWordWrap,
                            T("No sessions yet. Create one in the study "
                              "session pill above the modes.",
                              "Nenhuma sessão ainda. Crie uma no botão de "
                              "sessão de estudo acima dos modos."));
+                drawRankingChart(g, card, s, cs, pal);
                 return;
             }
             std::vector<int> order = sessRankingOrder();
@@ -2221,6 +2508,7 @@ protected:
                                     3.5 * cs, thumbH),
                           1.75 * cs, pal.border);
             }
+            drawRankingChart(g, card, s, cs, pal);
             return;
         }
         if (m_sessUi == SESS_EDIT) {
@@ -2355,7 +2643,8 @@ protected:
     }
     // hit kinds: 1 pill, 2 row(idx), 3 rename, 4 trash, 5 new,
     // 6 confirm, 8 question, 9 checkbox, 10 cancel,
-    // 11 delete-confirm, 12 close-info, 13 close-ranking
+    // 11 delete-confirm, 12 close-info, 13 close-ranking,
+    // 14 export sessions CSV
     void sessHit(const Layout& L, qreal s, const QPointF& p, int& kind,
                  int& idx) const {
         kind = 0; idx = -2;
@@ -2415,6 +2704,9 @@ protected:
             if (QRectF(card.right() - 46 * cs, card.y() + 12 * cs,
                        30 * cs, 30 * cs).contains(p))
                 kind = 13;
+            else if (!m_sessions.empty() &&
+                     sessRankingExportRect(card, s, cs).contains(p))
+                kind = 14;
             return;
         }
         if (m_sessUi == SESS_EDIT || m_sessUi == SESS_DELETE) {
@@ -2533,6 +2825,7 @@ protected:
                 break;
             case SESS_RANKING:
                 if (kind == 13) m_sessUi = SESS_NONE;
+                else if (kind == 14) exportSessionsCsv();
                 break;
             default: break;
         }
@@ -3166,6 +3459,21 @@ protected:
                         .toUtf8());
         }
     }
+    void exportSessionsCsv() {
+        if (m_sessions.empty()) return;
+        sessSync(); // credit live stretch before writing
+        QString name = m_pt ? "sessoes.csv" : "sessions.csv";
+        QString filter = m_pt
+            ? QString::fromUtf8("Arquivo CSV (*.csv);;Todos os arquivos (*)")
+            : QStringLiteral("CSV file (*.csv);;All files (*)");
+        QString path = QFileDialog::getSaveFileName(this, QString(), name,
+                                                    filter);
+        if (path.isEmpty()) return;
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
+        f.write("\xEF\xBB\xBF"); // BOM so Excel opens accents correctly
+        f.write(sessSessionsCsv().toUtf8());
+    }
     void toggleFullscreen() {
         if (isFullScreen()) {
             if (m_preFullMaximized) showMaximized();
@@ -3579,7 +3887,7 @@ int main(int argc, char* argv[]) {
     QApplication::setApplicationName(QStringLiteral("study-timer"));
     QApplication::setApplicationDisplayName(QStringLiteral("Study Timer"));
     QApplication::setOrganizationName(QStringLiteral("Felpscripter"));
-    QApplication::setApplicationVersion(QStringLiteral("1.7.4"));
+    QApplication::setApplicationVersion(QStringLiteral("1.8.0"));
 
     QStringList args = app.arguments();
     int testIdx = args.indexOf(QStringLiteral("--test-sessions"));

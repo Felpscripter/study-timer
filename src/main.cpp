@@ -278,6 +278,7 @@ static int g_rankScroll = 0;
 static int g_sessHoverKind = 0, g_sessHoverIdx = -2;
 static float g_layoutW = 460, g_layoutH = 700;
 static void SaveState(); // fwd
+static void ExportSessionsCsv(); // fwd
 static void SessInvalidate() {
     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 }
@@ -334,6 +335,19 @@ static std::string SessDayKey(long long epochMs) {
 static long long SessTodayMs(const Session& se) {
     auto it = se.days.find(SessDayKey(EpochMs()));
     return it == se.days.end() ? 0 : it->second;
+}
+static bool SessIsCounting(); // fwd (defined below)
+static long long SessLiveExtraMs(int idx) {
+    if (idx < 0 || idx != g_activeSession || !g_sessCounting ||
+        g_sessLastMs <= 0)
+        return 0;
+    return std::max(0LL, EpochMs() - g_sessLastMs);
+}
+static long long SessDisplayTotalMs(int idx) {
+    return g_sessions[idx].totalMs + SessLiveExtraMs(idx);
+}
+static long long SessDisplayTodayMs(int idx) {
+    return SessTodayMs(g_sessions[idx]) + SessLiveExtraMs(idx);
 }
 // tempo de sessao sempre com horas, minutos E segundos: "5h 00m 00s"
 static std::wstring SessFormatMs(long long ms) {
@@ -471,15 +485,17 @@ static std::vector<int> SessRankingOrder() {
     std::sort(order.begin(), order.end(), [](int a, int b) {
         const Session& sa = g_sessions[a];
         const Session& sb = g_sessions[b];
-        if (sa.totalMs != sb.totalMs) return sa.totalMs > sb.totalMs;
-        long long ta = SessTodayMs(sa), tb = SessTodayMs(sb);
+        long long tota = SessDisplayTotalMs(a), totb = SessDisplayTotalMs(b);
+        if (tota != totb) return tota > totb;
+        long long ta = SessDisplayTodayMs(a), tb = SessDisplayTodayMs(b);
         if (ta != tb) return ta > tb;
         return _wcsicmp(sa.name.c_str(), sb.name.c_str()) < 0;
     });
     return order;
 }
+// Below the list: last-7-days chart + Export CSV chip (section 214).
 static float SessRankingHeight(int vis) {
-    return vis <= 0 ? 132.0f : 52.0f + (vis * 54.0f - 4.0f) + 16.0f;
+    return 52.0f + (vis > 0 ? vis * 54.0f - 4.0f : 64.0f) + 214.0f;
 }
 static int SessRankingVisible(float s) {
     if (g_sessions.empty()) return 0;
@@ -490,7 +506,7 @@ static int SessRankingVisible(float s) {
     return vis;
 }
 static RectF SessRankingCard(float s) {
-    return SessCardRectScaled(420, SessRankingHeight(SessRankingVisible(s)),
+    return SessCardRectScaled(440, SessRankingHeight(SessRankingVisible(s)),
                               SessModalScale(s), s);
 }
 static RectF SessRankingRow(const RectF& card, int row, float s) {
@@ -498,6 +514,110 @@ static RectF SessRankingRow(const RectF& card, int row, float s) {
     return RectF(card.X + 16 * ms,
                  card.Y + 52 * ms + (row - g_rankScroll) * 54 * ms,
                  card.Width - 32 * ms, 50 * ms);
+}
+static float SessRankingSectionY(const RectF& card, float s) {
+    float ms = SessModalScale(s);
+    int vis = SessRankingVisible(s);
+    return card.Y + (52.0f + (vis > 0 ? vis * 54.0f - 4.0f : 64.0f)) * ms;
+}
+static RectF SessRankingExportRect(const RectF& card, float s) {
+    float ms = SessModalScale(s);
+    float bw = std::min(190 * ms, card.Width - 36 * ms);
+    return RectF(card.X + (card.Width - bw) / 2,
+                 SessRankingSectionY(card, s) + 164 * ms, bw, 36 * ms);
+}
+// Last 7 day keys + weekday (0=Sun), today last.
+static void SessWeekDays(std::string keys[7], int wdays[7]) {
+    std::time_t t = (std::time_t)(EpochMs() / 1000);
+    std::tm today = *std::localtime(&t);
+    for (int d = 0; d < 7; ++d) {
+        std::tm tmv = today;
+        tmv.tm_mday -= 6 - d;
+        tmv.tm_hour = 12; tmv.tm_min = 0; tmv.tm_sec = 0;
+        std::mktime(&tmv); // normalize across month/year bounds
+        char buf[16];
+        std::strftime(buf, sizeof(buf), "%Y-%m-%d", &tmv);
+        keys[d] = buf;
+        wdays[d] = tmv.tm_wday;
+    }
+}
+// [day][session] ms for the stacked weekly chart; live stretch in
+// today's active-session segment.
+static std::vector<std::vector<long long>> SessWeekSegments() {
+    std::vector<std::vector<long long>> week(
+        7, std::vector<long long>(g_sessions.size(), 0));
+    std::string keys[7]; int wdays[7];
+    SessWeekDays(keys, wdays);
+    for (int d = 0; d < 7; ++d)
+        for (size_t i = 0; i < g_sessions.size(); ++i) {
+            auto it = g_sessions[i].days.find(keys[d]);
+            if (it != g_sessions[i].days.end()) week[d][i] = it->second;
+        }
+    if (g_activeSession >= 0 &&
+        g_activeSession < (int)g_sessions.size())
+        week[6][g_activeSession] += SessLiveExtraMs(g_activeSession);
+    return week;
+}
+static std::wstring SessChartFormatMs(long long ms) { // compact h/m
+    long long mins = ms / 60000;
+    wchar_t buf[32];
+    if (mins < 60) swprintf(buf, 32, L"%lldm", mins);
+    else if (mins % 60 == 0) swprintf(buf, 32, L"%lldh", mins / 60);
+    else swprintf(buf, 32, L"%lldh%02lld", mins / 60, mins % 60);
+    return buf;
+}
+static std::string SessCsvField(const std::wstring& v) {
+    std::string out = SessWideToUtf8(v);
+    if (out.find_first_of(";\"\n") == std::string::npos) return out;
+    std::string esc;
+    for (char c : out) {
+        if (c == '"') esc += "\"\"";
+        else esc += c;
+    }
+    return "\"" + esc + "\"";
+}
+// Daily rows (date, then session) + blank line + total rows.
+// Starts are a lifetime count: total rows only, daily cells blank.
+static std::string SessSessionsCsv() {
+    if (g_sessions.empty()) return "";
+    std::string out = g_pt ? "Data;Sess\xC3\xA3o;Tempo;In\xC3\xAD" "cios\n"
+                           : "Date;Session;Time;Starts\n";
+    std::map<std::string,
+             std::vector<std::pair<std::wstring, long long>>> byDate;
+    std::string today = SessDayKey(EpochMs());
+    for (size_t i = 0; i < g_sessions.size(); ++i) {
+        const Session& se = g_sessions[i];
+        for (const auto& kv : se.days) {
+            long long ms = kv.second;
+            if (kv.first == today) ms += SessLiveExtraMs((int)i);
+            byDate[kv.first].push_back({se.name, ms});
+        }
+        if (!se.days.count(today) && SessLiveExtraMs((int)i) > 0)
+            byDate[today].push_back({se.name, SessLiveExtraMs((int)i)});
+    }
+    for (auto& kv : byDate) {
+        auto& rows = kv.second;
+        std::sort(rows.begin(), rows.end(),
+                  [](const auto& a, const auto& b) {
+                      return _wcsicmp(a.first.c_str(), b.first.c_str()) < 0;
+                  });
+        for (const auto& r : rows) {
+            std::wstring main, centis;
+            FormatParts(r.second, main, centis);
+            out += kv.first + ";" + SessCsvField(r.first) + ";" +
+                   SessWideToUtf8(main) + ";\n";
+        }
+    }
+    out += "\n";
+    for (size_t i = 0; i < g_sessions.size(); ++i) {
+        const Session& se = g_sessions[i];
+        std::wstring main, centis;
+        FormatParts(SessDisplayTotalMs((int)i), main, centis);
+        out += "Total;" + SessCsvField(se.name) + ";" +
+               SessWideToUtf8(main) + ";" + std::to_string(se.starts) +
+               "\n";
+    }
+    return out;
 }
 static void SessOpenEdit(int idx, int returnUi) {
     g_editIdx = idx;
@@ -594,6 +714,7 @@ static void SessHandleClick(int kind, int idx) {
             break;
         case SESS_RANKING:
             if (kind == 12) g_sessUi = SESS_NONE; // X ou clique fora
+            else if (kind == 14) ExportSessionsCsv();
             break;
         default: break;
     }
@@ -1591,6 +1712,146 @@ static void DrawSessButton(Graphics& g, const RectF& r,
     if (!primary) StrokeRound(g, r, 10 * s, pal.border);
     DrawTextIn(g, label, fBtn, primary ? pal.primaryText : pal.text, r);
 }
+
+// Grafico dos ultimos 7 dias (barras empilhadas por sessao) +
+// chip Exportar CSV, abaixo do ranking.
+static void DrawRankingChart(Graphics& g, const RectF& card, float s,
+                             const Palette& pal) {
+    float ms = SessModalScale(s), ratio = ms / s;
+    float hx = card.X + 18 * ms;
+    float sectionY = SessRankingSectionY(card, s);
+    {
+        Pen pen(pal.border, 1.0f * ms);
+        g.DrawLine(&pen, hx, sectionY + 4 * ms,
+                   card.GetRight() - 18 * ms, sectionY + 4 * ms);
+    }
+    DrawTextIn(g, T(L"Last 7 days", L"Últimos 7 dias"),
+               MakeFont(14.5f * ratio, true, true), pal.text,
+               RectF(hx, sectionY + 10 * ms, card.Width - 36 * ms,
+                     24 * ms),
+               StringAlignmentNear);
+    auto week = SessWeekSegments();
+    long long totals[7] = {};
+    long long maxMs = 0;
+    for (int d = 0; d < 7; ++d) {
+        for (long long v : week[d]) totals[d] += v;
+        maxMs = std::max(maxMs, totals[d]);
+    }
+    RectF plot(hx, sectionY + 40 * ms, card.Width - 36 * ms, 96 * ms);
+    float baseY = plot.GetBottom() - 2 * ms;
+    float topY = plot.Y + 18 * ms; // espaco p/ rotulos de valor
+    {
+        Color grid = pal.border;
+        grid = Color(g_dark ? 110 : 160, grid.GetR(), grid.GetG(),
+                     grid.GetB());
+        Pen pen(grid, 1.0f * ms);
+        pen.SetDashStyle(DashStyleDash);
+        g.DrawLine(&pen, plot.X, topY, plot.GetRight(), topY);
+        Pen base(pal.border, 1.0f * ms);
+        g.DrawLine(&base, plot.X, baseY, plot.GetRight(), baseY);
+    }
+    static const Color kSeg[8] = {
+        Color(255, 80, 227, 194), Color(255, 108, 178, 245),
+        Color(255, 177, 140, 255), Color(255, 255, 184, 107),
+        Color(255, 255, 126, 182), Color(255, 77, 208, 216),
+        Color(255, 245, 215, 110), Color(255, 156, 204, 101)};
+    int tallest = 0;
+    for (int d = 1; d < 7; ++d)
+        if (totals[d] > totals[tallest]) tallest = d;
+    static const wchar_t* kDayEn[7] = {L"Sun", L"Mon", L"Tue", L"Wed",
+                                       L"Thu", L"Fri", L"Sat"};
+    static const wchar_t* kDayPt[7] = {L"Dom", L"Seg", L"Ter", L"Qua",
+                                       L"Qui", L"Sex", L"Sáb"};
+    std::string keys[7]; int wdays[7];
+    SessWeekDays(keys, wdays);
+    float slotW = plot.Width / 7;
+    float barW = std::min(34 * ms, slotW * 0.58f);
+    Font* fVal = MakeFont(11 * ratio, true);
+    Font* fDay = MakeFont(11 * ratio, false);
+    Font* fDaySemi = MakeFont(11 * ratio, true);
+    for (int d = 0; d < 7; ++d) {
+        float cx = plot.X + slotW * (d + 0.5f);
+        float x = cx - barW / 2;
+        bool isToday = d == 6;
+        if (totals[d] > 0 && maxMs > 0) {
+            float totalH = (baseY - topY) * (float)totals[d] / (float)maxMs;
+            RectF bar(x, baseY - totalH, barW, totalH);
+            GraphicsState st = g.Save();
+            GraphicsPath clip;
+            RoundRectPath(clip, bar, 4 * ms);
+            clip.AddRectangle(RectF(x, baseY - 4 * ms, barW, 4 * ms));
+            g.SetClip(&clip);
+            float y = baseY;
+            for (size_t i = 0; i < g_sessions.size(); ++i) {
+                long long v = week[d][i];
+                if (v <= 0) continue;
+                float segH = totalH * (float)v / (float)totals[d];
+                Color c = i == 0 ? pal.green : kSeg[i % 8];
+                if (!g_dark && i != 0)
+                    c = Color(255, (BYTE)(c.GetR() * 0.82f),
+                              (BYTE)(c.GetG() * 0.82f),
+                              (BYTE)(c.GetB() * 0.82f));
+                SolidBrush brush(c);
+                g.FillRectangle(&brush, x, y - segH, barW, segH + 1);
+                y -= segH;
+            }
+            g.Restore(st);
+            if (isToday) { // hoje destacado com contorno verde
+                GraphicsPath outline;
+                RoundRectPath(outline, bar, 4 * ms);
+                Pen pen(pal.green, 1.6f * ms);
+                g.DrawPath(&pen, &outline);
+            }
+            if (d == tallest || isToday)
+                DrawTextIn(g, SessChartFormatMs(totals[d]), fVal,
+                           isToday ? pal.green : pal.secondary,
+                           RectF(cx - slotW / 2, bar.Y - 19 * ms, slotW,
+                                 17 * ms));
+        } else { // dia zerado: marquinha na base
+            Color tick = pal.tertiary;
+            tick = Color(110, tick.GetR(), tick.GetG(), tick.GetB());
+            FillRound(g, RectF(x, baseY - 2.5f * ms, barW, 2.5f * ms),
+                      1.25f * ms, tick);
+        }
+        DrawTextIn(g, g_pt ? kDayPt[wdays[d]] : kDayEn[wdays[d]],
+                   isToday ? fDaySemi : fDay,
+                   isToday ? pal.green : pal.tertiary,
+                   RectF(cx - slotW / 2, baseY + 4 * ms, slotW, 17 * ms));
+    }
+    // chip Exportar CSV abaixo do grafico
+    RectF btn = SessRankingExportRect(card, s);
+    bool enabled = !g_sessions.empty();
+    bool hov = enabled && g_sessHoverKind == 14;
+    FillRound(g, btn, btn.Height / 2, hov ? pal.hoverBg : pal.surface);
+    Color border = pal.border;
+    if (!enabled)
+        border = Color(110, border.GetR(), border.GetG(), border.GetB());
+    StrokeRound(g, btn, btn.Height / 2, border);
+    std::wstring label = T(L"Export CSV", L"Exportar CSV");
+    Font* fChip = MakeFont(12 * ratio, true);
+    float lw = Measure(g, label, fChip).Width;
+    float groupW = 15 * ms + 6 * ms + lw;
+    float gx = btn.X + (btn.Width - groupW) / 2;
+    Color fg = !enabled ? Color(110, pal.tertiary.GetR(),
+                                pal.tertiary.GetG(), pal.tertiary.GetB())
+                        : hov ? pal.text : pal.secondary;
+    float icx = gx + 7.5f * ms, icy = btn.Y + btn.Height / 2;
+    Pen pen(fg, 1.4f * ms);
+    pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
+    pen.SetLineJoin(LineJoinRound);
+    auto P = [&](float px, float py) {
+        return PointF(icx + px * ms, icy + py * ms);
+    };
+    g.DrawLine(&pen, P(0, -6), P(0, 3));
+    g.DrawLine(&pen, P(-3.5f, 0), P(0, 3.5f));
+    g.DrawLine(&pen, P(3.5f, 0), P(0, 3.5f));
+    g.DrawLine(&pen, P(-6, 3), P(-6, 6));
+    g.DrawLine(&pen, P(-6, 6), P(6, 6));
+    g.DrawLine(&pen, P(6, 6), P(6, 3));
+    DrawTextIn(g, label, fChip, fg,
+               RectF(gx + 21 * ms, btn.Y, lw + 4, btn.Height),
+               StringAlignmentNear);
+}
 static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
                            float s, float w, float h, Font* fBtn,
                            Font* fSmall, Font* fRow, Font* fRowSemi) {
@@ -1733,6 +1994,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
                        RectF(hx, card.Y + 52 * ms, card.Width - 36 * ms,
                              64 * ms),
                        StringAlignmentCenter, StringAlignmentNear);
+            DrawRankingChart(g, card, s, pal);
             return;
         }
         std::vector<int> order = SessRankingOrder();
@@ -1760,13 +2022,13 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
                        RectF(r.X + 48 * ms, r.Y + 4 * ms,
                              r.Width - 48 * ms - 124 * ms, 22 * ms),
                        StringAlignmentNear);
-            DrawTextIn(g, SessFormatMs(se.totalMs), fRowSemiM, pal.text,
+            DrawTextIn(g, SessFormatMs(SessDisplayTotalMs(idx)), fRowSemiM, pal.text,
                        RectF(r.GetRight() - 124 * ms, r.Y + 4 * ms,
                              112 * ms, 22 * ms),
                        StringAlignmentFar);
             DrawTextIn(g,
                        std::wstring(T(L"today ", L"hoje ")) +
-                           SessFormatMs(SessTodayMs(se)) + L"  ·  " +
+                           SessFormatMs(SessDisplayTodayMs(idx)) + L"  ·  " +
                            SessStartsText(se.starts),
                        fSmallM, pal.tertiary,
                        RectF(r.X + 48 * ms, r.Y + 27 * ms,
@@ -1787,6 +2049,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
                                thumbH),
                       2 * ms, pal.tertiary);
         }
+        DrawRankingChart(g, card, s, pal);
         return;
     }
     if (g_sessUi == SESS_EDIT) {
@@ -1919,7 +2182,8 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
     }
 }
 // kinds: 1 pill, 2 row(idx), 3 rename, 4 trash, 5 new, 6 confirm,
-// 8 question, 9 checkbox, 10 cancel, 11 delete, 12 close, 13 ranking
+// 8 question, 9 checkbox, 10 cancel, 11 delete, 12 close, 13 ranking,
+// 14 export sessions CSV
 static void SessHit(const Layout& L, float s, float x, float y, int& kind,
                     int& idx) {
     kind = 0; idx = -2;
@@ -1972,9 +2236,12 @@ static void SessHit(const Layout& L, float s, float x, float y, int& kind,
     if (g_sessUi == SESS_RANKING) {
         float ms = SessModalScale(s);
         RectF card = SessRankingCard(s);
-        if (Inside(RectF(card.GetRight() - 46 * ms, card.Y + 10 * ms,
-                         28 * ms, 28 * ms), x, y) ||
-            !Inside(card, x, y))
+        if (!g_sessions.empty() &&
+            Inside(SessRankingExportRect(card, s), x, y))
+            kind = 14;
+        else if (Inside(RectF(card.GetRight() - 46 * ms, card.Y + 10 * ms,
+                              28 * ms, 28 * ms), x, y) ||
+                 !Inside(card, x, y))
             kind = 12; // X ou clique fora fecha
         return;
     }
@@ -3260,6 +3527,26 @@ static void ExportCsv() {
         f << (i + 1) << ";" << WideToUtf8(FormatFull(lapMs)) << ";"
           << WideToUtf8(FormatFull(g_laps[i])) << "\n";
     }
+}
+static void ExportSessionsCsv() {
+    if (g_sessions.empty()) return;
+    SessSync(); // credita o trecho ao vivo antes de escrever
+    wchar_t file[MAX_PATH] = L"sessions.csv";
+    if (g_pt) wcscpy_s(file, L"sessoes.csv");
+    OPENFILENAMEW ofn = {};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_hwnd;
+    ofn.lpstrFilter = g_pt ? L"Arquivo CSV\0*.csv\0Todos os arquivos\0*.*\0"
+                           : L"CSV file\0*.csv\0All files\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrDefExt = L"csv";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    if (!GetSaveFileNameW(&ofn)) return;
+    std::ofstream f(file, std::ios::binary | std::ios::trunc);
+    if (!f) return;
+    f << "\xEF\xBB\xBF"; // BOM para o Excel abrir com acentos certos
+    f << SessSessionsCsv();
 }
 static void ApplyAlwaysTop() {
     if (g_fullscreen) return; // tela cheia ja fica no topo

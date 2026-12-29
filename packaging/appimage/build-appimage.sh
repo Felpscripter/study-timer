@@ -3,6 +3,7 @@
 # Requirements: cmake, a C++ compiler, Qt 6 dev packages, curl.
 # Usage: ./packaging/appimage/build-appimage.sh [output-dir]
 set -euo pipefail
+umask 022 # AppImage contents must be readable by other users
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="${1:-$ROOT/dist}"
