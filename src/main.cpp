@@ -117,7 +117,7 @@ enum BtnId {
     BTN_MODE_SW, BTN_MODE_TIMER, BTN_ALARM_TOGGLE, BTN_TEST_SOUND,
     BTN_FIELD_H, BTN_FIELD_M, BTN_FIELD_S, BTN_HELP, BTN_HELP_CLOSE, BTN_LANG,
     BTN_MODE_POMO, BTN_SKIP, BTN_POMO_FIELD_FOCUS, BTN_POMO_FIELD_BREAK,
-    BTN_POMO_INFO, BTN_POMO_INFO_CLOSE, BTN_SESSION_PILL
+    BTN_POMO_INFO, BTN_POMO_INFO_CLOSE, BTN_SESSION_PILL, BTN_RANKING
 };
 static bool g_helpOpen = false;
 static int g_hoverBtn = BTN_NONE;
@@ -248,10 +248,13 @@ static void PomoAdvancePhase() {
 struct Session {
     std::wstring name;
     long long totalMs = 0;
-    std::map<std::string, long long> days; // "yyyy-MM-dd" -> ms (~400 dias)
+    long long starts = 0; // quantas vezes apertou Iniciar/Continuar nela
+    // "yyyy-MM-dd" -> ms; guardado para sempre, nunca podado/zerado
+    // (so excluir a sessao apaga o tempo registrado dela)
+    std::map<std::string, long long> days;
 };
 enum SessUi { SESS_NONE = 0, SESS_DROPDOWN, SESS_STARTUP, SESS_EDIT,
-              SESS_DELETE, SESS_INFO };
+              SESS_DELETE, SESS_INFO, SESS_RANKING };
 static std::vector<Session> g_sessions;
 static int g_activeSession = -1; // -1 = Livre (nao conta nada)
 static bool g_sessionAsk = true; // modal de selecao ao abrir
@@ -264,6 +267,7 @@ static int g_editIdx = -1, g_deleteIdx = -1;
 static std::wstring g_editText, g_editErrorText;
 static bool g_editError = false;
 static int g_sessScroll = 0;
+static int g_rankScroll = 0;
 static int g_sessHoverKind = 0, g_sessHoverIdx = -2;
 static float g_layoutW = 460, g_layoutH = 700;
 static void SaveState(); // fwd
@@ -324,11 +328,22 @@ static long long SessTodayMs(const Session& se) {
     auto it = se.days.find(SessDayKey(EpochMs()));
     return it == se.days.end() ? 0 : it->second;
 }
+// tempo de sessao sempre com horas, minutos E segundos: "5h 00m 00s"
 static std::wstring SessFormatMs(long long ms) {
-    long long totalMin = ms / 60000;
-    wchar_t buf[32];
-    if (totalMin < 60) swprintf(buf, 32, L"%lldm", totalMin);
-    else swprintf(buf, 32, L"%lldh %02lldm", totalMin / 60, totalMin % 60);
+    if (ms < 0) ms = 0;
+    wchar_t buf[48];
+    swprintf(buf, 48, L"%lldh %02lldm %02llds", ms / 3600000,
+             (ms / 60000) % 60, (ms / 1000) % 60);
+    return buf;
+}
+static std::wstring SessStartsText(long long starts) {
+    wchar_t buf[48];
+    if (g_pt)
+        swprintf(buf, 48, starts == 1 ? L"%lld início" : L"%lld inícios",
+                 starts);
+    else
+        swprintf(buf, 48, starts == 1 ? L"%lld start" : L"%lld starts",
+                 starts);
     return buf;
 }
 static bool SessIsCounting() {
@@ -351,7 +366,6 @@ static void SessCreditInterval(long long startMs, long long endMs, int idx) {
         se.days[SessDayKey(cur)] += add;
         cur = segEnd;
     }
-    while (se.days.size() > 400) se.days.erase(se.days.begin());
 }
 // credita o tempo decorrido e atualiza o estado; chamar antes de
 // qualquer mudanca de running, ao trocar de sessao e ao salvar
@@ -370,6 +384,15 @@ static void SelectSession(int idx) {
     SaveState();
     SessInvalidate();
 }
+// conta 1 inicio na sessao ativa (Livre nao conta). Chamado so quando
+// o usuario aperta Iniciar/Continuar e a contagem comeca a partir de
+// parado/pausado; troca automatica de fase do Pomodoro, Reiniciar e
+// Pular nao passam por aqui.
+static void SessNoteStart() {
+    if (g_activeSession >= 0 &&
+        g_activeSession < (int)g_sessions.size())
+        ++g_sessions[g_activeSession].starts;
+}
 static int SessFind(const std::wstring& name) {
     for (int i = 0; i < (int)g_sessions.size(); ++i)
         if (_wcsicmp(g_sessions[i].name.c_str(), name.c_str()) == 0)
@@ -383,7 +406,7 @@ static std::wstring ActiveSessionName() {
 static int SessListCount() { return (int)g_sessions.size() + 1; } // +Livre
 static RectF SessPanelRect(const RectF& pill, float s) {
     int rows = std::min(SessListCount() + 1, 7); // + "Nova sessao"
-    float pw = std::min(380 * s, g_layoutW - 32 * s);
+    float pw = std::min(392 * s, g_layoutW - 32 * s);
     float ph = rows * 44 * s + 16 * s;
     float y = pill.GetBottom() + 6 * s;
     if (y + ph > g_layoutH - 12 * s) y = g_layoutH - 12 * s - ph;
@@ -400,18 +423,74 @@ static RectF SessCardRect(float wMax, float hgt, float s) {
     float ch = std::min(hgt * s, g_layoutH - 40 * s);
     return RectF((g_layoutW - cw) / 2, (g_layoutH - ch) / 2, cw, ch);
 }
+// escala dos modais de sessao: acompanha a janela, mas com teto perto
+// da escala DPI base, para o modal nao ficar gigante maximizado /
+// em tela cheia (a 100% o modal inicial tem no maximo 380 px)
+static float SessModalScale(float s) {
+    return std::min(s, g_baseScale * 1.15f);
+}
+static RectF SessCardRectScaled(float wMax, float hgt, float ms, float s) {
+    float cw = std::min(wMax * ms, g_layoutW - 32 * s);
+    float ch = std::min(hgt * ms, g_layoutH - 32 * s);
+    return RectF((g_layoutW - cw) / 2, (g_layoutH - ch) / 2, cw, ch);
+}
+// modal inicial compacto: titulo 48 + linhas de 40 + nova sessao +
+// checkbox + Selecionar (sem botao "Nao obrigado")
+static float SessStartupHeight(int vis) {
+    return 48.0f + (vis * 40.0f - 4.0f) + 8.0f + 34.0f + 10.0f + 24.0f +
+           8.0f + 38.0f + 16.0f;
+}
 static int SessStartupVisible(float s) {
+    float ms = SessModalScale(s);
     int vis = std::min(SessListCount(), 5);
-    while (vis > 1 && (250 + vis * 44) * s > g_layoutH - 40 * s) --vis;
+    while (vis > 1 && SessStartupHeight(vis) * ms > g_layoutH - 32 * s)
+        --vis;
     return vis;
 }
 static RectF SessStartupCard(float s) {
-    return SessCardRect(420, 250.0f + SessStartupVisible(s) * 44, s);
+    return SessCardRectScaled(380, SessStartupHeight(SessStartupVisible(s)),
+                              SessModalScale(s), s);
 }
 static RectF SessStartupRow(const RectF& card, int row, float s) {
-    return RectF(card.X + 16 * s,
-                 card.Y + 64 * s + (row - g_sessScroll) * 44 * s,
-                 card.Width - 32 * s, 40 * s);
+    float ms = SessModalScale(s);
+    return RectF(card.X + 16 * ms,
+                 card.Y + 48 * ms + (row - g_sessScroll) * 40 * ms,
+                 card.Width - 32 * ms, 36 * ms);
+}
+// ranking: todas as sessoes (sem Livre), maior tempo total primeiro
+static std::vector<int> SessRankingOrder() {
+    std::vector<int> order;
+    for (int i = 0; i < (int)g_sessions.size(); ++i) order.push_back(i);
+    std::sort(order.begin(), order.end(), [](int a, int b) {
+        const Session& sa = g_sessions[a];
+        const Session& sb = g_sessions[b];
+        if (sa.totalMs != sb.totalMs) return sa.totalMs > sb.totalMs;
+        long long ta = SessTodayMs(sa), tb = SessTodayMs(sb);
+        if (ta != tb) return ta > tb;
+        return _wcsicmp(sa.name.c_str(), sb.name.c_str()) < 0;
+    });
+    return order;
+}
+static float SessRankingHeight(int vis) {
+    return vis <= 0 ? 132.0f : 52.0f + (vis * 54.0f - 4.0f) + 16.0f;
+}
+static int SessRankingVisible(float s) {
+    if (g_sessions.empty()) return 0;
+    float ms = SessModalScale(s);
+    int vis = std::min((int)g_sessions.size(), 6);
+    while (vis > 1 && SessRankingHeight(vis) * ms > g_layoutH - 32 * s)
+        --vis;
+    return vis;
+}
+static RectF SessRankingCard(float s) {
+    return SessCardRectScaled(420, SessRankingHeight(SessRankingVisible(s)),
+                              SessModalScale(s), s);
+}
+static RectF SessRankingRow(const RectF& card, int row, float s) {
+    float ms = SessModalScale(s);
+    return RectF(card.X + 16 * ms,
+                 card.Y + 52 * ms + (row - g_rankScroll) * 54 * ms,
+                 card.Width - 32 * ms, 50 * ms);
 }
 static void SessOpenEdit(int idx, int returnUi) {
     g_editIdx = idx;
@@ -485,12 +564,12 @@ static void SessHandleClick(int kind, int idx) {
             else if (kind == 3) SessOpenEdit(idx, SESS_DROPDOWN);
             else if (kind == 4) { g_deleteIdx = idx; g_sessUi = SESS_DELETE; }
             else if (kind == 5) SessOpenEdit(-1, SESS_DROPDOWN);
+            else if (kind == 13) { g_rankScroll = 0; g_sessUi = SESS_RANKING; }
             else g_sessUi = SESS_NONE; // clique fora fecha
             break;
         case SESS_STARTUP:
             if (kind == 2) g_modalSel = idx;
             else if (kind == 6) { g_sessUi = SESS_NONE; SelectSession(g_modalSel); }
-            else if (kind == 7) { g_sessUi = SESS_NONE; SaveState(); }
             else if (kind == 5) SessOpenEdit(-1, SESS_STARTUP);
             else if (kind == 8) { g_sessReturnUi = SESS_STARTUP; g_sessUi = SESS_INFO; }
             else if (kind == 9) { g_sessionAsk = !g_sessionAsk; SaveState(); }
@@ -505,6 +584,9 @@ static void SessHandleClick(int kind, int idx) {
             break;
         case SESS_INFO:
             if (kind == 12) g_sessUi = g_sessReturnUi;
+            break;
+        case SESS_RANKING:
+            if (kind == 12) g_sessUi = SESS_NONE; // X ou clique fora
             break;
         default: break;
     }
@@ -563,7 +645,8 @@ static void SaveState() {
                                : std::wstring())
       << L"\n";
     for (const Session& se : g_sessions) {
-        f << L"session=" << SessEncode(se.name) << L"|" << se.totalMs << L"|";
+        f << L"session=" << SessEncode(se.name) << L"|" << se.totalMs
+          << L"|" << se.starts << L"|";
         bool first = true;
         for (const auto& kv : se.days) {
             if (!first) f << L",";
@@ -649,8 +732,16 @@ static void LoadState() {
                     Session se;
                     se.name = SessDecode(parts[0]);
                     se.totalMs = std::stoll(parts[1]);
-                    if (parts.size() >= 3 && !parts[2].empty()) {
-                        std::wstringstream ds(parts[2]);
+                    // novo: nome|totalMs|starts|dia:ms,...  |  v1.7.0:
+                    // nome|totalMs|dia:ms,... (3o campo com ':' ou vazio)
+                    size_t daysIdx = 2;
+                    if (parts.size() >= 3 && !parts[2].empty() &&
+                        parts[2].find(L':') == std::wstring::npos) {
+                        se.starts = std::stoll(parts[2]);
+                        daysIdx = 3;
+                    }
+                    if (parts.size() > daysIdx && !parts[daysIdx].empty()) {
+                        std::wstringstream ds(parts[daysIdx]);
                         std::wstring d;
                         while (std::getline(ds, d, L',')) {
                             size_t colon = d.find(L':');
@@ -786,7 +877,7 @@ static void LoadState() {
 // ---------------------------------------------------------------- layout ---
 struct Layout {
     float w, h, pad, titleH;
-    RectF sessionPill;
+    RectF sessionPill, rankingBtn;
     RectF themeBtn, pinBtn, maxBtn, minBtn, closeBtn;
     RectF githubLink;
     RectF modeSeg, modeSwBtn, modeTimerBtn, modePomoBtn;
@@ -817,10 +908,14 @@ static Layout ComputeLayout(float w, float h) {
     // taller than the design aspect: center the content group,
     // the card below absorbs the other half of the extra height
     float extraY = std::max(0.0f, (h - 700 * s) / 2.0f);
-    // pilula de sessao, centralizada acima do seletor de modos
-    float pillW = std::min(340 * s, w - 48 * s);
-    L.sessionPill = RectF((w - pillW) / 2.0f, L.titleH + 6 * s + extraY,
-                          pillW, 30 * s);
+    // pilula de sessao + botao de ranking logo a direita, o conjunto
+    // centralizado acima do seletor de modos
+    float rankW = 38 * s, rankGap = 8 * s;
+    float pillW = std::min(340 * s, w - 48 * s - rankW - rankGap);
+    float groupX = (w - (pillW + rankGap + rankW)) / 2.0f;
+    L.sessionPill = RectF(groupX, L.titleH + 6 * s + extraY, pillW, 30 * s);
+    L.rankingBtn = RectF(groupX + pillW + rankGap, L.sessionPill.Y,
+                         rankW, 30 * s);
     float segW = std::min(392 * s, w - 48 * s), segH = 36 * s;
     L.modeSeg = RectF((w - segW) / 2.0f, L.titleH + 44 * s + extraY, segW, segH);
     float segBtnW = (segW - 8 * s) / 3;
@@ -894,7 +989,7 @@ static Layout ComputeLayout(float w, float h) {
         L.pomoInfoCloseBtn = RectF(L.pomoInfoCard.GetRight() - 44 * s,
                                    L.pomoInfoCard.Y + 10 * s, 34 * s, 30 * s);
         float helpW = std::min(384 * s, w - 40 * s);
-        float helpH = std::min(632 * s, h - 40 * s);
+        float helpH = std::min(648 * s, h - 40 * s);
         L.helpCard = RectF((w - helpW) / 2.0f, (h - helpH) / 2.0f, helpW, helpH);
         L.helpCloseBtn = RectF(L.helpCard.GetRight() - 44 * s, L.helpCard.Y + 10 * s,
                                34 * s, 30 * s);
@@ -929,6 +1024,7 @@ static int HitButton(const Layout& L, float x, float y) {
     if (Inside(L.pinBtn, x, y)) return BTN_PIN;
     if (Inside(L.themeBtn, x, y)) return BTN_THEME;
     if (Inside(L.sessionPill, x, y)) return BTN_SESSION_PILL;
+    if (Inside(L.rankingBtn, x, y)) return BTN_RANKING;
     if (Inside(L.modeSwBtn, x, y)) return BTN_MODE_SW;
     if (Inside(L.modeTimerBtn, x, y)) return BTN_MODE_TIMER;
     if (Inside(L.modePomoBtn, x, y)) return BTN_MODE_POMO;
@@ -1136,22 +1232,32 @@ static void DrawPin(Graphics& g, float cx, float cy, float s, const Color& c, bo
     g.DrawLine(&pen, cx, cy + 4 * s, cx, cy + 8 * s);
 }
 
-// subtle pencil/book watermark, cached per size/theme/scale
+// subtle pencil/book/notebook watermark, cached per size/theme/scale
+// (rebuilt only when one of those changes). The cache is rendered at
+// 2x supersampling and downscaled with high-quality interpolation,
+// so the vector strokes stay clean at default, maximized, fullscreen
+// and hi-DPI sizes instead of looking blurry/pixelated. Very large
+// windows fall back to 1x (still full device resolution) to bound
+// the cache memory.
 static Bitmap* g_bgBmp = nullptr;
 static int g_bgW = 0, g_bgH = 0;
 static bool g_bgDark = true;
 static float g_bgScale = 0;
 static void DrawWatermark(Graphics& g, float s, float w, float h) {
     int iw = (int)w, ih = (int)h;
+    if (iw <= 0 || ih <= 0) return;
+    int ss = (long long)iw * ih <= 3000000LL ? 2 : 1; // 2x ate ~12 Mpx
     if (!g_bgBmp || g_bgW != iw || g_bgH != ih || g_bgDark != g_dark ||
         fabsf(g_bgScale - s) > 0.001f) {
         delete g_bgBmp;
-        g_bgBmp = new Bitmap(iw, ih, PixelFormat32bppARGB);
+        g_bgBmp = new Bitmap(iw * ss, ih * ss, PixelFormat32bppARGB);
         Graphics bg(g_bgBmp);
         bg.SetSmoothingMode(SmoothingModeAntiAlias);
+        bg.SetPixelOffsetMode(PixelOffsetModeHalf);
+        bg.SetCompositingQuality(CompositingQualityHighQuality);
         bg.Clear(Color(0, 0, 0, 0));
         Color ink = g_dark ? Color(14, 255, 255, 255) : Color(18, 0, 0, 0);
-        Pen pen(ink, 1.4f);
+        Pen pen(ink, 1.5f);
         pen.SetStartCap(LineCapRound);
         pen.SetEndCap(LineCapRound);
         pen.SetLineJoin(LineJoinRound);
@@ -1164,9 +1270,10 @@ static void DrawWatermark(Graphics& g, float s, float w, float h) {
                 int kind = (col + row) % 3;
                 float rot = kind == 0 ? -14.0f : kind == 1 ? 7.0f : -5.0f;
                 bg.ResetTransform();
+                bg.ScaleTransform((float)ss, (float)ss);
                 bg.TranslateTransform(x, y);
                 bg.RotateTransform(rot);
-                bg.ScaleTransform(s, s);
+                bg.ScaleTransform(s * 1.18f, s * 1.18f); // icone maior
                 if (kind == 0) {  // pencil
                     bg.DrawLine(&pen, -4.0f, -11.0f, 4.0f, -11.0f);
                     bg.DrawLine(&pen, -4.0f, -11.0f, -4.0f, 6.0f);
@@ -1207,7 +1314,11 @@ static void DrawWatermark(Graphics& g, float s, float w, float h) {
         bg.ResetTransform();
         g_bgW = iw; g_bgH = ih; g_bgDark = g_dark; g_bgScale = s;
     }
-    g.DrawImage(g_bgBmp, 0, 0);
+    GraphicsState st = g.Save();
+    g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+    g.SetPixelOffsetMode(PixelOffsetModeHalf);
+    g.DrawImage(g_bgBmp, RectF(0, 0, w, h));
+    g.Restore(st);
 }
 
 // ---- mode transition: pre-rendered frames, alpha blits only per frame ----
@@ -1318,7 +1429,8 @@ static void DrawSessionPill(Graphics& g, const Layout& L, const Palette& pal,
     StrokeRound(g, r, r.Height / 2, pal.border);
     DrawBookIcon(g, r.X + 22 * s, r.Y + r.Height / 2, s, pal.secondary);
     Font* f = MakeFont(12.5f, true);
-    std::wstring label = std::wstring(T(L"Session: ", L"Sessão: ")) +
+    std::wstring label = std::wstring(T(L"Study session: ",
+                                         L"Sessão de estudo: ")) +
                          ActiveSessionName();
     DrawTextIn(g, label, f, hov ? pal.text : pal.secondary,
                RectF(r.X + 36 * s, r.Y, r.Width - 72 * s, r.Height));
@@ -1328,6 +1440,34 @@ static void DrawSessionPill(Graphics& g, const Layout& L, const Palette& pal,
     pen.SetLineJoin(LineJoinRound);
     g.DrawLine(&pen, cx - 5 * s, cy - 2.5f * s, cx, cy + 2.5f * s);
     g.DrawLine(&pen, cx, cy + 2.5f * s, cx + 5 * s, cy - 2.5f * s);
+}
+// botao de ranking (trofeu), chip da mesma altura da pilula, logo a
+// direita dela
+static void DrawRankingButton(Graphics& g, const Layout& L,
+                              const Palette& pal, float s) {
+    bool hov = g_hoverBtn == BTN_RANKING || g_sessUi == SESS_RANKING;
+    RectF r = L.rankingBtn;
+    FillRound(g, r, r.Height / 2, hov ? pal.hoverBg : pal.surface);
+    StrokeRound(g, r, r.Height / 2, pal.border);
+    float cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2;
+    Pen pen(hov ? pal.text : pal.secondary, 1.6f * s);
+    pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
+    pen.SetLineJoin(LineJoinRound);
+    auto P = [&](float x, float y) { return PointF(cx + x * s, cy + y * s); };
+    GraphicsPath cup;
+    cup.AddLine(P(-7, -8), P(7, -8));
+    cup.AddLine(P(7, -8), P(5.5f, 0.5f));
+    cup.AddBezier(P(5.5f, 0.5f), P(4.5f, 3), P(2.5f, 4), P(0, 4));
+    cup.AddBezier(P(0, 4), P(-2.5f, 4), P(-4.5f, 3), P(-5.5f, 0.5f));
+    cup.CloseFigure();
+    g.DrawPath(&pen, &cup);
+    GraphicsPath handleL, handleR;
+    handleL.AddBezier(P(-7, -6), P(-11, -6), P(-11, -0.5f), P(-5.8f, -0.5f));
+    handleR.AddBezier(P(7, -6), P(11, -6), P(11, -0.5f), P(5.8f, -0.5f));
+    g.DrawPath(&pen, &handleL);
+    g.DrawPath(&pen, &handleR);
+    g.DrawLine(&pen, P(0, 4), P(0, 7.5f));
+    g.DrawLine(&pen, P(-5, 9), P(5, 9));
 }
 // idx: -1 = Livre, >=0 sessao
 static void DrawSessionRow(Graphics& g, const RectF& r, int idx, bool selected,
@@ -1347,7 +1487,7 @@ static void DrawSessionRow(Graphics& g, const RectF& r, int idx, bool selected,
     tx += 24 * s;
     std::wstring name = idx < 0 ? T(L"Free", L"Livre") : g_sessions[idx].name;
     float iconsW = (showIcons && idx >= 0) ? 64 * s : 0;
-    float totalsW = idx >= 0 ? 92 * s : 0;
+    float totalsW = idx >= 0 ? 112 * s : 0;
     DrawTextIn(g, name, fRowSemi, pal.text,
                RectF(tx, r.Y, r.Width - (tx - r.X) - iconsW - totalsW - 10 * s,
                      r.Height),
@@ -1356,17 +1496,18 @@ static void DrawSessionRow(Graphics& g, const RectF& r, int idx, bool selected,
         const Session& se = g_sessions[idx];
         float rx = r.GetRight() - iconsW - 12 * s;
         DrawTextIn(g, SessFormatMs(se.totalMs), fRowSemi, pal.text,
-                   RectF(rx - 92 * s, r.Y + 3 * s, 92 * s, 20 * s),
+                   RectF(rx - 112 * s, r.Y + 2 * s, 112 * s, 19 * s),
                    StringAlignmentFar);
         DrawTextIn(g, std::wstring(T(L"today ", L"hoje ")) +
                           SessFormatMs(SessTodayMs(se)),
                    fSmall, pal.tertiary,
-                   RectF(rx - 92 * s, r.Y + 22 * s, 92 * s, 16 * s),
+                   RectF(rx - 112 * s, r.GetBottom() - 17 * s, 112 * s,
+                         15 * s),
                    StringAlignmentFar);
     } else {
         DrawTextIn(g, T(L"counts nothing", L"não conta nada"), fSmall,
                    pal.tertiary,
-                   RectF(r.GetRight() - 140 * s, r.Y, 128 * s, r.Height),
+                   RectF(r.GetRight() - 130 * s, r.Y, 118 * s, r.Height),
                    StringAlignmentFar);
     }
     if (showIcons && idx >= 0) {
@@ -1418,6 +1559,7 @@ static void DrawSessButton(Graphics& g, const RectF& r,
 static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
                            float s, float w, float h, Font* fBtn,
                            Font* fSmall, Font* fRow, Font* fRowSemi) {
+    SessSync(); // segundos da sessao ativa ao vivo onde ela aparece
     if (g_sessUi == SESS_DROPDOWN) {
         RectF panel = SessPanelRect(L.sessionPill, s);
         FillRound(g, RectF(panel.X, panel.Y + 4 * s, panel.Width, panel.Height),
@@ -1456,62 +1598,158 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
     SolidBrush dim(Color(165, 0, 0, 0));
     g.FillRectangle(&dim, 0.0f, 0.0f, w, h);
     if (g_sessUi == SESS_STARTUP) {
+        float ms = SessModalScale(s), ratio = ms / s;
+        Font* fBtnM = MakeFont(14 * ratio, true);
+        Font* fRowM = MakeFont(13.5f * ratio, false);
+        Font* fRowSemiM = MakeFont(13.5f * ratio, true);
+        Font* fSmallM = MakeFont(11 * ratio, false);
         RectF card = SessStartupCard(s);
-        FillRound(g, card, 16 * s, pal.surface);
-        StrokeRound(g, card, 16 * s, pal.border);
-        float hx = card.X + 24 * s;
+        FillRound(g, card, 16 * ms, pal.surface);
+        StrokeRound(g, card, 16 * ms, pal.border);
+        float hx = card.X + 18 * ms;
         DrawTextIn(g, T(L"Select a session?", L"Deseja selecionar uma sessão?"),
-                   fBtn, pal.text,
-                   RectF(hx, card.Y + 16 * s, card.Width - 90 * s, 30 * s),
+                   fBtnM, pal.text,
+                   RectF(hx, card.Y + 10 * ms, card.Width - 76 * ms, 28 * ms),
                    StringAlignmentNear);
-        RectF qBtn(card.GetRight() - 52 * s, card.Y + 14 * s, 32 * s, 32 * s);
+        RectF qBtn(card.GetRight() - 46 * ms, card.Y + 10 * ms, 28 * ms,
+                   28 * ms);
         bool qh = g_sessHoverKind == 8;
-        FillRound(g, qBtn, 16 * s, qh ? pal.hoverBg : pal.bg);
-        StrokeRound(g, qBtn, 16 * s, pal.border);
-        DrawTextIn(g, L"?", fBtn, qh ? pal.text : pal.secondary, qBtn);
+        FillRound(g, qBtn, 14 * ms, qh ? pal.hoverBg : pal.bg);
+        StrokeRound(g, qBtn, 14 * ms, pal.border);
+        DrawTextIn(g, L"?", fBtnM, qh ? pal.text : pal.secondary, qBtn);
         int vis = SessStartupVisible(s);
         GraphicsState st = g.Save();
-        g.SetClip(RectF(card.X + 8 * s, card.Y + 56 * s, card.Width - 16 * s,
-                        vis * 44 * s + 8 * s));
+        g.SetClip(RectF(card.X + 8 * ms, card.Y + 44 * ms,
+                        card.Width - 16 * ms, vis * 40 * ms + 4 * ms));
         for (int row = 0; row < SessListCount(); ++row) {
             RectF r = SessStartupRow(card, row, s);
-            if (r.GetBottom() < card.Y + 56 * s ||
-                r.Y > card.Y + 64 * s + vis * 44 * s) continue;
+            if (r.GetBottom() < card.Y + 48 * ms ||
+                r.Y > card.Y + 48 * ms + vis * 40 * ms) continue;
             int idx = row - 1;
             DrawSessionRow(g, r, idx, idx == g_modalSel,
                            g_sessHoverKind == 2 && g_sessHoverIdx == idx,
-                           false, pal, s, fRowSemi, fSmall);
+                           false, pal, ms, fRowSemiM, fSmallM);
         }
         g.Restore(st);
-        float y = card.Y + 64 * s + vis * 44 * s + 10 * s;
-        DrawSessButton(g, RectF(hx, y, card.Width - 48 * s, 38 * s),
+        float y = card.Y + 48 * ms + (vis * 40 - 4) * ms + 8 * ms;
+        DrawSessButton(g, RectF(hx, y, card.Width - 36 * ms, 34 * ms),
                        T(L"+  New session", L"+  Criar nova sessão"), false,
-                       g_sessHoverKind == 5, pal, s, fBtn);
-        y += 48 * s;
-        RectF box(hx, y + 2 * s, 18 * s, 18 * s);
-        FillRound(g, box, 5 * s, g_sessionAsk ? pal.bg : pal.primaryBg);
-        StrokeRound(g, box, 5 * s, pal.border);
+                       g_sessHoverKind == 5, pal, ms, fBtnM);
+        y += 44 * ms;
+        RectF box(hx, y + 3 * ms, 16 * ms, 16 * ms);
+        FillRound(g, box, 5 * ms, g_sessionAsk ? pal.bg : pal.primaryBg);
+        StrokeRound(g, box, 5 * ms, pal.border);
         if (!g_sessionAsk) {
             float cx = box.X + box.Width / 2, cy = box.Y + box.Height / 2;
-            Pen pen(pal.primaryText, 2.0f * s);
+            Pen pen(pal.primaryText, 2.0f * ms);
             pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
             pen.SetLineJoin(LineJoinRound);
-            g.DrawLine(&pen, cx - 5 * s, cy, cx - 1.5f * s, cy + 4 * s);
-            g.DrawLine(&pen, cx - 1.5f * s, cy + 4 * s, cx + 5.5f * s,
-                       cy - 4.5f * s);
+            g.DrawLine(&pen, cx - 4.5f * ms, cy, cx - 1.5f * ms,
+                       cy + 3.5f * ms);
+            g.DrawLine(&pen, cx - 1.5f * ms, cy + 3.5f * ms, cx + 5 * ms,
+                       cy - 4 * ms);
         }
-        DrawTextIn(g, T(L"Don't show again", L"Não mostrar novamente"), fRow,
+        DrawTextIn(g, T(L"Don't show again", L"Não mostrar novamente"), fRowM,
                    pal.secondary,
-                   RectF(hx + 28 * s, y, card.Width - 72 * s, 22 * s),
+                   RectF(hx + 26 * ms, y, card.Width - 62 * ms, 22 * ms),
                    StringAlignmentNear);
-        y += 34 * s;
-        float bw = (card.Width - 48 * s - 10 * s) / 2;
-        DrawSessButton(g, RectF(hx, y, bw, 42 * s),
-                       T(L"No thanks", L"Não obrigado"), false,
-                       g_sessHoverKind == 7, pal, s, fBtn);
-        DrawSessButton(g, RectF(hx + bw + 10 * s, y, bw, 42 * s),
+        y += 32 * ms;
+        DrawSessButton(g, RectF(hx, y, card.Width - 36 * ms, 38 * ms),
                        T(L"Select", L"Selecionar"), true,
-                       g_sessHoverKind == 6, pal, s, fBtn);
+                       g_sessHoverKind == 6, pal, ms, fBtnM);
+        return;
+    }
+    if (g_sessUi == SESS_RANKING) {
+        float ms = SessModalScale(s), ratio = ms / s;
+        Font* fBtnM = MakeFont(14 * ratio, true);
+        Font* fRowSemiM = MakeFont(13.5f * ratio, true);
+        Font* fSmallM = MakeFont(11 * ratio, false);
+        RectF card = SessRankingCard(s);
+        FillRound(g, card, 16 * ms, pal.surface);
+        StrokeRound(g, card, 16 * ms, pal.border);
+        float hx = card.X + 18 * ms;
+        DrawTextIn(g, T(L"Session ranking", L"Ranking de sessões"), fBtnM,
+                   pal.text,
+                   RectF(hx, card.Y + 10 * ms, card.Width - 76 * ms, 28 * ms),
+                   StringAlignmentNear);
+        RectF closeBtn(card.GetRight() - 46 * ms, card.Y + 10 * ms, 28 * ms,
+                       28 * ms);
+        if (g_sessHoverKind == 12)
+            FillRound(g, closeBtn, 7 * ms, pal.hoverBg);
+        {
+            float cx = closeBtn.X + closeBtn.Width / 2;
+            float cy = closeBtn.Y + closeBtn.Height / 2;
+            Pen pen(pal.secondary, 1.6f * ms);
+            pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
+            g.DrawLine(&pen, cx - 5 * ms, cy - 5 * ms, cx + 5 * ms,
+                       cy + 5 * ms);
+            g.DrawLine(&pen, cx + 5 * ms, cy - 5 * ms, cx - 5 * ms,
+                       cy + 5 * ms);
+        }
+        if (g_sessions.empty()) {
+            DrawTextIn(g,
+                       T(L"No sessions yet. Create a session to start "
+                         L"ranking your study time.",
+                         L"Nenhuma sessão ainda. Crie uma sessão para "
+                         L"começar o ranking do seu tempo de estudo."),
+                       MakeFont(13.5f * ratio, false), pal.secondary,
+                       RectF(hx, card.Y + 52 * ms, card.Width - 36 * ms,
+                             64 * ms),
+                       StringAlignmentCenter, StringAlignmentNear);
+            return;
+        }
+        std::vector<int> order = SessRankingOrder();
+        int vis = SessRankingVisible(s);
+        GraphicsState st = g.Save();
+        g.SetClip(RectF(card.X + 8 * ms, card.Y + 48 * ms,
+                        card.Width - 16 * ms, vis * 54 * ms + 4 * ms));
+        for (int row = 0; row < (int)order.size(); ++row) {
+            RectF r = SessRankingRow(card, row, s);
+            if (r.GetBottom() < card.Y + 52 * ms ||
+                r.Y > card.Y + 52 * ms + vis * 54 * ms) continue;
+            int idx = order[row];
+            const Session& se = g_sessions[idx];
+            if (idx == g_activeSession) {
+                FillRound(g, r, 10 * ms, pal.hoverBg);
+                StrokeRound(g, r, 10 * ms, pal.border);
+            }
+            wchar_t pos[16];
+            swprintf(pos, 16, L"#%d", row + 1);
+            DrawTextIn(g, pos, fRowSemiM,
+                       row == 0 ? pal.text : pal.tertiary,
+                       RectF(r.X + 12 * ms, r.Y, 36 * ms, r.Height),
+                       StringAlignmentNear);
+            DrawTextIn(g, se.name, fRowSemiM, pal.text,
+                       RectF(r.X + 48 * ms, r.Y + 4 * ms,
+                             r.Width - 48 * ms - 124 * ms, 22 * ms),
+                       StringAlignmentNear);
+            DrawTextIn(g, SessFormatMs(se.totalMs), fRowSemiM, pal.text,
+                       RectF(r.GetRight() - 124 * ms, r.Y + 4 * ms,
+                             112 * ms, 22 * ms),
+                       StringAlignmentFar);
+            DrawTextIn(g,
+                       std::wstring(T(L"today ", L"hoje ")) +
+                           SessFormatMs(SessTodayMs(se)) + L"  ·  " +
+                           SessStartsText(se.starts),
+                       fSmallM, pal.tertiary,
+                       RectF(r.X + 48 * ms, r.Y + 27 * ms,
+                             r.Width - 60 * ms, 18 * ms),
+                       StringAlignmentNear);
+        }
+        g.Restore(st);
+        if ((int)order.size() > vis) { // indicador de rolagem
+            float trackY = card.Y + 52 * ms;
+            float trackH = vis * 54 * ms - 4 * ms;
+            float thumbH = trackH * vis / (float)order.size();
+            float thumbY = trackY + (trackH - thumbH) * g_rankScroll /
+                                        (float)(order.size() - vis);
+            FillRound(g, RectF(card.GetRight() - 11 * ms, trackY, 4 * ms,
+                               trackH),
+                      2 * ms, pal.track);
+            FillRound(g, RectF(card.GetRight() - 11 * ms, thumbY, 4 * ms,
+                               thumbH),
+                      2 * ms, pal.tertiary);
+        }
         return;
     }
     if (g_sessUi == SESS_EDIT) {
@@ -1587,7 +1825,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
         return;
     }
     if (g_sessUi == SESS_INFO) {
-        RectF card = SessCardRect(400, 330, s);
+        RectF card = SessCardRect(400, 392, s);
         FillRound(g, card, 16 * s, pal.surface);
         StrokeRound(g, card, 16 * s, pal.border);
         float hx = card.X + 24 * s, hw = card.Width - 48 * s;
@@ -1629,16 +1867,27 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
                  L"No modo Livre nada é contabilizado."));
         bullet(T(L"Switch sessions anytime in the pill above the modes.",
                  L"Troque de sessão quando quiser no botão acima dos modos."));
+        bullet(T(L"The trophy button next to the pill ranks sessions by "
+                 L"total time, with today's time and starts (each "
+                 L"Start / Resume press counts one).",
+                 L"O botão de troféu ao lado da sessão mostra o ranking "
+                 L"por tempo total, com o tempo de hoje e os inícios "
+                 L"(cada Iniciar / Continuar conta um)."));
+        bullet(T(L"Recorded session time is never cleared by reset or "
+                 L"restart; only deleting a session removes it.",
+                 L"O tempo registrado da sessão nunca é zerado ao "
+                 L"reiniciar; só excluir a sessão apaga esse tempo."));
         return;
     }
 }
 // kinds: 1 pill, 2 row(idx), 3 rename, 4 trash, 5 new, 6 confirm,
-// 7 no-thanks, 8 question, 9 checkbox, 10 cancel, 11 delete, 12 close-info
+// 8 question, 9 checkbox, 10 cancel, 11 delete, 12 close, 13 ranking
 static void SessHit(const Layout& L, float s, float x, float y, int& kind,
                     int& idx) {
     kind = 0; idx = -2;
     if (g_sessUi == SESS_DROPDOWN) {
         if (Inside(L.sessionPill, x, y)) { kind = 1; return; }
+        if (Inside(L.rankingBtn, x, y)) { kind = 13; return; }
         RectF panel = SessPanelRect(L.sessionPill, s);
         if (!Inside(panel, x, y)) return;
         int total = SessListCount() + 1;
@@ -1657,29 +1906,38 @@ static void SessHit(const Layout& L, float s, float x, float y, int& kind,
         return;
     }
     if (g_sessUi == SESS_STARTUP) {
+        float ms = SessModalScale(s);
         RectF card = SessStartupCard(s);
-        if (Inside(RectF(card.GetRight() - 52 * s, card.Y + 14 * s, 32 * s,
-                         32 * s), x, y)) { kind = 8; return; }
+        if (Inside(RectF(card.GetRight() - 46 * ms, card.Y + 10 * ms,
+                         28 * ms, 28 * ms), x, y)) { kind = 8; return; }
         for (int row = 0; row < SessListCount(); ++row) {
             if (Inside(SessStartupRow(card, row, s), x, y)) {
                 kind = 2; idx = row - 1; return;
             }
         }
-        float hx = card.X + 24 * s;
-        float yy = card.Y + 64 * s + SessStartupVisible(s) * 44 * s + 10 * s;
-        if (Inside(RectF(hx, yy, card.Width - 48 * s, 38 * s), x, y)) {
+        float hx = card.X + 18 * ms;
+        int vis = SessStartupVisible(s);
+        float yy = card.Y + 48 * ms + (vis * 40 - 4) * ms + 8 * ms;
+        if (Inside(RectF(hx, yy, card.Width - 36 * ms, 34 * ms), x, y)) {
             kind = 5; return;
         }
-        yy += 48 * s;
-        if (Inside(RectF(hx, yy, card.Width - 48 * s, 24 * s), x, y)) {
+        yy += 44 * ms;
+        if (Inside(RectF(hx, yy, card.Width - 36 * ms, 24 * ms), x, y)) {
             kind = 9; return;
         }
-        yy += 34 * s;
-        float bw = (card.Width - 48 * s - 10 * s) / 2;
-        if (Inside(RectF(hx, yy, bw, 42 * s), x, y)) { kind = 7; return; }
-        if (Inside(RectF(hx + bw + 10 * s, yy, bw, 42 * s), x, y)) {
+        yy += 32 * ms;
+        if (Inside(RectF(hx, yy, card.Width - 36 * ms, 38 * ms), x, y)) {
             kind = 6; return;
         }
+        return;
+    }
+    if (g_sessUi == SESS_RANKING) {
+        float ms = SessModalScale(s);
+        RectF card = SessRankingCard(s);
+        if (Inside(RectF(card.GetRight() - 46 * ms, card.Y + 10 * ms,
+                         28 * ms, 28 * ms), x, y) ||
+            !Inside(card, x, y))
+            kind = 12; // X ou clique fora fecha
         return;
     }
     if (g_sessUi == SESS_EDIT || g_sessUi == SESS_DELETE) {
@@ -1695,7 +1953,7 @@ static void SessHit(const Layout& L, float s, float x, float y, int& kind,
         return;
     }
     if (g_sessUi == SESS_INFO) {
-        RectF card = SessCardRect(400, 330, s);
+        RectF card = SessCardRect(400, 392, s);
         if (Inside(RectF(card.GetRight() - 52 * s, card.Y + 14 * s, 32 * s,
                          32 * s), x, y)) kind = 12;
         return;
@@ -1858,6 +2116,7 @@ static void Paint(HWND hwnd) {
         }
 
         DrawSessionPill(g, L, pal, s);
+        DrawRankingButton(g, L, pal, s);
 
         // ----- seletor de modo -----
         {
@@ -2402,7 +2661,9 @@ static void Paint(HWND hwnd) {
                 {T(L"SESSIONS", L"SESSÕES"), {
                     {T(L"Session pill", L"Botão de sessão"), T(L"Above the modes: pick a session", L"Acima dos modos: escolha uma sessão")},
                     {T(L"Free", L"Livre"), T(L"Counts nothing; a session counts all modes", L"Não conta nada; a sessão conta todos os modos")},
-                }, 2},
+                    {T(L"Trophy button", L"Botão de troféu"), T(L"Sessions ranked by total time", L"Sessões por tempo total")},
+                    {T(L"Starts", L"Inícios"), T(L"Start / Resume presses count", L"Iniciar / Continuar contam")},
+                }, 4},
                 {T(L"GENERAL", L"GERAL"), {
                     {L"T", T(L"Light / dark theme", L"Tema claro / escuro")},
                     {L"F11", T(L"Fullscreen", L"Tela cheia")},
@@ -2413,16 +2674,16 @@ static void Paint(HWND hwnd) {
             for (const HelpSection& section : sections) {
                 DrawTextIn(g, section.title, fSmallSemi, pal.tertiary,
                            RectF(hx, y, hw, 20 * s), StringAlignmentNear);
-                y += 22 * s;
+                y += 20 * s;
                 for (int i = 0; i < section.count; ++i) {
                     DrawTextIn(g, section.rows[i].key, fRowSemi, pal.text,
                                RectF(hx, y, 128 * s, 20 * s), StringAlignmentNear);
                     DrawTextIn(g, section.rows[i].action, fRow, pal.secondary,
                                RectF(hx + 132 * s, y, hw - 132 * s, 20 * s),
                                StringAlignmentNear);
-                    y += 20 * s;
+                    y += 19 * s;
                 }
-                y += 6 * s;
+                y += 4 * s;
             }
         }
 
@@ -2767,6 +3028,7 @@ static void ToggleStartPause() {
         } else {
             if (g_pomoRemainingMs <= 0)
                 g_pomoRemainingMs = PomoPhaseDurationMs();
+            SessNoteStart();
             g_pomoSteadyStart = Clock::now();
             g_pomoRunning = true;
         }
@@ -2781,6 +3043,7 @@ static void ToggleStartPause() {
         } else if (g_timerFinished) {
             g_timerFinished = false;
             g_timerRemainingMs = g_timerDurationMs;
+            if (g_timerDurationMs > 0) SessNoteStart();
             g_timerSteadyStart = Clock::now();
             g_timerRunning = g_timerDurationMs > 0;
         } else if (g_timerRunning) {
@@ -2789,6 +3052,7 @@ static void ToggleStartPause() {
         } else {
             if (g_timerRemainingMs <= 0) g_timerRemainingMs = g_timerDurationMs;
             if (g_timerRemainingMs <= 0) return;
+            SessNoteStart();
             g_timerSteadyStart = Clock::now();
             g_timerRunning = true;
         }
@@ -2801,6 +3065,7 @@ static void ToggleStartPause() {
         g_accumMs = ElapsedMs();
         g_running = false;
     } else {
+        SessNoteStart();
         g_steadyStart = Clock::now();
         g_running = true;
     }
@@ -2985,6 +3250,12 @@ static void DoButton(int id) {
             g_sessUi = SESS_DROPDOWN;
             InvalidateRect(g_hwnd, nullptr, FALSE);
             break;
+        case BTN_RANKING:
+            SessSync();
+            g_rankScroll = 0;
+            g_sessUi = SESS_RANKING;
+            InvalidateRect(g_hwnd, nullptr, FALSE);
+            break;
         case BTN_HELP:
             g_helpOpen = !g_helpOpen;
             InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -3127,6 +3398,28 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                   (LONG)L.ring.GetRight() + 4, (LONG)L.ring.GetBottom() + 4};
                     InvalidateRect(hwnd, &dirty, FALSE);
                 }
+                if ((g_sessUi == SESS_DROPDOWN ||
+                     g_sessUi == SESS_STARTUP ||
+                     g_sessUi == SESS_RANKING) &&
+                    g_activeSession >= 0 && SessIsCounting()) {
+                    static long long lastSessTickMs = 0;
+                    long long nowMs = EpochMs();
+                    if (nowMs - lastSessTickMs >= 200) {
+                        lastSessTickMs = nowMs;
+                        RECT rc; GetClientRect(hwnd, &rc);
+                        Layout L = ComputeLayout((float)rc.right,
+                                                 (float)rc.bottom);
+                        RectF area = g_sessUi == SESS_DROPDOWN
+                            ? SessPanelRect(L.sessionPill, g_scale)
+                            : g_sessUi == SESS_STARTUP
+                                  ? SessStartupCard(g_scale)
+                                  : SessRankingCard(g_scale);
+                        RECT dirty = {(LONG)area.X - 2, (LONG)area.Y - 2,
+                                      (LONG)area.GetRight() + 2,
+                                      (LONG)area.GetBottom() + 2};
+                        InvalidateRect(hwnd, &dirty, FALSE);
+                    }
+                }
                 if (g_alarmRinging && EpochMs() - g_lastFlashMs > 500) {
                     g_lastFlashMs = EpochMs();
                     g_flashPhase = !g_flashPhase;
@@ -3203,7 +3496,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 int kind, idx;
                 SessHit(L, g_scale, x, y, kind, idx);
                 if (g_sessUi == SESS_INFO && kind == 0 &&
-                    !Inside(SessCardRect(400, 330, g_scale), x, y))
+                    !Inside(SessCardRect(400, 392, g_scale), x, y))
                     kind = 12; // clique fora volta
                 SessHandleClick(kind, idx);
                 SetFocus(hwnd);
@@ -3255,6 +3548,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_MOUSEWHEEL: {
             if (g_helpOpen || g_pomoInfoOpen) return 0;
             int delta = GET_WHEEL_DELTA_WPARAM(wp);
+            if (g_sessUi == SESS_RANKING) {
+                int maxScroll = std::max(
+                    0, (int)g_sessions.size() -
+                           SessRankingVisible(g_scale));
+                g_rankScroll = std::max(0, std::min(
+                    g_rankScroll + (delta < 0 ? 1 : -1), maxScroll));
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             if (g_sessUi == SESS_DROPDOWN || g_sessUi == SESS_STARTUP) {
                 int total = SessListCount() +
                             (g_sessUi == SESS_DROPDOWN ? 1 : 0);

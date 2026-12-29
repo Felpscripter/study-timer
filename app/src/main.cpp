@@ -1,4 +1,4 @@
-// Study Timer - cross-platform (Qt 6 Widgets), version 1.7.0
+// Study Timer - cross-platform (Qt 6 Widgets), version 1.7.1
 // Stopwatch + countdown timer + Pomodoro by Luiz Felipe Ribeiro (@Felpscripter).
 // Minimalist monochrome design, light/dark themes, English/Portuguese.
 // State is saved on disk so closing the app never loses time, laps or theme.
@@ -122,7 +122,7 @@ enum BtnId {
     BTN_TEST_SOUND, BTN_FIELD_H, BTN_FIELD_M, BTN_FIELD_S,
     BTN_HELP, BTN_HELP_CLOSE, BTN_LANG, BTN_CLOSE, BTN_MIN,
     BTN_MODE_POMO, BTN_SKIP, BTN_POMO_FIELD_FOCUS, BTN_POMO_FIELD_BREAK,
-    BTN_POMO_INFO, BTN_POMO_INFO_CLOSE, BTN_SESSION_PILL
+    BTN_POMO_INFO, BTN_POMO_INFO_CLOSE, BTN_SESSION_PILL, BTN_RANKING
 };
 enum AppMode { MODE_STOPWATCH = 0, MODE_TIMER = 1, MODE_POMODORO = 2 };
 enum PomoPhase { PHASE_FOCUS = 0, PHASE_BREAK = 1, PHASE_LONG_BREAK = 2 };
@@ -130,14 +130,15 @@ enum PomoPhase { PHASE_FOCUS = 0, PHASE_BREAK = 1, PHASE_LONG_BREAK = 2 };
 struct Session {
     QString name;
     qint64 totalMs = 0;
-    QMap<QString, qint64> days; // "yyyy-MM-dd" -> ms (last ~400 days)
+    qint64 starts = 0; // user Start presses while this session was active
+    QMap<QString, qint64> days; // "yyyy-MM-dd" -> ms, kept forever
 };
 enum SessUi { SESS_NONE = 0, SESS_DROPDOWN, SESS_STARTUP, SESS_EDIT,
-              SESS_DELETE, SESS_INFO };
+              SESS_DELETE, SESS_INFO, SESS_RANKING };
 
 struct Layout {
     qreal pad, titleH;
-    QRectF sessionPill;
+    QRectF sessionPill, rankingBtn;
     QRectF themeBtn, pinBtn, minBtn, maxBtn, closeBtn, helpBtn, langBtn, githubLink;
     QRectF modeSeg, modeSwBtn, modeTimerBtn, modePomoBtn, ring;
     QRectF lapBtn, mainBtn, restartBtn, skipBtn;
@@ -284,16 +285,102 @@ public:
     void setDemoSessionModal() {
         m_sessUi = SESS_STARTUP; m_modalSel = m_activeSession; update();
     }
+    void setDemoPt() { m_pt = true; update(); }
+    void setDemoHelp() { m_helpOpen = true; update(); }
+    void setDemoRanking() {
+        // 3 ranked sessions with h/m/s totals, today and starts
+        if (m_sessions.size() >= 2) {
+            m_sessions[0].starts = 12;
+            m_sessions[1].totalMs = (3600LL + 23 * 60 + 45) * 1000;
+            m_sessions[1].days[sessTodayKey()] = (12LL * 60 + 34) * 1000;
+            m_sessions[1].starts = 4;
+        }
+        if (m_sessions.size() < 3) {
+            Session port;
+            port.name = QString::fromUtf8("Português");
+            port.totalMs = (12LL * 60 + 34) * 1000;
+            port.days[sessTodayKey()] = port.totalMs;
+            port.starts = 2;
+            m_sessions.push_back(port);
+        }
+        m_activeSession = 0;
+        m_sessScroll = 0;
+        m_sessUi = SESS_RANKING;
+        update();
+    }
+    void setDemoRankingEmpty() {
+        m_sessions.clear();
+        m_activeSession = -1;
+        m_sessScroll = 0;
+        m_sessUi = SESS_RANKING;
+        update();
+    }
     // dev check (--test-sessions): prints sessions + active + ask flag
     void printSessions() const {
         for (const Session& se : m_sessions)
-            qInfo("session %s total=%lld today=%lld",
+            qInfo("session %s total=%lld today=%lld starts=%lld "
+                  "formatted=%s days=%lld",
                   qPrintable(se.name), (long long)se.totalMs,
-                  (long long)sessTodayMs(se));
+                  (long long)sessTodayMs(se), (long long)se.starts,
+                  qPrintable(sessFormatMs(se.totalMs)),
+                  (long long)se.days.size());
         qInfo("active=%d ask=%d", m_activeSession, m_sessionAsk ? 1 : 0);
     }
-    // dev check: counting / switching / free / pomodoro-break logic
+    // dev check: counting / switching / free / pomodoro-break logic,
+    // starts counter, h/m/s formatting, no day pruning, old-format parse
     void testSessionsSetup() {
+        int failures = 0;
+        auto check = [&failures](bool ok, const char* what) {
+            qInfo("check %s: %s", what, ok ? "PASS" : "FAIL");
+            if (!ok) ++failures;
+        };
+        // h/m/s formatting always shows all three units
+        check(sessFormatMs(0) == QStringLiteral("0h 00m 00s"),
+              "format zero");
+        check(sessFormatMs(5LL * 3600 * 1000) ==
+                  QStringLiteral("5h 00m 00s"),
+              "format 5h");
+        check(sessFormatMs((12LL * 60 + 34) * 1000) ==
+                  QStringLiteral("0h 12m 34s"),
+              "format 12m34s");
+        // old v1.7.0 line (no starts field) parses with starts = 0
+        Session oldSe;
+        check(sessParseLine(
+                  QStringLiteral("Biologia|123000|2020-01-02:60000,"
+                                 "2026-12-29:63000"),
+                  oldSe) &&
+                  oldSe.totalMs == 123000 && oldSe.starts == 0 &&
+                  oldSe.days.size() == 2 &&
+                  oldSe.days.value(QStringLiteral("2020-01-02")) == 60000,
+              "old-format line parses");
+        Session oldEmpty;
+        check(sessParseLine(QStringLiteral("Biologia|0|"), oldEmpty) &&
+                  oldEmpty.starts == 0 && oldEmpty.days.isEmpty(),
+              "old-format empty days parses");
+        // new line round-trips starts
+        Session newSe;
+        check(sessParseLine(
+                  QStringLiteral("Matem%C3%A1tica|18000000|7|"
+                                 "2026-12-29:7200000"),
+                  newSe) &&
+                  newSe.starts == 7 && newSe.totalMs == 18000000 &&
+                  newSe.days.size() == 1,
+              "new-format line parses");
+        // no pruning: 500 seeded old days all survive a credit
+        {
+            Session many;
+            many.name = QStringLiteral("ManyDays");
+            QDate base(2020, 1, 1);
+            for (int i = 0; i < 500; ++i)
+                many.days[base.addDays(i).toString(Qt::ISODate)] = 1000;
+            m_sessions = {many};
+            qint64 now = EpochMs();
+            sessCreditInterval(now - 60000, now, 0);
+            check(m_sessions[0].days.size() >= 500 &&
+                      m_sessions[0].days.contains(
+                          QStringLiteral("2020-01-01")),
+                  "no pruning of old days");
+        }
         m_sessions.clear();
         Session a; a.name = QString::fromUtf8("Matemática");
         Session b; b.name = QStringLiteral("Biologia");
@@ -316,10 +403,62 @@ public:
         m_pomoPhase = PHASE_BREAK; sessSync();
         m_sessLastMs -= 5LL * 60 * 1000; sessSync(); // break does not
         m_pomoRunning = false; sessSync();
+        check(m_sessions[0].starts == 0 && m_sessions[1].starts == 0,
+              "manual counting does not count as user start");
+        // user Start presses increment only the active session
+        m_mode = MODE_STOPWATCH;
+        m_pomoPhase = PHASE_FOCUS;
+        toggleStartPause(); // start
+        check(m_sessions[0].starts == 1, "stopwatch start increments");
+        toggleStartPause(); // pause: no increment
+        check(m_sessions[0].starts == 1, "pause does not increment");
+        toggleStartPause(); // resume: increments
+        check(m_sessions[0].starts == 2, "resume increments");
+        toggleStartPause(); // pause
+        m_mode = MODE_TIMER;
+        m_timerDurationMs = m_timerRemainingMs = 25LL * 60 * 1000;
+        m_timerFinished = false;
+        toggleStartPause(); // timer start
+        check(m_sessions[0].starts == 3, "timer start increments");
+        toggleStartPause(); // pause
+        m_mode = MODE_POMODORO;
+        m_pomoRemainingMs = pomoPhaseDurationMs();
+        toggleStartPause(); // pomodoro start
+        check(m_sessions[0].starts == 4, "pomodoro start increments");
+        pomoSkip(); // user skip while running: no increment
+        check(m_sessions[0].starts == 4, "skip does not increment");
+        // auto phase change path does not go through toggleStartPause
+        pomoAdvancePhase();
+        check(m_sessions[0].starts == 4,
+              "auto phase change does not increment");
+        m_pomoRunning = false; sessSync();
+        // Free mode starts count nowhere
+        selectSession(-1);
+        m_mode = MODE_STOPWATCH;
+        toggleStartPause();
+        toggleStartPause();
+        check(m_sessions[0].starts == 4 && m_sessions[1].starts == 0,
+              "free start counts nowhere");
+        // restart / reset / lap / clear laps never touch session time
+        selectSession(0);
+        qint64 startsBefore = m_sessions[0].starts;
+        restart(); // starts the clock, but is not a Start press
+        check(m_sessions[0].starts == startsBefore,
+              "restart does not increment starts");
+        addLap();
+        m_laps.clear(); // clear laps
+        m_running = false; sessSync();
+        qint64 totalBefore = m_sessions[0].totalMs;
+        resetAll();
+        check(m_sessions[0].totalMs == totalBefore &&
+                  m_sessions[0].starts == startsBefore,
+              "reset/lap/clear never clear session time");
         saveState();
         printSessions();
+        if (failures > 0)
+            qFatal("test-sessions: %d check(s) FAILED", failures);
+        qInfo("test-sessions: all checks PASS");
     }
-
 protected:
     void closeEvent(QCloseEvent* e) override {
         stopAlarmSound();
@@ -354,10 +493,21 @@ protected:
         // taller than the design aspect: center the content group,
         // the card below absorbs the other half of the extra height
         qreal extraY = std::max(0.0, (h - 700 * s) / 2);
-        // session select pill, centered above the mode segment
-        qreal pillW = std::min(340 * s, w - 48 * s);
-        L.sessionPill = QRectF((w - pillW) / 2, L.titleH + 6 * s + extraY,
+        // session pill + ranking button, centered as a group above modes.
+        // Pill hugs its label (icon + text + chevron), capped for long names.
+        QString pillLabel = T("Study session: ", "Sessão de estudo: ") +
+                            activeSessionName();
+        qreal labelW = QFontMetricsF(font(12.5 * s, true))
+                           .horizontalAdvance(pillLabel);
+        qreal rankW = 36 * s, pillGap = 8 * s;
+        qreal pillMax = std::min(340 * s, w - 32 * s - rankW - pillGap);
+        qreal pillW = std::clamp(labelW + 90 * s, 220 * s, pillMax);
+        qreal groupW = pillW + pillGap + rankW;
+        qreal groupX = (w - groupW) / 2;
+        L.sessionPill = QRectF(groupX, L.titleH + 6 * s + extraY,
                                pillW, 30 * s);
+        L.rankingBtn = QRectF(groupX + pillW + pillGap,
+                              L.titleH + 6 * s + extraY, rankW, 30 * s);
         qreal segW = std::min(392 * s, w - 48 * s), segH = 36 * s;
         L.modeSeg = QRectF((w - segW) / 2, L.titleH + 44 * s + extraY, segW, segH);
         qreal segBtnW = (segW - 8 * s) / 3;
@@ -460,6 +610,7 @@ protected:
         if (in(L.pinBtn)) return BTN_PIN;
         if (in(L.themeBtn)) return BTN_THEME;
         if (in(L.sessionPill)) return BTN_SESSION_PILL;
+        if (in(L.rankingBtn)) return BTN_RANKING;
         if (in(L.modeSwBtn)) return BTN_MODE_SW;
         if (in(L.modeTimerBtn)) return BTN_MODE_TIMER;
         if (in(L.modePomoBtn)) return BTN_MODE_POMO;
@@ -551,22 +702,29 @@ protected:
         return QFontMetricsF(f, g.device()).horizontalAdvance(t);
     }
 
-    // subtle pencil/book watermark, cached per size/theme/scale
+    // subtle pencil/book watermark, cached per size/theme/scale.
+    // Rendered at 2x supersampling (more on hi-DPI) so the thin line
+    // icons stay crisp instead of blurry/pixelated when maximized.
     void drawWatermark(QPainter& g, const Palette& pal, qreal s,
                        qreal w, qreal h) {
         QSize sz{int(w), int(h)};
+        qreal superSample = std::max<qreal>(2.0, devicePixelRatioF());
         if (m_bgCache.isNull() || m_bgSize != sz || m_bgDark != m_dark ||
-            std::abs(m_bgScale - s) > 0.001) {
-            m_bgCache = QPixmap(sz);
+            std::abs(m_bgScale - s) > 0.001 ||
+            std::abs(m_bgSuperSample - superSample) > 0.001) {
+            m_bgCache = QPixmap(int(std::ceil(w * superSample)),
+                                int(std::ceil(h * superSample)));
+            m_bgCache.setDevicePixelRatio(superSample);
             m_bgCache.fill(Qt::transparent);
             QPainter bg(&m_bgCache);
             bg.setRenderHint(QPainter::Antialiasing);
+            bg.setRenderHint(QPainter::SmoothPixmapTransform);
             QColor ink = m_dark ? QColor(255, 255, 255, 14)
                                 : QColor(0, 0, 0, 18);
-            bg.setPen(QPen(ink, 1.4 * s, Qt::SolidLine, Qt::RoundCap,
+            bg.setPen(QPen(ink, 1.5 * s, Qt::SolidLine, Qt::RoundCap,
                            Qt::RoundJoin));
             bg.setBrush(Qt::NoBrush);
-            qreal step = 80 * s;
+            qreal step = 84 * s;
             int row = 0;
             for (qreal y = step * 0.55; y < h + step; y += step, ++row) {
                 int col = 0;
@@ -577,7 +735,7 @@ protected:
                     bg.save();
                     bg.translate(x, y);
                     bg.rotate(rot);
-                    bg.scale(s, s);
+                    bg.scale(s * 1.18, s * 1.18); // slightly larger icons
                     if (kind == 0) {  // pencil
                         bg.drawLine(QPointF(-4, -11), QPointF(4, -11));
                         bg.drawLine(QPointF(-4, -11), QPointF(-4, 6));
@@ -615,7 +773,9 @@ protected:
                 }
             }
             m_bgSize = sz; m_bgDark = m_dark; m_bgScale = s;
+            m_bgSuperSample = superSample;
         }
+        g.setRenderHint(QPainter::SmoothPixmapTransform);
         g.drawPixmap(0, 0, m_bgCache);
         (void)pal;
     }
@@ -1296,7 +1456,7 @@ protected:
             }},
             {T("TIMER", "TEMPORIZADOR"), {
                 {T("Space / Enter", "Espaço / Enter"),
-                 T("Start / pause / stop the alarm", "Iniciar / pausar / parar o alarme")},
+                 T("Start / pause / stop the alarm", "Iniciar / pausar / alarme")},
                 {QString::fromUtf8("0–9"),
                  T("Type the duration in the fields", "Digitar a duração nos campos")},
                 {QString::fromUtf8("Tab / ← →"), T("Switch field", "Trocar de campo")},
@@ -1310,41 +1470,51 @@ protected:
                  T("Start / pause", "Iniciar / pausar")},
                 {"N", T("Skip to the next phase", "Pular para a próxima fase")},
                 {QString::fromUtf8("0–9"),
-                 T("Type focus / break minutes", "Digitar minutos de foco / pausa")},
+                 T("Type focus / break minutes", "Digitar foco / pausa")},
                 {"R", T("Restart the phase", "Reiniciar a fase")},
                 {"Delete", T("Reset the cycle", "Zerar o ciclo")},
             }},
             {T("SESSIONS", "SESSÕES"), {
                 {T("Session pill", "Botão de sessão"),
-                 T("Above the modes: pick a session",
-                   "Acima dos modos: escolha uma sessão")},
+                 T("Pick a session above modes",
+                   "Escolha a sessão acima")},
                 {T("Free", "Livre"),
-                 T("Counts nothing; a session counts all modes",
-                   "Não conta nada; a sessão conta todos os modos")},
+                 T("Counts nothing at all",
+                   "Não conta nada")},
+                {T("Ranking (trophy)", "Ranking (troféu)"),
+                 T("Total, today and starts",
+                   "Total, hoje e inícios")},
+                {T("Starts", "Inícios"),
+                 T("Each Start; resets keep time",
+                   "Cada início; zerar mantém")},
             }},
             {T("GENERAL", "GERAL"), {
                 {"T", T("Light / dark theme", "Tema claro / escuro")},
                 {"F11", T("Fullscreen", "Tela cheia")},
                 {"Esc", T("Exit fullscreen / close help",
-                          "Sair da tela cheia / fechar a ajuda")},
+                          "Sair da tela cheia / fechar")},
                 {T("Double click", "Duplo clique"),
-                 T("Fullscreen (on the clock or the bar)",
-                   "Tela cheia (no relógio ou na barra)")},
+                 T("Fullscreen (clock or bar)",
+                   "Tela cheia (relógio ou barra)")},
             }},
         };
         for (const Section& section : sections) {
             textIn(g, section.title, fSmallSemi, pal.tertiary,
-                   QRectF(hx, y, hw, 20 * s), Qt::AlignLeft);
-            y += 22 * s;
+                   QRectF(hx, y, hw, 18 * s), Qt::AlignLeft);
+            y += 20 * s;
             for (const Row& row : section.rows) {
                 textIn(g, row.key, fRowSemi, pal.text,
-                       QRectF(hx, y, 128 * s, 20 * s), Qt::AlignLeft);
-                textIn(g, row.action, fRow, pal.secondary,
-                       QRectF(hx + 132 * s, y, hw - 132 * s, 20 * s),
+                       QRectF(hx, y, 128 * s, 18 * s), Qt::AlignLeft);
+                QString action = QFontMetricsF(fRow, g.device())
+                                     .elidedText(row.action,
+                                                 Qt::ElideRight,
+                                                 int(hw - 132 * s));
+                textIn(g, action, fRow, pal.secondary,
+                       QRectF(hx + 132 * s, y, hw - 132 * s, 18 * s),
                        Qt::AlignLeft);
-                y += 20 * s;
+                y += 18 * s;
             }
-            y += 6 * s;
+            y += 5 * s;
         }
     }
 
@@ -1439,12 +1609,64 @@ protected:
     static qint64 sessTodayMs(const Session& se) {
         return se.days.value(sessTodayKey(), 0);
     }
-    QString sessFormatMs(qint64 ms) const {
-        qint64 totalMin = ms / 60000;
-        if (totalMin < 60)
-            return QString::asprintf("%lldm", (long long)totalMin);
-        return QString::asprintf("%lldh %02lldm", (long long)(totalMin / 60),
-                                 (long long)(totalMin % 60));
+    // Session times always show hours, minutes AND seconds: "5h 00m 00s"
+    static QString sessFormatMs(qint64 ms) {
+        if (ms < 0) ms = 0;
+        return QString::asprintf("%lldh %02lldm %02llds",
+                                 (long long)(ms / 3600000),
+                                 (long long)((ms / 60000) % 60),
+                                 (long long)((ms / 1000) % 60));
+    }
+    // Parse one stored session line. Current format:
+    //   session=<pct-encoded name>|<totalMs>|<starts>|<date:ms,date:ms>
+    // v1.7.0 lines have no starts field:
+    //   session=<name>|<totalMs>|<date:ms,...>   (third field has ':' or
+    //   is empty) -> starts defaults to 0.
+    static bool sessParseLine(const QString& val, Session& se) {
+        QStringList parts = val.split('|');
+        if (parts.size() < 2) return false;
+        se = Session();
+        se.name = sessDecode(parts[0]);
+        se.totalMs = parts[1].toLongLong();
+        QString daysPart;
+        if (parts.size() >= 4) {
+            se.starts = parts[2].toLongLong();
+            daysPart = parts.mid(3).join(QStringLiteral("|"));
+        } else if (parts.size() == 3) {
+            if (parts[2].contains(':') || parts[2].isEmpty())
+                daysPart = parts[2]; // old format, starts = 0
+            else
+                se.starts = parts[2].toLongLong();
+        }
+        if (!daysPart.isEmpty())
+            for (const QString& d : daysPart.split(',')) {
+                int colon = d.indexOf(':');
+                if (colon > 0)
+                    se.days[d.left(colon)] = d.mid(colon + 1).toLongLong();
+            }
+        return !se.name.isEmpty();
+    }
+    // Live display values: stored totals plus the not-yet-credited
+    // stretch since the last sync, so seconds tick while counting.
+    qint64 sessLiveExtraMs(int idx) const {
+        if (idx < 0 || idx != m_activeSession || !m_sessCounting ||
+            m_sessLastMs <= 0)
+            return 0;
+        return std::max<qint64>(0, EpochMs() - m_sessLastMs);
+    }
+    qint64 sessDisplayTotalMs(int idx) const {
+        return m_sessions[idx].totalMs + sessLiveExtraMs(idx);
+    }
+    qint64 sessDisplayTodayMs(int idx) const {
+        return sessTodayMs(m_sessions[idx]) + sessLiveExtraMs(idx);
+    }
+    // One user Start press that begins counting (stopped/paused ->
+    // running) in any mode. Auto Pomodoro phase changes, Skip and
+    // Restart do not call this; Free mode counts nowhere.
+    void sessNoteUserStart() {
+        if (m_activeSession >= 0 &&
+            m_activeSession < int(m_sessions.size()))
+            m_sessions[m_activeSession].starts += 1;
     }
     bool sessIsCounting() const {
         return m_running || m_timerRunning ||
@@ -1465,7 +1687,7 @@ protected:
             se.days[dt.date().toString(Qt::ISODate)] += add;
             cur = segEnd;
         }
-        while (se.days.size() > 400) se.days.erase(se.days.begin());
+        // Per-day history is kept forever: never prune old days.
     }
     // credit elapsed time to the active session, refresh counting state;
     // call before any running-state change, on switch and on save
@@ -1499,7 +1721,7 @@ protected:
     int sessListCount() const { return int(m_sessions.size()) + 1; } // +Free
     QRectF sessPanelRect(const Layout& L, qreal s) const {
         int rows = std::min(sessListCount() + 1, 7); // + "New session"
-        qreal pw = std::min(380 * s, width() - 32 * s);
+        qreal pw = std::min(400 * s, width() - 32 * s);
         qreal ph = rows * 44 * s + 16 * s;
         qreal y = L.sessionPill.bottom() + 6 * s;
         if (y + ph > height() - 12 * s) y = height() - 12 * s - ph;
@@ -1516,18 +1738,63 @@ protected:
         qreal ch = std::min(hgt * s, height() - 40 * s);
         return QRectF((width() - cw) / 2, (height() - ch) / 2, cw, ch);
     }
+    // Startup modal is deliberately compact: capped scale so it stays
+    // ~380px wide at scale 1 and does not balloon when maximized.
+    // Height = 184 + visibleRows*40 (at the capped scale).
+    static qreal sessStartupScale(qreal s) {
+        return std::min(s, qreal(1.15));
+    }
     int sessStartupVisible(qreal s) const {
+        qreal cs = sessStartupScale(s);
         int vis = std::min(sessListCount(), 5);
-        while (vis > 1 && (250 + vis * 44) * s > height() - 40 * s) --vis;
+        while (vis > 1 && (184 + vis * 40) * cs > height() - 32 * cs)
+            --vis;
         return vis;
     }
     QRectF sessStartupCard(qreal s) const {
-        return sessCardRect(420, 250 + sessStartupVisible(s) * 44, s);
+        qreal cs = sessStartupScale(s);
+        return sessCardRect(380, 184 + sessStartupVisible(s) * 40, cs);
     }
-    QRectF sessStartupRow(const QRectF& card, int row, qreal s) const {
-        return QRectF(card.x() + 16 * s,
-                      card.y() + 64 * s + (row - m_sessScroll) * 44 * s,
-                      card.width() - 32 * s, 40 * s);
+    QRectF sessStartupRow(const QRectF& card, int row, qreal cs) const {
+        return QRectF(card.x() + 14 * cs,
+                      card.y() + 50 * cs + (row - m_sessScroll) * 40 * cs,
+                      card.width() - 28 * cs, 36 * cs);
+    }
+    // Ranking modal geometry (also scale-capped, scrolls if many).
+    static qreal sessRankingScale(qreal s) {
+        return std::min(s, qreal(1.2));
+    }
+    int sessRankingVisible(qreal s) const {
+        if (m_sessions.empty()) return 0;
+        qreal cs = sessRankingScale(s);
+        int vis = std::min(int(m_sessions.size()), 6);
+        while (vis > 1 && (86 + vis * 54) * cs > height() - 32 * cs)
+            --vis;
+        return vis;
+    }
+    QRectF sessRankingCard(qreal s) const {
+        qreal cs = sessRankingScale(s);
+        qreal hgt = m_sessions.empty()
+                        ? 150
+                        : 86 + sessRankingVisible(s) * 54;
+        return sessCardRect(440, hgt, cs);
+    }
+    QRectF sessRankingRow(const QRectF& card, int row, qreal cs) const {
+        return QRectF(card.x() + 12 * cs,
+                      card.y() + 72 * cs + (row - m_sessScroll) * 54 * cs,
+                      card.width() - 24 * cs, 50 * cs);
+    }
+    // Session indices sorted longest -> shortest total time.
+    std::vector<int> sessRankingOrder() const {
+        std::vector<int> order;
+        for (int i = 0; i < int(m_sessions.size()); ++i) order.push_back(i);
+        std::sort(order.begin(), order.end(), [this](int a, int b) {
+            qint64 ta = sessDisplayTotalMs(a), tb = sessDisplayTotalMs(b);
+            if (ta != tb) return ta > tb;
+            return m_sessions[a].name.compare(m_sessions[b].name,
+                                              Qt::CaseInsensitive) < 0;
+        });
+        return order;
     }
 
     void drawBookIcon(QPainter& g, const QPointF& c, qreal s,
@@ -1557,7 +1824,8 @@ protected:
         strokeRound(g, r, r.height() / 2, pal.border);
         drawBookIcon(g, QPointF(r.x() + 22 * s, r.center().y()), s,
                      pal.secondary);
-        QString label = T("Session: ", "Sessão: ") + activeSessionName();
+        QString label = T("Study session: ", "Sessão de estudo: ") +
+                        activeSessionName();
         QFont f = font(12.5 * s, true);
         QFontMetricsF fm(f);
         QString elided = fm.elidedText(label, Qt::ElideRight,
@@ -1570,6 +1838,37 @@ protected:
                       Qt::RoundJoin));
         g.drawLine(c + QPointF(-5, -2.5) * s, c + QPointF(0, 2.5) * s);
         g.drawLine(c + QPointF(0, 2.5) * s, c + QPointF(5, -2.5) * s);
+        drawRankingButton(g, L, pal, s);
+    }
+    // Trophy chip immediately right of the session pill: opens ranking.
+    void drawRankingButton(QPainter& g, const Layout& L,
+                           const Palette& pal, qreal s) {
+        bool hov = m_hover == BTN_RANKING || m_sessUi == SESS_RANKING;
+        QRectF r = L.rankingBtn;
+        fillRound(g, r, r.height() / 2, hov ? pal.hoverBg : pal.surface);
+        strokeRound(g, r, r.height() / 2, pal.border);
+        QPointF c = r.center();
+        g.save();
+        g.translate(c);
+        g.scale(s, s);
+        g.setPen(QPen(hov ? pal.text : pal.secondary, 1.4, Qt::SolidLine,
+                      Qt::RoundCap, Qt::RoundJoin));
+        g.setBrush(Qt::NoBrush);
+        // cup
+        QPainterPath cup;
+        cup.moveTo(-6, -8);
+        cup.lineTo(6, -8);
+        cup.cubicTo(6, -2, 4, 2, 0, 2);
+        cup.cubicTo(-4, 2, -6, -2, -6, -8);
+        g.drawPath(cup);
+        // handles
+        g.drawArc(QRectF(-10, -8, 5, 7), 90 * 16, 180 * 16);
+        g.drawArc(QRectF(5, -8, 5, 7), -90 * 16, 180 * 16);
+        // stem + base
+        g.drawLine(QPointF(0, 2), QPointF(0, 6));
+        g.drawLine(QPointF(-5, 8.5), QPointF(5, 8.5));
+        g.drawLine(QPointF(-3.5, 6), QPointF(3.5, 6));
+        g.restore();
     }
     // idx: -1 = Free, >=0 session. selected = check/highlight.
     void drawSessionRow(QPainter& g, const QRectF& r, int idx, bool selected,
@@ -1590,7 +1889,7 @@ protected:
         tx += 24 * s;
         QString name = idx < 0 ? T("Free", "Livre") : m_sessions[idx].name;
         qreal iconsW = (showIcons && idx >= 0) ? 64 * s : 0;
-        qreal totalsW = idx >= 0 ? 92 * s : 0;
+        qreal totalsW = idx >= 0 ? 118 * s : 0;
         QFontMetricsF fm(fRowSemi);
         QString elided = fm.elidedText(
             name, Qt::ElideRight,
@@ -1598,14 +1897,17 @@ protected:
         textIn(g, elided, fRowSemi, pal.text,
                QRectF(tx, r.y(), r.width(), r.height()), Qt::AlignLeft);
         if (idx >= 0) {
-            const Session& se = m_sessions[idx];
             qreal rx = r.right() - iconsW - 12 * s;
-            textIn(g, sessFormatMs(se.totalMs), fRowSemi, pal.text,
-                   QRectF(rx - 92 * s, r.y() + 3 * s, 92 * s, 20 * s),
+            qreal lineH = r.height() / 2;
+            textIn(g, sessFormatMs(sessDisplayTotalMs(idx)), fRowSemi,
+                   pal.text,
+                   QRectF(rx - 118 * s, r.y() + 1 * s, 118 * s, lineH),
                    Qt::AlignRight);
-            textIn(g, T("today ", "hoje ") + sessFormatMs(sessTodayMs(se)),
+            textIn(g, T("today ", "hoje ") +
+                          sessFormatMs(sessDisplayTodayMs(idx)),
                    fSmall, pal.tertiary,
-                   QRectF(rx - 92 * s, r.y() + 22 * s, 92 * s, 16 * s),
+                   QRectF(rx - 118 * s, r.y() + lineH - 1 * s, 118 * s,
+                          lineH),
                    Qt::AlignRight);
         } else {
             textIn(g, T("counts nothing", "não conta nada"), fSmall,
@@ -1698,64 +2000,181 @@ protected:
         // modal variants share the dim + card
         g.fillRect(rect(), QColor(0, 0, 0, 165));
         if (m_sessUi == SESS_STARTUP) {
+            // Compact card: capped scale, tight padding/rows, no
+            // "No thanks" button (Esc keeps the last session).
+            qreal cs = sessStartupScale(s);
+            QFont fTitleCs = font(14 * cs, true);
+            QFont fBtnCs = font(13.5 * cs, true);
+            QFont fRowCs = font(13 * cs, false);
+            QFont fRowSemiCs = font(13 * cs, true);
+            QFont fSmallCs = font(11 * cs, false);
             QRectF card = sessStartupCard(s);
-            fillRound(g, card, 16 * s, pal.surface);
-            strokeRound(g, card, 16 * s, pal.border);
-            qreal hx = card.x() + 24 * s;
+            fillRound(g, card, 14 * cs, pal.surface);
+            strokeRound(g, card, 14 * cs, pal.border);
+            qreal hx = card.x() + 16 * cs;
             textIn(g, T("Select a session?", "Deseja selecionar uma sessão?"),
-                   fBtn, pal.text,
-                   QRectF(hx, card.y() + 16 * s, card.width() - 90 * s,
-                          30 * s), Qt::AlignLeft);
+                   fTitleCs, pal.text,
+                   QRectF(hx, card.y() + 12 * cs, card.width() - 72 * cs,
+                          26 * cs), Qt::AlignLeft);
             // "?" explanation button
-            QRectF qBtn(card.right() - 52 * s, card.y() + 14 * s, 32 * s,
-                        32 * s);
+            QRectF qBtn(card.right() - 44 * cs, card.y() + 10 * cs,
+                        28 * cs, 28 * cs);
             bool qh = m_sessHoverKind == 8;
-            fillRound(g, qBtn, 16 * s, qh ? pal.hoverBg : pal.bg);
-            strokeRound(g, qBtn, 16 * s, pal.border);
-            textIn(g, QStringLiteral("?"), fBtn,
+            fillRound(g, qBtn, 14 * cs, qh ? pal.hoverBg : pal.bg);
+            strokeRound(g, qBtn, 14 * cs, pal.border);
+            textIn(g, QStringLiteral("?"), fBtnCs,
                    qh ? pal.text : pal.secondary, qBtn);
             int vis = sessStartupVisible(s);
             g.save();
-            g.setClipRect(QRectF(card.x() + 8 * s, card.y() + 56 * s,
-                                 card.width() - 16 * s, vis * 44 * s + 8 * s));
+            g.setClipRect(QRectF(card.x() + 6 * cs, card.y() + 46 * cs,
+                                 card.width() - 12 * cs,
+                                 vis * 40 * cs + 8 * cs));
             for (int row = 0; row < sessListCount(); ++row) {
-                QRectF r = sessStartupRow(card, row, s);
-                if (r.bottom() < card.y() + 56 * s ||
-                    r.y() > card.y() + 64 * s + vis * 44 * s) continue;
+                QRectF r = sessStartupRow(card, row, cs);
+                if (r.bottom() < card.y() + 46 * cs ||
+                    r.y() > card.y() + 50 * cs + vis * 40 * cs) continue;
                 int idx = row - 1;
                 drawSessionRow(g, r, idx, idx == m_modalSel,
                                m_sessHoverKind == 2 && m_sessHoverIdx == idx,
-                               false, pal, s, fRow, fRowSemi, fSmall);
+                               false, pal, cs, fRowCs, fRowSemiCs, fSmallCs);
             }
             g.restore();
-            qreal y = card.y() + 64 * s + vis * 44 * s + 10 * s;
-            QRectF newBtn(hx, y, card.width() - 48 * s, 38 * s);
-            drawSessButton(g, newBtn, T("+  New session", "+  Criar nova sessão"),
-                           false, m_sessHoverKind == 5, pal, s, fBtn);
-            y += 48 * s;
+            qreal y = card.y() + 50 * cs + vis * 40 * cs + 8 * cs;
+            QRectF newBtn(hx, y, card.width() - 32 * cs, 34 * cs);
+            drawSessButton(g, newBtn,
+                           T("+  New session", "+  Criar nova sessão"),
+                           false, m_sessHoverKind == 5, pal, cs, fBtnCs);
+            y += 42 * cs;
             // don't-show-again checkbox
-            QRectF box(hx, y + 2 * s, 18 * s, 18 * s);
-            fillRound(g, box, 5 * s, m_sessionAsk ? pal.bg : pal.primaryBg);
-            strokeRound(g, box, 5 * s, pal.border);
+            QRectF box(hx, y + 2 * cs, 16 * cs, 16 * cs);
+            fillRound(g, box, 5 * cs,
+                      m_sessionAsk ? pal.bg : pal.primaryBg);
+            strokeRound(g, box, 5 * cs, pal.border);
             if (!m_sessionAsk) {
                 QPointF c = box.center();
-                g.setPen(QPen(pal.primaryText, 2 * s, Qt::SolidLine,
+                g.setPen(QPen(pal.primaryText, 2 * cs, Qt::SolidLine,
                               Qt::RoundCap, Qt::RoundJoin));
-                g.drawLine(c + QPointF(-5, 0) * s, c + QPointF(-1.5, 4) * s);
-                g.drawLine(c + QPointF(-1.5, 4) * s, c + QPointF(5.5, -4.5) * s);
+                g.drawLine(c + QPointF(-4.5, 0) * cs,
+                           c + QPointF(-1.5, 3.5) * cs);
+                g.drawLine(c + QPointF(-1.5, 3.5) * cs,
+                           c + QPointF(5, -4) * cs);
             }
-            textIn(g, T("Don't show again", "Não mostrar novamente"), fRow,
-                   pal.secondary,
-                   QRectF(hx + 28 * s, y, card.width() - 72 * s, 22 * s),
+            textIn(g, T("Don't show again", "Não mostrar novamente"),
+                   fRowCs, pal.secondary,
+                   QRectF(hx + 24 * cs, y, card.width() - 56 * cs,
+                          20 * cs),
                    Qt::AlignLeft);
-            y += 34 * s;
-            qreal bw = (card.width() - 48 * s - 10 * s) / 2;
-            drawSessButton(g, QRectF(hx, y, bw, 42 * s),
-                           T("No thanks", "Não obrigado"), false,
-                           m_sessHoverKind == 7, pal, s, fBtn);
-            drawSessButton(g, QRectF(hx + bw + 10 * s, y, bw, 42 * s),
+            y += 30 * cs;
+            drawSessButton(g, QRectF(hx, y, card.width() - 32 * cs,
+                                     38 * cs),
                            T("Select", "Selecionar"), true,
-                           m_sessHoverKind == 6, pal, s, fBtn);
+                           m_sessHoverKind == 6, pal, cs, fBtnCs);
+            return;
+        }
+        if (m_sessUi == SESS_RANKING) {
+            qreal cs = sessRankingScale(s);
+            QFont fTitleCs = font(15 * cs, true);
+            QFont fRowCs = font(13.5 * cs, false);
+            QFont fRowSemiCs = font(13.5 * cs, true);
+            QFont fSmallCs = font(11.5 * cs, false);
+            QRectF card = sessRankingCard(s);
+            fillRound(g, card, 16 * cs, pal.surface);
+            strokeRound(g, card, 16 * cs, pal.border);
+            qreal hx = card.x() + 18 * cs;
+            textIn(g, T("Session ranking", "Ranking de sessões"),
+                   fTitleCs, pal.text,
+                   QRectF(hx, card.y() + 14 * cs, card.width() - 72 * cs,
+                          28 * cs), Qt::AlignLeft);
+            textIn(g, T("Longest total time first",
+                        "Maior tempo total primeiro"),
+                   fSmallCs, pal.tertiary,
+                   QRectF(hx, card.y() + 42 * cs, card.width() - 36 * cs,
+                          20 * cs), Qt::AlignLeft);
+            QRectF closeBtn(card.right() - 46 * cs, card.y() + 12 * cs,
+                            30 * cs, 30 * cs);
+            if (m_sessHoverKind == 13)
+                fillRound(g, closeBtn, 7 * cs, pal.hoverBg);
+            QPointF cc = closeBtn.center();
+            g.setPen(QPen(pal.secondary, 1.6 * cs, Qt::SolidLine,
+                          Qt::RoundCap));
+            g.drawLine(cc + QPointF(-5, -5) * cs, cc + QPointF(5, 5) * cs);
+            g.drawLine(cc + QPointF(5, -5) * cs, cc + QPointF(-5, 5) * cs);
+            if (m_sessions.empty()) {
+                g.setFont(fRowCs);
+                g.setPen(pal.tertiary);
+                g.drawText(QRectF(hx, card.y() + 72 * cs,
+                                  card.width() - 36 * cs, 64 * cs),
+                           Qt::AlignCenter | Qt::TextWordWrap,
+                           T("No sessions yet. Create one in the study "
+                             "session pill above the modes.",
+                             "Nenhuma sessão ainda. Crie uma no botão de "
+                             "sessão de estudo acima dos modos."));
+                return;
+            }
+            std::vector<int> order = sessRankingOrder();
+            int vis = sessRankingVisible(s);
+            g.save();
+            g.setClipRect(QRectF(card.x() + 6 * cs, card.y() + 68 * cs,
+                                 card.width() - 12 * cs,
+                                 vis * 54 * cs + 8 * cs));
+            for (int row = 0; row < int(order.size()); ++row) {
+                QRectF r = sessRankingRow(card, row, cs);
+                if (r.bottom() < card.y() + 68 * cs ||
+                    r.y() > card.y() + 72 * cs + vis * 54 * cs) continue;
+                int idx = order[row];
+                const Session& se = m_sessions[idx];
+                if (idx == m_activeSession) {
+                    fillRound(g, r, 10 * cs, pal.hoverBg);
+                    strokeRound(g, r, 10 * cs, pal.border);
+                }
+                qreal tx = r.x() + 12 * cs;
+                textIn(g, QString::asprintf("#%d", row + 1), fRowSemiCs,
+                       row == 0 ? pal.text : pal.tertiary,
+                       QRectF(tx, r.y() + 4 * cs, 40 * cs, 22 * cs),
+                       Qt::AlignLeft);
+                qreal nameX = tx + 42 * cs;
+                qreal totalW = 118 * cs;
+                QFontMetricsF fm(fRowSemiCs);
+                QString elided = fm.elidedText(
+                    se.name, Qt::ElideRight,
+                    int(r.right() - 12 * cs - totalW - nameX));
+                textIn(g, elided, fRowSemiCs, pal.text,
+                       QRectF(nameX, r.y() + 4 * cs,
+                              r.right() - 12 * cs - totalW - nameX,
+                              22 * cs),
+                       Qt::AlignLeft);
+                textIn(g, sessFormatMs(sessDisplayTotalMs(idx)),
+                       fRowSemiCs, pal.text,
+                       QRectF(r.right() - 12 * cs - totalW,
+                              r.y() + 4 * cs, totalW, 22 * cs),
+                       Qt::AlignRight);
+                QString startsLabel =
+                    se.starts == 1 ? T("1 start", "1 início")
+                                   : T("%1 starts", "%1 inícios")
+                                         .arg(se.starts);
+                textIn(g, T("today ", "hoje ") +
+                              sessFormatMs(sessDisplayTodayMs(idx)) +
+                              QString::fromUtf8("  ·  ") + startsLabel,
+                       fSmallCs, pal.secondary,
+                       QRectF(nameX, r.y() + 27 * cs,
+                              r.width() - 54 * cs, 18 * cs),
+                       Qt::AlignLeft);
+            }
+            g.restore();
+            if (int(order.size()) > vis) {
+                qreal trackH = vis * 54 * cs - 12 * cs;
+                qreal thumbH = std::max(28 * cs,
+                                        trackH * vis / order.size());
+                qreal maxScroll = int(order.size()) - vis;
+                qreal thumbY = card.y() + 72 * cs + 6 * cs +
+                               (trackH - thumbH) *
+                                   (maxScroll > 0
+                                        ? qreal(m_sessScroll) / maxScroll
+                                        : 0);
+                fillRound(g, QRectF(card.right() - 7 * cs, thumbY,
+                                    3.5 * cs, thumbH),
+                          1.75 * cs, pal.border);
+            }
             return;
         }
         if (m_sessUi == SESS_EDIT) {
@@ -1832,7 +2251,7 @@ protected:
             return;
         }
         if (m_sessUi == SESS_INFO) {
-            QRectF card = sessCardRect(400, 330, s);
+            QRectF card = sessCardRect(400, 392, s);
             fillRound(g, card, 16 * s, pal.surface);
             strokeRound(g, card, 16 * s, pal.border);
             qreal hx = card.x() + 24 * s, hw = card.width() - 48 * s;
@@ -1873,13 +2292,23 @@ protected:
             bullet(T("Switch sessions anytime in the pill above the modes.",
                      "Troque de sessão quando quiser no botão acima dos "
                      "modos."));
+            bullet(T("The trophy button opens the ranking: total time, "
+                     "today's time and starts (how many times you pressed "
+                     "Start) for each session.",
+                     "O botão de troféu abre o ranking: tempo total, "
+                     "tempo de hoje e inícios (quantas vezes você "
+                     "pressionou Iniciar) de cada sessão."));
+            bullet(T("Session time is never cleared by resetting the "
+                     "clock; only deleting the session removes it.",
+                     "O tempo da sessão nunca é apagado ao zerar o "
+                     "relógio; só excluir a sessão remove."));
             return;
         }
         (void)fSmallSemi;
     }
     // hit kinds: 1 pill, 2 row(idx), 3 rename, 4 trash, 5 new,
-    // 6 confirm, 7 no-thanks, 8 question, 9 checkbox, 10 cancel,
-    // 11 delete-confirm, 12 close-info
+    // 6 confirm, 8 question, 9 checkbox, 10 cancel,
+    // 11 delete-confirm, 12 close-info, 13 close-ranking
     void sessHit(const Layout& L, qreal s, const QPointF& p, int& kind,
                  int& idx) const {
         kind = 0; idx = -2;
@@ -1903,30 +2332,42 @@ protected:
             return;
         }
         if (m_sessUi == SESS_STARTUP) {
+            qreal cs = sessStartupScale(s);
             QRectF card = sessStartupCard(s);
-            if (QRectF(card.right() - 52 * s, card.y() + 14 * s, 32 * s,
-                       32 * s).contains(p)) { kind = 8; return; }
+            if (QRectF(card.right() - 44 * cs, card.y() + 10 * cs,
+                       28 * cs, 28 * cs).contains(p)) {
+                kind = 8; return;
+            }
             for (int row = 0; row < sessListCount(); ++row) {
-                if (sessStartupRow(card, row, s).contains(p)) {
+                if (sessStartupRow(card, row, cs).contains(p)) {
                     kind = 2; idx = row - 1; return;
                 }
             }
-            qreal hx = card.x() + 24 * s;
-            qreal y = card.y() + 64 * s + sessStartupVisible(s) * 44 * s +
-                      10 * s;
-            if (QRectF(hx, y, card.width() - 48 * s, 38 * s).contains(p)) {
+            qreal hx = card.x() + 16 * cs;
+            qreal y = card.y() + 50 * cs + sessStartupVisible(s) * 40 * cs +
+                      8 * cs;
+            if (QRectF(hx, y, card.width() - 32 * cs, 34 * cs)
+                    .contains(p)) {
                 kind = 5; return;
             }
-            y += 48 * s;
-            if (QRectF(hx, y, card.width() - 48 * s, 24 * s).contains(p)) {
+            y += 42 * cs;
+            if (QRectF(hx, y, card.width() - 32 * cs, 22 * cs)
+                    .contains(p)) {
                 kind = 9; return;
             }
-            y += 34 * s;
-            qreal bw = (card.width() - 48 * s - 10 * s) / 2;
-            if (QRectF(hx, y, bw, 42 * s).contains(p)) { kind = 7; return; }
-            if (QRectF(hx + bw + 10 * s, y, bw, 42 * s).contains(p)) {
+            y += 30 * cs;
+            if (QRectF(hx, y, card.width() - 32 * cs, 38 * cs)
+                    .contains(p)) {
                 kind = 6; return;
             }
+            return;
+        }
+        if (m_sessUi == SESS_RANKING) {
+            qreal cs = sessRankingScale(s);
+            QRectF card = sessRankingCard(s);
+            if (QRectF(card.right() - 46 * cs, card.y() + 12 * cs,
+                       30 * cs, 30 * cs).contains(p))
+                kind = 13;
             return;
         }
         if (m_sessUi == SESS_EDIT || m_sessUi == SESS_DELETE) {
@@ -1942,7 +2383,7 @@ protected:
             return;
         }
         if (m_sessUi == SESS_INFO) {
-            QRectF card = sessCardRect(400, 330, s);
+            QRectF card = sessCardRect(400, 392, s);
             if (QRectF(card.right() - 52 * s, card.y() + 14 * s, 32 * s,
                        32 * s).contains(p)) kind = 12;
             return;
@@ -2024,9 +2465,6 @@ protected:
                 else if (kind == 6) {
                     m_sessUi = SESS_NONE;
                     selectSession(m_modalSel);
-                } else if (kind == 7) {
-                    m_sessUi = SESS_NONE; // keep last session
-                    saveState();
                 } else if (kind == 5) sessOpenEdit(-1, SESS_STARTUP);
                 else if (kind == 8) {
                     m_sessReturnUi = SESS_STARTUP; m_sessUi = SESS_INFO;
@@ -2045,6 +2483,9 @@ protected:
                 break;
             case SESS_INFO:
                 if (kind == 12) m_sessUi = m_sessReturnUi;
+                break;
+            case SESS_RANKING:
+                if (kind == 13) m_sessUi = SESS_NONE;
                 break;
             default: break;
         }
@@ -2188,8 +2629,10 @@ protected:
                     ? sessEncode(m_sessions[m_activeSession].name)
                     : QString()) + "\n";
         for (const Session& se : m_sessions) {
+            // session=<name>|<totalMs>|<starts>|<date:ms,...>
             out += "session=" + sessEncode(se.name) + "|" +
-                   QString::number(se.totalMs) + "|";
+                   QString::number(se.totalMs) + "|" +
+                   QString::number(se.starts) + "|";
             bool first = true;
             for (auto it = se.days.constBegin(); it != se.days.constEnd();
                  ++it) {
@@ -2245,20 +2688,8 @@ protected:
             else if (key == "sessionAsk") m_sessionAsk = val.toInt() != 0;
             else if (key == "sessionActive") activeName = sessDecode(val);
             else if (key == "session") {
-                QStringList parts = val.split('|');
-                if (parts.size() >= 2) {
-                    Session se;
-                    se.name = sessDecode(parts[0]);
-                    se.totalMs = parts[1].toLongLong();
-                    if (parts.size() >= 3 && !parts[2].isEmpty())
-                        for (const QString& d : parts[2].split(',')) {
-                            int colon = d.indexOf(':');
-                            if (colon > 0)
-                                se.days[d.left(colon)] =
-                                    d.mid(colon + 1).toLongLong();
-                        }
-                    if (!se.name.isEmpty()) m_sessions.push_back(se);
-                }
+                Session se;
+                if (sessParseLine(val, se)) m_sessions.push_back(se);
             }
             else if (key == "laps" && !val.isEmpty()) {
                 for (const QString& item : val.split(','))
@@ -2450,6 +2881,14 @@ protected:
         }
         if ((m_running || m_timerRunning || m_pomoRunning) && EpochMs() - m_lastSaveMs > 1000)
             saveState();
+        if ((m_sessUi == SESS_DROPDOWN || m_sessUi == SESS_STARTUP ||
+             m_sessUi == SESS_RANKING) &&
+            sessIsCounting() && m_activeSession >= 0 &&
+            EpochMs() - m_sessUiTickMs >= 200) {
+            m_sessUiTickMs = EpochMs(); // session seconds tick live
+            update();
+            return;
+        }
         if (m_alarmRinging) update();
         else {
             Layout L = computeLayout();
@@ -2532,6 +2971,9 @@ protected:
     }
     void toggleStartPause() {
         sessSync();
+        bool wasRunning = m_mode == MODE_POMODORO ? m_pomoRunning
+                          : m_mode == MODE_TIMER ? m_timerRunning
+                                                 : m_running;
         if (m_mode == MODE_POMODORO) {
             if (m_pomoRunning) {
                 m_pomoRemainingMs = pomoRemainingMs();
@@ -2567,6 +3009,10 @@ protected:
             m_steadyStart = Clock::now();
             m_running = true;
         }
+        bool nowRunning = m_mode == MODE_POMODORO ? m_pomoRunning
+                          : m_mode == MODE_TIMER ? m_timerRunning
+                                                 : m_running;
+        if (!wasRunning && nowRunning) sessNoteUserStart();
         refreshTimer();
         saveState();
         update();
@@ -2690,6 +3136,12 @@ protected:
                 m_sessUi = SESS_DROPDOWN;
                 update();
                 break;
+            case BTN_RANKING:
+                sessSync();
+                m_sessScroll = 0;
+                m_sessUi = SESS_RANKING;
+                update();
+                break;
             case BTN_HELP: m_helpOpen = !m_helpOpen; update(); break;
             case BTN_POMO_INFO: m_pomoInfoOpen = true; update(); break;
             case BTN_POMO_INFO_CLOSE: m_pomoInfoOpen = false; update(); break;
@@ -2791,9 +3243,15 @@ protected:
             sessHit(L, scale(), e->position(), kind, idx);
             if (m_sessUi == SESS_INFO && kind == 0) {
                 // click outside the info card goes back
-                QRectF card = sessCardRect(400, 330, scale());
+                QRectF card = sessCardRect(400, 392, scale());
                 if (!card.contains(e->position()))
                     kind = 12;
+            }
+            if (m_sessUi == SESS_RANKING && kind == 0) {
+                // click outside the ranking card closes it
+                QRectF card = sessRankingCard(scale());
+                if (!card.contains(e->position()))
+                    kind = 13;
             }
             sessHandleClick(kind, idx);
             setFocus();
@@ -2839,12 +3297,17 @@ protected:
         if (m_helpOpen || m_pomoInfoOpen) return;
         int delta = e->angleDelta().y();
         if (delta == 0) return;
-        if (m_sessUi == SESS_DROPDOWN || m_sessUi == SESS_STARTUP) {
-            int total = sessListCount() +
-                        (m_sessUi == SESS_DROPDOWN ? 1 : 0);
+        if (m_sessUi == SESS_DROPDOWN || m_sessUi == SESS_STARTUP ||
+            m_sessUi == SESS_RANKING) {
+            int total = m_sessUi == SESS_RANKING
+                            ? int(m_sessions.size())
+                            : sessListCount() +
+                                  (m_sessUi == SESS_DROPDOWN ? 1 : 0);
             int vis = m_sessUi == SESS_DROPDOWN
                           ? std::min(total, 7)
-                          : sessStartupVisible(scale());
+                          : m_sessUi == SESS_RANKING
+                                ? sessRankingVisible(scale())
+                                : sessStartupVisible(scale());
             int maxScroll = std::max(0, total - vis);
             m_sessScroll = std::clamp(m_sessScroll + (delta < 0 ? 1 : -1),
                                       0, maxScroll);
@@ -3010,6 +3473,7 @@ private:
     int m_activeSession = -1; // -1 = Free (counts nothing)
     bool m_sessionAsk = true; // startup modal on launch
     qint64 m_sessLastMs = 0;
+    qint64 m_sessUiTickMs = 0; // last live-seconds repaint
     bool m_sessCounting = false;
     int m_sessUi = SESS_NONE;
     int m_sessReturnUi = SESS_NONE;
@@ -3028,6 +3492,7 @@ private:
     QSize m_bgSize;
     bool m_bgDark = true;
     qreal m_bgScale = 0;
+    qreal m_bgSuperSample = 0;
     int m_transFrom = -1;
     qint64 m_transStartMs = 0;
     qreal m_transFrozen = -1; // >=0: frozen progress (screenshot checks)
@@ -3051,7 +3516,7 @@ int main(int argc, char* argv[]) {
     QApplication::setApplicationName(QStringLiteral("study-timer"));
     QApplication::setApplicationDisplayName(QStringLiteral("Study Timer"));
     QApplication::setOrganizationName(QStringLiteral("Felpscripter"));
-    QApplication::setApplicationVersion(QStringLiteral("1.7.0"));
+    QApplication::setApplicationVersion(QStringLiteral("1.7.1"));
 
     QStringList args = app.arguments();
     int testIdx = args.indexOf(QStringLiteral("--test-sessions"));
@@ -3082,12 +3547,22 @@ int main(int argc, char* argv[]) {
         } else if (args[shotIdx + 1].startsWith(QStringLiteral("sessions"))) {
             if (args[shotIdx + 1].endsWith("-light")) w.setDemoLight();
             w.setDemoSessions();
+        } else if (args[shotIdx + 1].startsWith(
+                       QStringLiteral("ranking-empty"))) {
+            w.setDemoRankingEmpty();
+        } else if (args[shotIdx + 1].startsWith(QStringLiteral("ranking"))) {
+            if (args[shotIdx + 1].endsWith("-light")) w.setDemoLight();
+            w.setDemoRanking();
+        } else if (args[shotIdx + 1].startsWith(QStringLiteral("help"))) {
+            w.setDemoHelp();
         } else {
             w.setDemoMode(args[shotIdx + 1].startsWith("timer") ? MODE_TIMER
                           : args[shotIdx + 1].startsWith("pomodoro")
                               ? MODE_POMODORO : MODE_STOPWATCH);
             if (args[shotIdx + 1].endsWith("-light")) w.setDemoLight();
         }
+        if (args[shotIdx + 1].contains(QStringLiteral("-pt")))
+            w.setDemoPt();
         if (shotIdx + 3 < args.size()) {
             QStringList wh = args[shotIdx + 3].split('x');
             if (wh.size() == 2) w.resize(wh[0].toInt(), wh[1].toInt());
