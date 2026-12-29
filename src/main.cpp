@@ -111,7 +111,7 @@ static int g_memW = 0, g_memH = 0;
 enum BtnId {
     BTN_NONE = 0, BTN_THEME, BTN_PIN, BTN_MIN, BTN_CLOSE,
     BTN_LAP, BTN_MAIN, BTN_RESTART, BTN_RESET, BTN_EXPORT, BTN_COPY,
-    BTN_CLEAR_LAPS, BTN_FULL, BTN_GITHUB,
+    BTN_CLEAR_LAPS, BTN_MAX, BTN_GITHUB,
     BTN_MODE_SW, BTN_MODE_TIMER, BTN_ALARM_TOGGLE, BTN_TEST_SOUND,
     BTN_FIELD_H, BTN_FIELD_M, BTN_FIELD_S, BTN_HELP, BTN_HELP_CLOSE, BTN_LANG,
     BTN_MODE_POMO, BTN_SKIP, BTN_POMO_FIELD_FOCUS, BTN_POMO_FIELD_BREAK,
@@ -413,7 +413,7 @@ static void LoadState() {
 // ---------------------------------------------------------------- layout ---
 struct Layout {
     float w, h, pad, titleH;
-    RectF themeBtn, pinBtn, fullBtn, minBtn, closeBtn;
+    RectF themeBtn, pinBtn, maxBtn, minBtn, closeBtn;
     RectF githubLink;
     RectF modeSeg, modeSwBtn, modeTimerBtn, modePomoBtn;
     RectF fieldRect[3];
@@ -432,8 +432,8 @@ static Layout ComputeLayout(float w, float h) {
     float btnY = 10 * s, btnH = 28 * s;
     // ordem da direita: fechar, maximizar, minimizar, pin
     L.closeBtn = RectF(w - 12 * s - 32 * s, btnY, 32 * s, btnH);
-    L.fullBtn = RectF(L.closeBtn.X - 4 * s - 32 * s, btnY, 32 * s, btnH);
-    L.minBtn = RectF(L.fullBtn.X - 4 * s - 32 * s, btnY, 32 * s, btnH);
+    L.maxBtn = RectF(L.closeBtn.X - 4 * s - 32 * s, btnY, 32 * s, btnH);
+    L.minBtn = RectF(L.maxBtn.X - 4 * s - 32 * s, btnY, 32 * s, btnH);
     L.pinBtn = RectF(L.minBtn.X - 4 * s - 32 * s, btnY, 32 * s, btnH);
     L.themeBtn = RectF(L.pinBtn.X - 8 * s - 44 * s, btnY, 44 * s, btnH);
     L.helpBtn = RectF(L.themeBtn.X - 4 * s - 54 * s, btnY, 54 * s, btnH);
@@ -539,7 +539,7 @@ static int HitButton(const Layout& L, float x, float y) {
     if (Inside(L.helpBtn, x, y)) return BTN_HELP;
     if (Inside(L.langBtn, x, y)) return BTN_LANG;
     if (Inside(L.minBtn, x, y)) return BTN_MIN;
-    if (Inside(L.fullBtn, x, y)) return BTN_FULL;
+    if (Inside(L.maxBtn, x, y)) return BTN_MAX;
     if (Inside(L.pinBtn, x, y)) return BTN_PIN;
     if (Inside(L.themeBtn, x, y)) return BTN_THEME;
     if (Inside(L.modeSwBtn, x, y)) return BTN_MODE_SW;
@@ -1018,11 +1018,11 @@ static void Paint(HWND hwnd) {
             if (g_dark) DrawSun(g, cx, cy, 8 * s, pal.text);
             else DrawMoon(g, cx, cy, 8 * s, pal.text, hov ? pal.hoverBg : pal.surface);
         }
-        // pin / minimizar / fechar
+        // pin / minimizar / maximizar-restaurar / fechar
         {
             struct IconBtn { RectF r; int id; };
             IconBtn icons[4] = {{L.pinBtn, BTN_PIN}, {L.minBtn, BTN_MIN},
-                                {L.fullBtn, BTN_FULL}, {L.closeBtn, BTN_CLOSE}};
+                                {L.maxBtn, BTN_MAX}, {L.closeBtn, BTN_CLOSE}};
             for (auto& ib : icons) {
                 bool hov = g_hoverBtn == ib.id;
                 if (hov) {
@@ -1033,20 +1033,20 @@ static void Paint(HWND hwnd) {
                 Color fg = (hov && ib.id == BTN_CLOSE) ? Color(255, 255, 255, 255) : pal.secondary;
                 if (ib.id == BTN_PIN) {
                     DrawPin(g, cx, cy, s, g_alwaysTop ? pal.text : fg, g_alwaysTop);
-                } else if (ib.id == BTN_FULL) {
-                    // cantos de expandir / recolher
+                } else if (ib.id == BTN_MAX) {
+                    // maximizar: quadrado unico; restaurar: quadrados sobrepostos
                     Pen pen(fg, 1.6f * s);
-                    pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
                     pen.SetLineJoin(LineJoinRound);
-                    float a = 6.5f * s, b = 2.5f * s;
-                    float in = g_fullscreen ? 2.0f * s : 0.0f;
-                    PointF corners[4][3] = {
-                        {PointF(cx - a, cy - b - in), PointF(cx - a, cy - a), PointF(cx - b - in, cy - a)},
-                        {PointF(cx + b + in, cy - a), PointF(cx + a, cy - a), PointF(cx + a, cy - b - in)},
-                        {PointF(cx + a, cy + b + in), PointF(cx + a, cy + a), PointF(cx + b + in, cy + a)},
-                        {PointF(cx - b - in, cy + a), PointF(cx - a, cy + a), PointF(cx - a, cy + b + in)}
-                    };
-                    for (auto& corner : corners) g.DrawLines(&pen, corner, 3);
+                    if (g_fullscreen || IsZoomed(g_hwnd)) {
+                        float q = 9.0f * s;
+                        g.DrawRectangle(&pen, cx - 2.5f * s, cy - 6.5f * s, q, q);
+                        SolidBrush fill(hov ? pal.hoverBg : pal.bg);
+                        g.FillRectangle(&fill, cx - 6.5f * s, cy - 2.5f * s, q, q);
+                        g.DrawRectangle(&pen, cx - 6.5f * s, cy - 2.5f * s, q, q);
+                    } else {
+                        g.DrawRectangle(&pen, cx - 5.5f * s, cy - 5.5f * s,
+                                        11.0f * s, 11.0f * s);
+                    }
                 } else if (ib.id == BTN_MIN) {
                     Pen pen(fg, 1.6f * s);
                     pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
@@ -2158,6 +2158,12 @@ static void ToggleFullscreen() {
     SaveState();
     InvalidateRect(g_hwnd, nullptr, FALSE);
 }
+static void ToggleMaximize() {
+    if (g_fullscreen) { ToggleFullscreen(); return; }
+    ShowWindow(g_hwnd, IsZoomed(g_hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+    SaveState();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
 static void DoButton(int id) {
     switch (id) {
         case BTN_HELP:
@@ -2219,7 +2225,7 @@ static void DoButton(int id) {
             g_alwaysTop = !g_alwaysTop; ApplyAlwaysTop(); SaveState();
             InvalidateRect(g_hwnd, nullptr, FALSE);
             break;
-        case BTN_FULL: ToggleFullscreen(); break;
+        case BTN_MAX: ToggleMaximize(); break;
         case BTN_GITHUB:
             ShellExecuteW(g_hwnd, L"open", L"https://github.com/Felpscripter",
                           nullptr, nullptr, SW_SHOWNORMAL);

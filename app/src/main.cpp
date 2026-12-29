@@ -1,4 +1,4 @@
-// Study Timer - cross-platform (Qt 6 Widgets), version 1.6.3
+// Study Timer - cross-platform (Qt 6 Widgets), version 1.6.4
 // Stopwatch + countdown timer + Pomodoro by Luiz Felipe Ribeiro (@Felpscripter).
 // Minimalist monochrome design, light/dark themes, English/Portuguese.
 // State is saved on disk so closing the app never loses time, laps or theme.
@@ -115,7 +115,7 @@ static QByteArray BuildAlarmWav() {
 }
 
 enum BtnId {
-    BTN_NONE = 0, BTN_THEME, BTN_PIN, BTN_FULL, BTN_LAP, BTN_MAIN,
+    BTN_NONE = 0, BTN_THEME, BTN_PIN, BTN_MAX, BTN_LAP, BTN_MAIN,
     BTN_RESTART, BTN_RESET, BTN_EXPORT, BTN_COPY, BTN_CLEAR_LAPS,
     BTN_GITHUB, BTN_MODE_SW, BTN_MODE_TIMER, BTN_ALARM_TOGGLE,
     BTN_TEST_SOUND, BTN_FIELD_H, BTN_FIELD_M, BTN_FIELD_S,
@@ -128,7 +128,7 @@ enum PomoPhase { PHASE_FOCUS = 0, PHASE_BREAK = 1, PHASE_LONG_BREAK = 2 };
 
 struct Layout {
     qreal pad, titleH;
-    QRectF themeBtn, pinBtn, minBtn, fullBtn, closeBtn, helpBtn, langBtn, githubLink;
+    QRectF themeBtn, pinBtn, minBtn, maxBtn, closeBtn, helpBtn, langBtn, githubLink;
     QRectF modeSeg, modeSwBtn, modeTimerBtn, modePomoBtn, ring;
     QRectF lapBtn, mainBtn, restartBtn, skipBtn;
     QRectF resetLink, copyLink, exportLink;
@@ -251,6 +251,7 @@ public:
         return double(t.elapsed()) / frames;
     }
     void setDemoLight() { m_dark = false; update(); }
+    void setDemoMaximized() { m_demoMaximized = true; update(); }
     void setDemoPomoInfo(bool pt) {
         m_mode = MODE_POMODORO; m_pt = pt; m_pomoInfoOpen = true; update();
     }
@@ -279,8 +280,8 @@ protected:
         qreal btnY = 10 * s, btnH = 28 * s;
         // order from the right: close, maximize, minimize, pin
         L.closeBtn = QRectF(w - 12 * s - 32 * s, btnY, 32 * s, btnH);
-        L.fullBtn  = QRectF(L.closeBtn.x() - 4 * s - 32 * s, btnY, 32 * s, btnH);
-        L.minBtn   = QRectF(L.fullBtn.x() - 4 * s - 32 * s, btnY, 32 * s, btnH);
+        L.maxBtn  = QRectF(L.closeBtn.x() - 4 * s - 32 * s, btnY, 32 * s, btnH);
+        L.minBtn   = QRectF(L.maxBtn.x() - 4 * s - 32 * s, btnY, 32 * s, btnH);
         L.pinBtn   = QRectF(L.minBtn.x() - 4 * s - 32 * s, btnY, 32 * s, btnH);
         L.themeBtn = QRectF(L.pinBtn.x() - 8 * s - 44 * s, btnY, 44 * s, btnH);
         L.helpBtn  = QRectF(L.themeBtn.x() - 4 * s - 54 * s, btnY, 54 * s, btnH);
@@ -379,7 +380,7 @@ protected:
         if (in(L.helpBtn)) return BTN_HELP;
         if (in(L.langBtn)) return BTN_LANG;
         if (in(L.closeBtn)) return BTN_CLOSE;
-        if (in(L.fullBtn)) return BTN_FULL;
+        if (in(L.maxBtn)) return BTN_MAX;
         if (in(L.minBtn)) return BTN_MIN;
         if (in(L.pinBtn)) return BTN_PIN;
         if (in(L.themeBtn)) return BTN_THEME;
@@ -661,7 +662,7 @@ protected:
                 g.drawEllipse(c + QPointF(r * 0.55, -r * 0.25), r * 0.75, r * 0.75);
             }
         }
-        // pin + fullscreen icons
+        // pin + minimize/maximize/close icons
         auto iconBtn = [&](const QRectF& r, int id) {
             if (m_hover == id)
                 fillRound(g, r, 7 * s,
@@ -692,21 +693,24 @@ protected:
                 qreal a = 5.5 * s;
                 g.drawLine(c + QPointF(-a, -a), c + QPointF(a, a));
                 g.drawLine(c + QPointF(a, -a), c + QPointF(-a, a));
-            } else {
+            } else { // maximize: single square; restore: overlapping squares
                 g.setPen(pen); g.setBrush(Qt::NoBrush);
-                qreal a = 6.5 * s, b = 2.5 * s, in = isFullScreen() ? 2 * s : 0;
-                const QPointF corners[4][3] = {
-                    {c + QPointF(-a, -b - in), c + QPointF(-a, -a), c + QPointF(-b - in, -a)},
-                    {c + QPointF(b + in, -a), c + QPointF(a, -a), c + QPointF(a, -b - in)},
-                    {c + QPointF(a, b + in), c + QPointF(a, a), c + QPointF(b + in, a)},
-                    {c + QPointF(-b - in, a), c + QPointF(-a, a), c + QPointF(-a, b + in)},
-                };
-                for (auto& corner : corners) g.drawPolyline(corner, 3);
+                if (isFullScreen() || isMaximized() || m_demoMaximized) {
+                    qreal q = 9 * s;
+                    g.drawRect(QRectF(c + QPointF(-2.5 * s, -6.5 * s),
+                                      QSizeF(q, q)));
+                    g.setBrush(m_hover == id ? pal.hoverBg : pal.bg);
+                    g.drawRect(QRectF(c + QPointF(-6.5 * s, -2.5 * s),
+                                      QSizeF(q, q)));
+                } else {
+                    g.drawRect(QRectF(c + QPointF(-5.5 * s, -5.5 * s),
+                                      QSizeF(11 * s, 11 * s)));
+                }
             }
         };
         iconBtn(L.pinBtn, BTN_PIN);
         iconBtn(L.minBtn, BTN_MIN);
-        iconBtn(L.fullBtn, BTN_FULL);
+        iconBtn(L.maxBtn, BTN_MAX);
         iconBtn(L.closeBtn, BTN_CLOSE);
 
         // mode selector
@@ -1832,6 +1836,13 @@ protected:
         saveState();
         update();
     }
+    void toggleMaximize() {
+        if (isFullScreen()) { toggleFullscreen(); return; }
+        if (isMaximized()) showNormal();
+        else showMaximized();
+        saveState();
+        update();
+    }
     void doButton(int id) {
         switch (id) {
             case BTN_HELP: m_helpOpen = !m_helpOpen; update(); break;
@@ -1878,7 +1889,7 @@ protected:
                 break;
             }
             case BTN_MIN: showMinimized(); break;
-            case BTN_FULL: toggleFullscreen(); break;
+            case BTN_MAX: toggleMaximize(); break;
             case BTN_CLOSE: close(); break;
             case BTN_GITHUB:
                 QDesktopServices::openUrl(
@@ -2071,6 +2082,7 @@ private:
     int m_hover = BTN_NONE, m_pressed = BTN_NONE;
     QSize m_savedSize, m_preFullSize;
     bool m_preFullMaximized = false;
+    bool m_demoMaximized = false; // screenshot checks only
     bool m_hasSavedSize = false;
     QPixmap m_bgCache;
     QSize m_bgSize;
@@ -2099,7 +2111,7 @@ int main(int argc, char* argv[]) {
     QApplication::setApplicationName(QStringLiteral("study-timer"));
     QApplication::setApplicationDisplayName(QStringLiteral("Study Timer"));
     QApplication::setOrganizationName(QStringLiteral("Felpscripter"));
-    QApplication::setApplicationVersion(QStringLiteral("1.6.3"));
+    QApplication::setApplicationVersion(QStringLiteral("1.6.4"));
 
     QStringList args = app.arguments();
     if (args.contains(QStringLiteral("--bench-transition"))) {
@@ -2129,6 +2141,9 @@ int main(int argc, char* argv[]) {
         app.processEvents();
         if (args[shotIdx + 1] == QStringLiteral("transition")) {
             w.setDemoTransition();
+            app.processEvents();
+        } else if (args[shotIdx + 1] == QStringLiteral("maximized")) {
+            w.setDemoMaximized();
             app.processEvents();
         } else if (args[shotIdx + 1] == QStringLiteral("hover")) {
             w.setDemoHover();
