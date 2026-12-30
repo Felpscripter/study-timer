@@ -26,12 +26,12 @@ BrandingText "© Luiz Felipe Ribeiro"
 
 !insertmacro MUI_LANGUAGE "English"
 
-VIProductVersion "1.9.1.0"
+VIProductVersion "1.10.0.0"
 VIAddVersionKey "ProductName" "Study Timer"
 VIAddVersionKey "FileDescription" "Study Timer installer"
 VIAddVersionKey "CompanyName" "Luiz Felipe Ribeiro"
 VIAddVersionKey "LegalCopyright" "© Luiz Felipe Ribeiro"
-VIAddVersionKey "FileVersion" "1.9.1.0"
+VIAddVersionKey "FileVersion" "1.10.0.0"
 
 Section "Study Timer" SecMain
   SetOutPath "$INSTDIR"
@@ -46,7 +46,7 @@ Section "Study Timer" SecMain
   WriteRegStr HKCU "Software\StudyTimer" "InstallDir" "$INSTDIR"
 
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\StudyTimer" "DisplayName" "Study Timer"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\StudyTimer" "DisplayVersion" "1.9.1"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\StudyTimer" "DisplayVersion" "1.10.0"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\StudyTimer" "Publisher" "Luiz Felipe Ribeiro"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\StudyTimer" "DisplayIcon" "$INSTDIR\StudyTimer.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\StudyTimer" "UninstallString" "$INSTDIR\Uninstall.exe"

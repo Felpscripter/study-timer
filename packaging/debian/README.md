@@ -6,12 +6,22 @@ Build the `.deb` from the repository root:
 packaging/debian/build-deb.sh
 ```
 
-This produces `dist/study-timer_1.9.1_amd64.deb`.
+This produces `dist/study-timer_1.10.0_amd64.deb`. The package is built
+on Ubuntu 22.04 (Qt 6.2, glibc 2.35) and installs on Ubuntu 22.04 and
+newer, including 24.04 and 26.04.
 
-Install it on Ubuntu 24.04 or newer:
+The Qt 6 dependencies come from the **universe** repository, which must
+be enabled:
 
 ```sh
-sudo apt install ./dist/study-timer_1.9.1_amd64.deb
+sudo add-apt-repository universe
+sudo apt update
+```
+
+Install it with:
+
+```sh
+sudo apt install ./dist/study-timer_1.10.0_amd64.deb
 ```
 
 Then launch **Study Timer** from the applications menu, or run
