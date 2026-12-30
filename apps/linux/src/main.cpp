@@ -437,7 +437,8 @@ public:
         return ok;
     }
     void setDemoSessionInfo() {
-        m_sessReturnUi = SESS_NONE; m_sessUi = SESS_INFO; update();
+        m_sessReturnUi = SESS_NONE; m_sessUi = SESS_INFO;
+        m_infoScroll = 0; update();
     }
     void setDemoPt() { m_lang = 1; update(); }
 
@@ -1002,9 +1003,7 @@ protected:
         L.pomoInfoLink = QRectF((w - 30 * s) / 2,
                                 L.pomoFieldRect[0].bottom() + 32 * s,
                                 30 * s, 30 * s);
-        qreal infoW = std::min(392 * s, w - 40 * s);
-        qreal infoH = std::min(470 * s, h - 40 * s);
-        L.pomoInfoCard = QRectF((w - infoW) / 2, (h - infoH) / 2, infoW, infoH);
+        L.pomoInfoCard = pomoInfoCardRect(s);
         L.pomoInfoCloseBtn = QRectF(L.pomoInfoCard.right() - 44 * s,
                                     L.pomoInfoCard.y() + 10 * s, 34 * s, 30 * s);
 
@@ -2665,46 +2664,36 @@ protected:
         g.setPen(QPen(pal.secondary, 1.6 * s, Qt::SolidLine, Qt::RoundCap));
         g.drawLine(c + QPointF(-5, -5) * s, c + QPointF(5, 5) * s);
         g.drawLine(c + QPointF(5, -5) * s, c + QPointF(-5, 5) * s);
-        y += 46 * s;
-        auto bullet = [&](const QString& text) {
+        qreal contentH = pomoInfoContentH(L.pomoInfoCard.width(), s);
+        qreal maxScroll = std::max(qreal(0),
+                                   contentH - L.pomoInfoCard.height());
+        m_pomoInfoScroll = std::clamp(m_pomoInfoScroll, qreal(0), maxScroll);
+        y += 46 * s - m_pomoInfoScroll;
+        g.save();
+        g.setClipRect(QRectF(L.pomoInfoCard.x() + 4 * s,
+                             L.pomoInfoCard.y() + 52 * s,
+                             L.pomoInfoCard.width() - 8 * s,
+                             L.pomoInfoCard.height() - 64 * s));
+        for (const auto& item : pomoInfoItems()) {
+            if (item.first == 1) {
+                y += 6 * s;
+                textIn(g, item.second, titleFont(11.5 * s), pal.tertiary,
+                       QRectF(hx, y, hw, 20 * s), Qt::AlignLeft);
+                y += 28 * s;
+                continue;
+            }
             g.setPen(Qt::NoPen); g.setBrush(pal.text);
             g.drawEllipse(QPointF(hx + 3 * s, y + 8 * s), 2.2 * s, 2.2 * s);
-            QRectF r(hx + 16 * s, y, hw - 16 * s, 200 * s);
+            QRectF r(hx + 16 * s, y, hw - 16 * s, 10000 * s);
             QRectF used = QFontMetricsF(fRow, g.device()).boundingRect(
-                r, Qt::AlignLeft | Qt::TextWordWrap, text);
+                r, Qt::AlignLeft | Qt::TextWordWrap, item.second);
             g.setFont(fRow); g.setPen(pal.secondary);
-            g.drawText(r, Qt::AlignLeft | Qt::TextWordWrap, text);
+            g.drawText(r, Qt::AlignLeft | Qt::TextWordWrap, item.second);
             y += used.height() + 10 * s;
-        };
-        bullet(T("Work in focused blocks: 25 minutes of full focus, then a "
-                 "5-minute break.",
-                 "Trabalhe em blocos de foco: 25 minutos de concentração "
-                 "total, depois 5 minutos de pausa."));
-        bullet(T("After 4 blocks, take a longer break (15 minutes).",
-                 "Depois de 4 blocos, faça uma pausa maior (15 minutos)."));
-        y += 6 * s;
-        textIn(g, T("HOW TO MAKE IT WORK", "COMO FAZER FUNCIONAR"),
-               titleFont(11.5 * s),
-               pal.tertiary, QRectF(hx, y, hw, 20 * s), Qt::AlignLeft);
-        y += 28 * s;
-        bullet(T("Pick one task before starting; write it down.",
-                 "Escolha uma tarefa antes de começar; anote ela."));
-        bullet(T("During focus, no phone, no tabs, no quick checks. Note "
-                 "distractions on paper and return.",
-                 "No foco, sem celular, sem abas, sem \"só uma olhadinha\". "
-                 "Anote a distração no papel e volte."));
-        bullet(T("On the break, actually rest: stand up, water, look away "
-                 "from the screen.",
-                 "Na pausa, descanse de verdade: levante, beba água, olhe "
-                 "pra longe da tela."));
-        bullet(T("If you finish early, review or plan the next block instead "
-                 "of stopping.",
-                 "Se terminar antes, revise ou planeje o próximo bloco em "
-                 "vez de parar."));
-        bullet(T("Adjust the times to your rhythm: 25/5 is a starting point, "
-                 "not a rule.",
-                 "Ajuste os tempos ao seu ritmo: 25/5 é ponto de partida, "
-                 "não regra."));
+        }
+        g.restore();
+        drawInfoScrollbar(g, L.pomoInfoCard, s, pal, contentH,
+                          m_pomoInfoScroll);
     }
 
     QString soundName(int id) const {
@@ -3006,6 +2995,107 @@ protected:
         qreal cw = std::min(wMax * s, width() - 40 * s);
         qreal ch = std::min(hgt * s, height() - 40 * s);
         return QRectF((width() - cw) / 2, (height() - ch) / 2, cw, ch);
+    }
+
+    std::vector<QString> sessInfoBullets() const {
+        return {
+            T("Sessions organize your study time by subject, like "
+              "Mathematics or Biology.",
+              "As sessões organizam seu tempo de estudo por matéria, "
+              "como Matemática ou Biologia."),
+            T("With a session selected, all study time counts for it: "
+              "stopwatch, timer and Pomodoro focus.",
+              "Com uma sessão selecionada, todo o tempo de estudo "
+              "conta para ela: cronômetro, temporizador e foco do "
+              "Pomodoro."),
+            T("In Free mode nothing is counted.",
+              "No modo Livre nada é contabilizado."),
+            T("Switch sessions anytime in the pill above the modes.",
+              "Troque de sessão quando quiser no botão acima dos "
+              "modos."),
+            T("The trophy button opens the ranking: total time, "
+              "today's time and starts (how many times you pressed "
+              "Start) for each session. Export there saves the "
+              "sessions as CSV.",
+              "O botão de troféu abre o ranking: tempo total, "
+              "tempo de hoje e inícios (quantas vezes você "
+              "pressionou Iniciar) de cada sessão. Exportar lá "
+              "salva as sessões em CSV."),
+            T("Session time is not cleared when you reset the "
+              "clock. The only way to clear it is by deleting "
+              "the type.",
+              "O tempo da sessão não é apagado ao zerar o "
+              "relógio. A única forma de zerar é excluindo o "
+              "tipo.")};
+    }
+    std::vector<std::pair<int, QString>> pomoInfoItems() const {
+        return {
+            {0, T("Work in focused blocks: 25 minutes of full focus, then a "
+                  "5-minute break.",
+                  "Trabalhe em blocos de foco: 25 minutos de concentração "
+                  "total, depois 5 minutos de pausa.")},
+            {0, T("After 4 blocks, take a longer break (15 minutes).",
+                  "Depois de 4 blocos, faça uma pausa maior (15 minutos).")},
+            {1, T("HOW TO MAKE IT WORK", "COMO FAZER FUNCIONAR")},
+            {0, T("Pick one task before starting; write it down.",
+                  "Escolha uma tarefa antes de começar; anote ela.")},
+            {0, T("During focus, no phone, no tabs, no quick checks. Note "
+                  "distractions on paper and return.",
+                  "No foco, sem celular, sem abas, sem \"só uma olhadinha\". "
+                  "Anote a distração no papel e volte.")},
+            {0, T("On the break, actually rest: stand up, water, look away "
+                  "from the screen.",
+                  "Na pausa, descanse de verdade: levante, beba água, olhe "
+                  "pra longe da tela.")},
+            {0, T("If you finish early, review or plan the next block instead "
+                  "of stopping.",
+                  "Se terminar antes, revise ou planeje o próximo bloco em "
+                  "vez de parar.")},
+            {0, T("Adjust the times to your rhythm: 25/5 is a starting point, "
+                  "not a rule.",
+                  "Ajuste os tempos ao seu ritmo: 25/5 é ponto de partida, "
+                  "não regra.")}};
+    }
+    qreal wrappedH(const QString& text, qreal textW, qreal s) const {
+        QRectF r(0, 0, textW, 10000 * s);
+        return QFontMetricsF(font(13.5 * s, false)).boundingRect(
+                   r, Qt::AlignLeft | Qt::TextWordWrap, text).height();
+    }
+    qreal sessInfoContentH(qreal cardW, qreal s) const {
+        qreal h = 62 * s + 24 * s;
+        for (const QString& b : sessInfoBullets())
+            h += wrappedH(b, cardW - 64 * s, s) + 12 * s;
+        return h - 12 * s;
+    }
+    QRectF sessInfoCardRect(qreal s) const {
+        qreal cw = std::min({400 * s, width() * 0.90, width() - 32 * s});
+        qreal ch = std::min(sessInfoContentH(cw, s), height() * 0.90);
+        return QRectF((width() - cw) / 2, (height() - ch) / 2, cw, ch);
+    }
+    qreal pomoInfoContentH(qreal cardW, qreal s) const {
+        qreal h = 62 * s + 24 * s;
+        for (const auto& item : pomoInfoItems()) {
+            if (item.first == 1) h += 6 * s + 28 * s;
+            else h += wrappedH(item.second, cardW - 64 * s, s) + 10 * s;
+        }
+        return h - 10 * s;
+    }
+    QRectF pomoInfoCardRect(qreal s) const {
+        qreal cw = std::min({392 * s, width() * 0.90, width() - 32 * s});
+        qreal ch = std::min(pomoInfoContentH(cw, s), height() * 0.90);
+        return QRectF((width() - cw) / 2, (height() - ch) / 2, cw, ch);
+    }
+    void drawInfoScrollbar(QPainter& g, const QRectF& card, qreal s,
+                           const Palette& pal, qreal contentH,
+                           qreal scroll) const {
+        qreal maxScroll = contentH - card.height();
+        if (maxScroll <= 0) return;
+        qreal trackH = card.height() - 76 * s;
+        qreal thumbH = std::max(28 * s, trackH * card.height() / contentH);
+        qreal thumbY = card.y() + 58 * s +
+                       (trackH - thumbH) * (scroll / maxScroll);
+        fillRound(g, QRectF(card.right() - 10 * s, thumbY, 3.5 * s, thumbH),
+                  1.75 * s, pal.border);
     }
 
     static qreal sessRankingScale(qreal s) {
@@ -4178,7 +4268,7 @@ protected:
             return;
         }
         if (m_sessUi == SESS_INFO) {
-            QRectF card = sessCardRect(400, 392, s);
+            QRectF card = sessInfoCardRect(s);
             fillRound(g, card, 16 * s, pal.surface);
             strokeRound(g, card, 16 * s, pal.border);
             qreal hx = card.x() + 24 * s, hw = card.width() - 48 * s;
@@ -4194,45 +4284,27 @@ protected:
             g.setPen(QPen(pal.secondary, 1.6 * s, Qt::SolidLine, Qt::RoundCap));
             g.drawLine(c + QPointF(-5, -5) * s, c + QPointF(5, 5) * s);
             g.drawLine(c + QPointF(5, -5) * s, c + QPointF(-5, 5) * s);
-            qreal y = card.y() + 62 * s;
-            auto bullet = [&](const QString& text) {
+            qreal contentH = sessInfoContentH(card.width(), s);
+            qreal maxScroll = std::max(qreal(0), contentH - card.height());
+            m_infoScroll = std::clamp(m_infoScroll, qreal(0), maxScroll);
+            qreal y = card.y() + 62 * s - m_infoScroll;
+            g.save();
+            g.setClipRect(QRectF(card.x() + 4 * s, card.y() + 52 * s,
+                                 card.width() - 8 * s,
+                                 card.height() - 64 * s));
+            for (const QString& text : sessInfoBullets()) {
                 g.setPen(Qt::NoPen); g.setBrush(pal.text);
-                g.drawEllipse(QPointF(hx + 3 * s, y + 8 * s), 2.2 * s, 2.2 * s);
-                QRectF r(hx + 16 * s, y, hw - 16 * s, 200 * s);
+                g.drawEllipse(QPointF(hx + 3 * s, y + 8 * s), 2.2 * s,
+                              2.2 * s);
+                QRectF r(hx + 16 * s, y, hw - 16 * s, 10000 * s);
                 QRectF used = QFontMetricsF(fRow, g.device()).boundingRect(
                     r, Qt::AlignLeft | Qt::TextWordWrap, text);
                 g.setFont(fRow); g.setPen(pal.secondary);
                 g.drawText(r, Qt::AlignLeft | Qt::TextWordWrap, text);
                 y += used.height() + 12 * s;
-            };
-            bullet(T("Sessions organize your study time by subject, like "
-                     "Mathematics or Biology.",
-                     "As sessões organizam seu tempo de estudo por matéria, "
-                     "como Matemática ou Biologia."));
-            bullet(T("With a session selected, all study time counts for it: "
-                     "stopwatch, timer and Pomodoro focus.",
-                     "Com uma sessão selecionada, todo o tempo de estudo "
-                     "conta para ela: cronômetro, temporizador e foco do "
-                     "Pomodoro."));
-            bullet(T("In Free mode nothing is counted.",
-                     "No modo Livre nada é contabilizado."));
-            bullet(T("Switch sessions anytime in the pill above the modes.",
-                     "Troque de sessão quando quiser no botão acima dos "
-                     "modos."));
-            bullet(T("The trophy button opens the ranking: total time, "
-                     "today's time and starts (how many times you pressed "
-                     "Start) for each session. Export there saves the "
-                     "sessions as CSV.",
-                     "O botão de troféu abre o ranking: tempo total, "
-                     "tempo de hoje e inícios (quantas vezes você "
-                     "pressionou Iniciar) de cada sessão. Exportar lá "
-                     "salva as sessões em CSV."));
-            bullet(T("Session time is not cleared when you reset the "
-                     "clock. The only way to clear it is by deleting "
-                     "the type.",
-                     "O tempo da sessão não é apagado ao zerar o "
-                     "relógio. A única forma de zerar é excluindo o "
-                     "tipo."));
+            }
+            g.restore();
+            drawInfoScrollbar(g, card, s, pal, contentH, m_infoScroll);
             return;
         }
         (void)fSmallSemi;
@@ -4294,7 +4366,7 @@ protected:
             return;
         }
         if (m_sessUi == SESS_INFO) {
-            QRectF card = sessCardRect(400, 392, s);
+            QRectF card = sessInfoCardRect(s);
             if (QRectF(card.right() - 52 * s, card.y() + 14 * s, 32 * s,
                        32 * s).contains(p)) kind = 12;
             return;
@@ -4430,6 +4502,7 @@ protected:
                 if (kind == 1) { m_sessUi = SESS_NONE; }
                 else if (kind == 8) {
                     m_sessReturnUi = SESS_NONE; m_sessUi = SESS_INFO;
+                    m_infoScroll = 0;
                 }
                 else if (kind == 2) { m_sessUi = SESS_NONE; selectSession(idx); }
                 else if (kind == 3) sessOpenEdit(idx, SESS_DROPDOWN);
@@ -5678,6 +5751,7 @@ protected:
                 m_exportMenu = false; m_periodMenu = false;
                 m_sessReturnUi = SESS_NONE;
                 m_sessUi = SESS_INFO;
+                m_infoScroll = 0;
                 update();
                 break;
             case BTN_RANKING:
@@ -5690,7 +5764,7 @@ protected:
                 update();
                 break;
             case BTN_HELP: m_langMenu = false; m_helpOpen = !m_helpOpen; if (m_helpOpen) m_helpScroll = 0; update(); break;
-            case BTN_POMO_INFO: m_langMenu = false; m_pomoInfoOpen = true; update(); break;
+            case BTN_POMO_INFO: m_langMenu = false; m_pomoInfoOpen = true; m_pomoInfoScroll = 0; update(); break;
             case BTN_POMO_INFO_CLOSE: m_pomoInfoOpen = false; update(); break;
             case BTN_HELP_CLOSE: m_helpOpen = false; update(); break;
             case BTN_MODE_SW: setMode(MODE_STOPWATCH); break;
@@ -5897,7 +5971,7 @@ protected:
             sessHit(L, scale(), e->position(), kind, idx);
             if (m_sessUi == SESS_INFO && kind == 0) {
 
-                QRectF card = sessCardRect(400, 392, scale());
+                QRectF card = sessInfoCardRect(scale());
                 if (!card.contains(e->position()))
                     kind = 12;
             }
@@ -6028,8 +6102,24 @@ protected:
             }
             return;
         }
-        if (m_pomoInfoOpen || m_soundOpen) return;
+        if (m_soundOpen) return;
         int delta = e->angleDelta().y();
+        if (m_pomoInfoOpen) {
+            if (delta != 0) {
+                m_pomoInfoScroll = std::max(qreal(0), m_pomoInfoScroll +
+                    (delta < 0 ? 54 : -54) * scale());
+                update();
+            }
+            return;
+        }
+        if (m_sessUi == SESS_INFO) {
+            if (delta != 0) {
+                m_infoScroll = std::max(qreal(0), m_infoScroll +
+                    (delta < 0 ? 54 : -54) * scale());
+                update();
+            }
+            return;
+        }
         if (delta == 0) return;
         if (m_sessUi == SESS_DROPDOWN || m_sessUi == SESS_RANKING) {
             int total = m_sessUi == SESS_RANKING
@@ -6291,6 +6381,8 @@ private:
     bool m_pomoFieldFresh = true;
     bool m_helpOpen = false;
     qreal m_helpScroll = 0;
+    qreal m_infoScroll = 0;
+    qreal m_pomoInfoScroll = 0;
     bool m_pomoInfoOpen = false;
     bool m_soundOpen = false;
     int m_alarmSound = 0;

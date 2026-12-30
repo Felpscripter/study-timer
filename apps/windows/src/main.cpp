@@ -336,6 +336,8 @@ enum BtnId {
 };
 static bool g_helpOpen = false;
 static float g_helpScroll = 0;
+static float g_infoScroll = 0;
+static float g_pomoInfoScroll = 0;
 static int g_hoverBtn = BTN_NONE;
 
 static float g_btnAmt[64] = {};
@@ -1182,7 +1184,7 @@ static void SessHandleClick(int kind, int idx) {
             else if (kind == 4) { g_deleteIdx = idx; g_sessUi = SESS_DELETE; }
             else if (kind == 5) SessOpenEdit(-1, SESS_DROPDOWN);
             else if (kind == 13) { g_rankScroll = 0; g_rankingExportOpen = false; g_chartPeriodOpen = false; SessChartTipClear(); g_sessUi = SESS_RANKING; }
-            else if (kind == 8) { g_sessReturnUi = SESS_DROPDOWN; g_sessUi = SESS_INFO; }
+            else if (kind == 8) { g_sessReturnUi = SESS_DROPDOWN; g_sessUi = SESS_INFO; g_infoScroll = 0; }
             else g_sessUi = SESS_NONE;
             break;
         case SESS_EDIT:
@@ -1598,6 +1600,8 @@ struct Layout {
     RectF soundCard, soundCloseBtn, soundAlarmBtn;
     RectF soundRow[5], soundPlay[5], soundChooseBtn;
 };
+static RectF SessInfoCardRect(float s);
+static RectF PomoInfoCardRect(float s);
 static Layout ComputeLayout(float w, float h) {
     float s = g_scale;
     g_layoutW = w; g_layoutH = h;
@@ -1721,9 +1725,7 @@ static Layout ComputeLayout(float w, float h) {
         L.pomoInfoLink = RectF((w - 30 * s) / 2.0f,
                                L.pomoFieldRect[0].GetBottom() + 32 * s,
                                30 * s, 30 * s);
-        float infoW = std::min(392 * s, w - 40 * s);
-        float infoH = std::min(470 * s, h - 40 * s);
-        L.pomoInfoCard = RectF((w - infoW) / 2.0f, (h - infoH) / 2.0f, infoW, infoH);
+        L.pomoInfoCard = PomoInfoCardRect(s);
         L.pomoInfoCloseBtn = RectF(L.pomoInfoCard.GetRight() - 44 * s,
                                    L.pomoInfoCard.Y + 10 * s, 34 * s, 30 * s);
 
@@ -2078,6 +2080,106 @@ static float MeasureWrappedHeight(Graphics& g, const std::wstring& text,
     g.MeasureString(text.c_str(), -1, font, RectF(0, 0, width, 1000), &fmt,
                     &bounds);
     return bounds.Height;
+}
+
+static std::vector<std::wstring> SessInfoBullets() {
+    return {
+        T(L"Sessions organize your study time by subject, like "
+          L"Mathematics or Biology.",
+          L"As sessões organizam seu tempo de estudo por matéria, "
+          L"como Matemática ou Biologia."),
+        T(L"With a session selected, all study time counts for it: "
+          L"stopwatch, timer and Pomodoro focus.",
+          L"Com uma sessão selecionada, todo o tempo de estudo "
+          L"conta para ela: cronômetro, temporizador e foco do "
+          L"Pomodoro."),
+        T(L"In Free mode nothing is counted.",
+          L"No modo Livre nada é contabilizado."),
+        T(L"Switch sessions anytime in the pill above the modes.",
+          L"Troque de sessão quando quiser no botão acima dos modos."),
+        T(L"The trophy button next to the ? ranks sessions by "
+          L"total time, with today's time and starts (each "
+          L"Start / Resume press counts one).",
+          L"O botão de troféu ao lado do ? mostra o ranking "
+          L"por tempo total, com o tempo de hoje e os inícios "
+          L"(cada Iniciar / Continuar conta um)."),
+        T(L"Session time is not cleared when you reset the "
+          L"clock. The only way to clear it is by deleting "
+          L"the type.",
+          L"O tempo da sessão não é apagado ao zerar o "
+          L"relógio. A única forma de zerar é excluindo o "
+          L"tipo.")};
+}
+static std::vector<std::pair<int, std::wstring>> PomoInfoItems() {
+    return {
+        {0, T(L"Work in focused blocks: 25 minutes of full focus, then "
+              L"a 5-minute break.",
+              L"Trabalhe em blocos de foco: 25 minutos de concentração "
+              L"total, depois 5 minutos de pausa.")},
+        {0, T(L"After 4 blocks, take a longer break (15 minutes).",
+              L"Depois de 4 blocos, faça uma pausa maior (15 minutos).")},
+        {1, T(L"HOW TO MAKE IT WORK", L"COMO FAZER FUNCIONAR")},
+        {0, T(L"Pick one task before starting; write it down.",
+              L"Escolha uma tarefa antes de começar; anote ela.")},
+        {0, T(L"During focus, no phone, no tabs, no quick checks. Note "
+              L"distractions on paper and return.",
+              L"No foco, sem celular, sem abas, sem \"só uma olhadinha\". "
+              L"Anote a distração no papel e volte.")},
+        {0, T(L"On the break, actually rest: stand up, water, look away "
+              L"from the screen.",
+              L"Na pausa, descanse de verdade: levante, beba água, olhe "
+              L"pra longe da tela.")},
+        {0, T(L"If you finish early, review or plan the next block instead "
+              L"of stopping.",
+              L"Se terminar antes, revise ou planeje o próximo bloco em "
+              L"vez de parar.")},
+        {0, T(L"Adjust the times to your rhythm: 25/5 is a starting "
+              L"point, not a rule.",
+              L"Ajuste os tempos ao seu ritmo: 25/5 é ponto de partida, "
+              L"não regra.")}};
+}
+static float SessInfoContentH(float cardW, float s) {
+    if (!g_hwnd) return 392 * s;
+    Graphics g(g_hwnd);
+    Font* f = MakeFont(13.5f, false);
+    float h = 62 * s + 24 * s;
+    for (const std::wstring& b : SessInfoBullets())
+        h += MeasureWrappedHeight(g, b, f, cardW - 64 * s) + 12 * s;
+    return h - 12 * s;
+}
+static RectF SessInfoCardRect(float s) {
+    float cw = std::min({400 * s, g_layoutW * 0.90f, g_layoutW - 32 * s});
+    float ch = std::min(SessInfoContentH(cw, s), g_layoutH * 0.90f);
+    return RectF((g_layoutW - cw) / 2, (g_layoutH - ch) / 2, cw, ch);
+}
+static float PomoInfoContentH(float cardW, float s) {
+    if (!g_hwnd) return 470 * s;
+    Graphics g(g_hwnd);
+    Font* f = MakeFont(13.5f, false);
+    float h = 62 * s + 24 * s;
+    for (const auto& item : PomoInfoItems()) {
+        if (item.first == 1) h += 6 * s + 28 * s;
+        else h += MeasureWrappedHeight(g, item.second, f,
+                                       cardW - 64 * s) + 10 * s;
+    }
+    return h - 10 * s;
+}
+static RectF PomoInfoCardRect(float s) {
+    float cw = std::min({392 * s, g_layoutW * 0.90f, g_layoutW - 32 * s});
+    float ch = std::min(PomoInfoContentH(cw, s), g_layoutH * 0.90f);
+    return RectF((g_layoutW - cw) / 2, (g_layoutH - ch) / 2, cw, ch);
+}
+static void DrawInfoScrollbar(Graphics& g, const RectF& card, float s,
+                              const Palette& pal, float contentH,
+                              float scroll) {
+    float maxScroll = contentH - card.Height;
+    if (maxScroll <= 0) return;
+    float trackH = card.Height - 76 * s;
+    float thumbH = std::max(28 * s, trackH * card.Height / contentH);
+    float thumbY = card.Y + 58 * s +
+                   (trackH - thumbH) * (scroll / maxScroll);
+    FillRound(g, RectF(card.GetRight() - 10 * s, thumbY, 3.5f * s, thumbH),
+              1.75f * s, pal.border);
 }
 
 static void DrawSun(Graphics& g, float cx, float cy, float r, const Color& c) {
@@ -3254,7 +3356,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
         return;
     }
     if (g_sessUi == SESS_INFO) {
-        RectF card = SessCardRect(400, 392, s);
+        RectF card = SessInfoCardRect(s);
         FillRound(g, card, 16 * s, pal.surface);
         StrokeRound(g, card, 16 * s, pal.border);
         float hx = card.X + 24 * s, hw = card.Width - 48 * s;
@@ -3270,8 +3372,14 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
         pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
         g.DrawLine(&pen, cx - 5 * s, cy - 5 * s, cx + 5 * s, cy + 5 * s);
         g.DrawLine(&pen, cx + 5 * s, cy - 5 * s, cx - 5 * s, cy + 5 * s);
-        float y = card.Y + 62 * s;
-        auto bullet = [&](const std::wstring& text) {
+        float contentH = SessInfoContentH(card.Width, s);
+        float maxScroll = std::max(0.0f, contentH - card.Height);
+        g_infoScroll = std::clamp(g_infoScroll, 0.0f, maxScroll);
+        float y = card.Y + 62 * s - g_infoScroll;
+        GraphicsState clipState = g.Save();
+        g.SetClip(RectF(card.X + 4 * s, card.Y + 52 * s,
+                        card.Width - 8 * s, card.Height - 64 * s));
+        for (const std::wstring& text : SessInfoBullets()) {
             SolidBrush dotBrush(pal.text);
             float dotR = 2.2f * s;
             g.FillEllipse(&dotBrush, hx + 3 * s - dotR, y + 8 * s - dotR,
@@ -3282,32 +3390,9 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
                        RectF(hx + 16 * s, y, textW, textH + 4 * s),
                        StringAlignmentNear, StringAlignmentNear);
             y += textH + 12 * s;
-        };
-        bullet(T(L"Sessions organize your study time by subject, like "
-                 L"Mathematics or Biology.",
-                 L"As sessões organizam seu tempo de estudo por matéria, "
-                 L"como Matemática ou Biologia."));
-        bullet(T(L"With a session selected, all study time counts for it: "
-                 L"stopwatch, timer and Pomodoro focus.",
-                 L"Com uma sessão selecionada, todo o tempo de estudo "
-                 L"conta para ela: cronômetro, temporizador e foco do "
-                 L"Pomodoro."));
-        bullet(T(L"In Free mode nothing is counted.",
-                 L"No modo Livre nada é contabilizado."));
-        bullet(T(L"Switch sessions anytime in the pill above the modes.",
-                 L"Troque de sessão quando quiser no botão acima dos modos."));
-        bullet(T(L"The trophy button next to the ? ranks sessions by "
-                 L"total time, with today's time and starts (each "
-                 L"Start / Resume press counts one).",
-                 L"O botão de troféu ao lado do ? mostra o ranking "
-                 L"por tempo total, com o tempo de hoje e os inícios "
-                 L"(cada Iniciar / Continuar conta um)."));
-        bullet(T(L"Session time is not cleared when you reset the "
-                 L"clock. The only way to clear it is by deleting "
-                 L"the type.",
-                 L"O tempo da sessão não é apagado ao zerar o "
-                 L"relógio. A única forma de zerar é excluindo o "
-                 L"tipo."));
+        }
+        g.Restore(clipState);
+        DrawInfoScrollbar(g, card, s, pal, contentH, g_infoScroll);
         return;
     }
 }
@@ -3370,7 +3455,7 @@ static void SessHit(const Layout& L, float s, float x, float y, int& kind,
         return;
     }
     if (g_sessUi == SESS_INFO) {
-        RectF card = SessCardRect(400, 392, s);
+        RectF card = SessInfoCardRect(s);
         if (Inside(RectF(card.GetRight() - 52 * s, card.Y + 14 * s, 32 * s,
                          32 * s), x, y)) kind = 12;
         return;
@@ -4436,48 +4521,40 @@ static void Paint(HWND hwnd) {
                 g.DrawLine(&pen, cx - 5 * s, cy - 5 * s, cx + 5 * s, cy + 5 * s);
                 g.DrawLine(&pen, cx + 5 * s, cy - 5 * s, cx - 5 * s, cy + 5 * s);
             }
-            y += 46 * s;
-            auto bullet = [&](const std::wstring& text) {
+            float contentH = PomoInfoContentH(L.pomoInfoCard.Width, s);
+            float maxScroll = std::max(0.0f,
+                                       contentH - L.pomoInfoCard.Height);
+            g_pomoInfoScroll = std::clamp(g_pomoInfoScroll, 0.0f, maxScroll);
+            y += 46 * s - g_pomoInfoScroll;
+            GraphicsState clipState = g.Save();
+            g.SetClip(RectF(L.pomoInfoCard.X + 4 * s,
+                            L.pomoInfoCard.Y + 52 * s,
+                            L.pomoInfoCard.Width - 8 * s,
+                            L.pomoInfoCard.Height - 64 * s));
+            for (const auto& item : PomoInfoItems()) {
+                if (item.first == 1) {
+                    y += 6 * s;
+                    DrawTextIn(g, item.second, MakeFont(11.5f, true, true),
+                               pal.tertiary, RectF(hx, y, hw, 20 * s),
+                               StringAlignmentNear);
+                    y += 28 * s;
+                    continue;
+                }
                 SolidBrush dotBrush(pal.text);
                 float dotR = 2.2f * s;
-                g.FillEllipse(&dotBrush, hx + 3 * s - dotR, y + 8 * s - dotR,
-                              dotR * 2, dotR * 2);
+                g.FillEllipse(&dotBrush, hx + 3 * s - dotR,
+                              y + 8 * s - dotR, dotR * 2, dotR * 2);
                 float textW = hw - 16 * s;
-                float textH = MeasureWrappedHeight(g, text, fRow, textW);
-                DrawTextIn(g, text, fRow, pal.secondary,
+                float textH = MeasureWrappedHeight(g, item.second, fRow,
+                                                   textW);
+                DrawTextIn(g, item.second, fRow, pal.secondary,
                            RectF(hx + 16 * s, y, textW, textH + 4 * s),
                            StringAlignmentNear, StringAlignmentNear);
                 y += textH + 10 * s;
-            };
-            bullet(T(L"Work in focused blocks: 25 minutes of full focus, then "
-                     L"a 5-minute break.",
-                     L"Trabalhe em blocos de foco: 25 minutos de concentração "
-                     L"total, depois 5 minutos de pausa."));
-            bullet(T(L"After 4 blocks, take a longer break (15 minutes).",
-                     L"Depois de 4 blocos, faça uma pausa maior (15 minutos)."));
-            y += 6 * s;
-            DrawTextIn(g, T(L"HOW TO MAKE IT WORK", L"COMO FAZER FUNCIONAR"),
-                       MakeFont(11.5f, true, true), pal.tertiary,
-                       RectF(hx, y, hw, 20 * s), StringAlignmentNear);
-            y += 28 * s;
-            bullet(T(L"Pick one task before starting; write it down.",
-                     L"Escolha uma tarefa antes de começar; anote ela."));
-            bullet(T(L"During focus, no phone, no tabs, no quick checks. Note "
-                     L"distractions on paper and return.",
-                     L"No foco, sem celular, sem abas, sem \"só uma olhadinha\". "
-                     L"Anote a distração no papel e volte."));
-            bullet(T(L"On the break, actually rest: stand up, water, look away "
-                     L"from the screen.",
-                     L"Na pausa, descanse de verdade: levante, beba água, olhe "
-                     L"pra longe da tela."));
-            bullet(T(L"If you finish early, review or plan the next block "
-                     L"instead of stopping.",
-                     L"Se terminar antes, revise ou planeje o próximo bloco em "
-                     L"vez de parar."));
-            bullet(T(L"Adjust the times to your rhythm: 25/5 is a starting "
-                     L"point, not a rule.",
-                     L"Ajuste os tempos ao seu ritmo: 25/5 é ponto de partida, "
-                     L"não regra."));
+            }
+            g.Restore(clipState);
+            DrawInfoScrollbar(g, L.pomoInfoCard, s, pal, contentH,
+                              g_pomoInfoScroll);
         }
 
         if (g_soundOpen) {
@@ -5458,6 +5535,7 @@ static void DoButton(int id) {
         case BTN_SESSION_INFO:
             g_sessReturnUi = SESS_NONE;
             g_sessUi = SESS_INFO;
+            g_infoScroll = 0;
             InvalidateRect(g_hwnd, nullptr, FALSE);
             break;
         case BTN_RANKING:
@@ -5484,6 +5562,7 @@ static void DoButton(int id) {
         case BTN_SKIP: PomoSkip(); break;
         case BTN_POMO_INFO:
             g_pomoInfoOpen = true;
+            g_pomoInfoScroll = 0;
             InvalidateRect(g_hwnd, nullptr, FALSE);
             break;
         case BTN_POMO_INFO_CLOSE:
@@ -5801,7 +5880,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 int kind, idx;
                 SessHit(L, g_scale, x, y, kind, idx);
                 if (g_sessUi == SESS_INFO && kind == 0 &&
-                    !Inside(SessCardRect(400, 392, g_scale), x, y))
+                    !Inside(SessInfoCardRect(g_scale), x, y))
                     kind = 12;
                 if (g_sessUi == SESS_RANKING && kind == 0)
 
@@ -5958,8 +6037,20 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
-            if (g_pomoInfoOpen || g_soundOpen) return 0;
+            if (g_soundOpen) return 0;
             int delta = GET_WHEEL_DELTA_WPARAM(wp);
+            if (g_pomoInfoOpen) {
+                g_pomoInfoScroll = std::max(0.0f, g_pomoInfoScroll +
+                    (delta < 0 ? 54.0f : -54.0f) * g_scale);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (g_sessUi == SESS_INFO) {
+                g_infoScroll = std::max(0.0f, g_infoScroll +
+                    (delta < 0 ? 54.0f : -54.0f) * g_scale);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             if (g_sessUi == SESS_RANKING) {
                 g_rankingExportOpen = false;
                 g_chartPeriodOpen = false;
