@@ -1,4 +1,4 @@
-// Study Timer - cross-platform (Qt 6 Widgets), version 1.9.0
+// Study Timer - cross-platform (Qt 6 Widgets), version 1.9.1
 // Stopwatch + countdown timer + Pomodoro by Luiz Felipe Ribeiro (@Felpscripter).
 // Minimalist monochrome design, light/dark themes, six languages
 // (English, Portuguese, Spanish, French, German, Italian).
@@ -5677,7 +5677,7 @@ int main(int argc, char* argv[]) {
     QApplication::setApplicationName(QStringLiteral("study-timer"));
     QApplication::setApplicationDisplayName(QStringLiteral("Study Timer"));
     QApplication::setOrganizationName(QStringLiteral("Felpscripter"));
-    QApplication::setApplicationVersion(QStringLiteral("1.9.0"));
+    QApplication::setApplicationVersion(QStringLiteral("1.9.1"));
 
     QStringList args = app.arguments();
     int testIdx = args.indexOf(QStringLiteral("--test-sessions"));
