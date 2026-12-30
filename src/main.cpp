@@ -1237,9 +1237,11 @@ static Layout ComputeLayout(float w, float h) {
             L.pomoFieldRect[i] = RectF(pfx + i * (fieldW + 28 * s), fy - 22 * s,
                                        fieldW, fieldH);
         }
-        L.pomoInfoLink = RectF((w - 220 * s) / 2.0f,
-                               L.pomoFieldRect[0].GetBottom() + 52 * s,
-                               220 * s, 22 * s);
+        // compact "?" chip (same style as the session "?"), centered
+        // under the fields; opens the Pomodoro explanation modal
+        L.pomoInfoLink = RectF((w - 30 * s) / 2.0f,
+                               L.pomoFieldRect[0].GetBottom() + 48 * s,
+                               30 * s, 30 * s);
         float infoW = std::min(392 * s, w - 40 * s);
         float infoH = std::min(470 * s, h - 40 * s);
         L.pomoInfoCard = RectF((w - infoW) / 2.0f, (h - infoH) / 2.0f, infoW, infoH);
@@ -3033,17 +3035,12 @@ static void Paint(HWND hwnd) {
                              L.lapsCard.Width, 18 * s));
             {
                 bool hov = g_hoverBtn == BTN_POMO_INFO;
-                std::wstring label = T(L"What is Pomodoro?", L"O que é Pomodoro?");
-                DrawTextIn(g, label, fSmall, hov ? pal.text : pal.secondary,
-                           L.pomoInfoLink);
-                if (hov) {
-                    SizeF sz = Measure(g, label, fSmall);
-                    Pen pen(pal.text, 1.0f);
-                    float y = L.pomoInfoLink.Y + L.pomoInfoLink.Height / 2 + 9 * s;
-                    float cxLink = L.pomoInfoLink.X + L.pomoInfoLink.Width / 2;
-                    g.DrawLine(&pen, cxLink - sz.Width / 2, y,
-                               cxLink + sz.Width / 2, y);
-                }
+                RectF r = L.pomoInfoLink;
+                FillRound(g, r, r.Height / 2,
+                          hov ? pal.hoverBg : pal.surface);
+                StrokeRound(g, r, r.Height / 2, pal.border);
+                DrawTextIn(g, L"?", MakeFont(14, true),
+                           hov ? pal.text : pal.secondary, r);
             }
         } else if (g_mode == MODE_TIMER) {
             FillRound(g, L.lapsCard, 12 * s, pal.surface);

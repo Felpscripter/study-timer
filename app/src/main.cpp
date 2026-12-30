@@ -768,9 +768,11 @@ protected:
         for (int i = 0; i < 2; ++i)
             L.pomoFieldRect[i] = QRectF(pfx + i * (fieldW + 28 * s), fy - 22 * s,
                                         fieldW, fieldH);
-        L.pomoInfoLink = QRectF((w - 220 * s) / 2,
-                                L.pomoFieldRect[0].bottom() + 52 * s,
-                                220 * s, 22 * s);
+        // compact "?" chip (same style as the session "?"), centered
+        // under the fields; opens the Pomodoro explanation modal
+        L.pomoInfoLink = QRectF((w - 30 * s) / 2,
+                                L.pomoFieldRect[0].bottom() + 48 * s,
+                                30 * s, 30 * s);
         qreal infoW = std::min(392 * s, w - 40 * s);
         qreal infoH = std::min(470 * s, h - 40 * s);
         L.pomoInfoCard = QRectF((w - infoW) / 2, (h - infoH) / 2, infoW, infoH);
@@ -1650,16 +1652,12 @@ protected:
                           L.lapsCard.width(), 18 * s));
             {
                 bool hov = m_hover == BTN_POMO_INFO;
-                QString label = T("What is Pomodoro?", "O que é Pomodoro?");
-                textIn(g, label, fSmall, hov ? pal.text : pal.secondary,
-                       L.pomoInfoLink);
-                if (hov) {
-                    qreal lw = textWidth(g, label, fSmall);
-                    g.setPen(QPen(pal.text, 1));
-                    qreal y = L.pomoInfoLink.center().y() + 9 * s;
-                    g.drawLine(QPointF(L.pomoInfoLink.center().x() - lw / 2, y),
-                               QPointF(L.pomoInfoLink.center().x() + lw / 2, y));
-                }
+                QRectF r = L.pomoInfoLink;
+                fillRound(g, r, r.height() / 2,
+                          hov ? pal.hoverBg : pal.surface);
+                strokeRound(g, r, r.height() / 2, pal.border);
+                textIn(g, QStringLiteral("?"), font(13.5 * s, true),
+                       hov ? pal.text : pal.secondary, r);
             }
         } else if (m_mode == MODE_TIMER) {
             fillRound(g, L.lapsCard, 12 * s, pal.surface);
