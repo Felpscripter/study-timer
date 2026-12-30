@@ -29,6 +29,7 @@
 #include <QStandardPaths>
 #include <QPalette>
 #include <QStyleHints>
+#include <QThread>
 #include <QTimer>
 #include <QUrl>
 #include <QWheelEvent>
@@ -434,6 +435,72 @@ public:
         key(Qt::Key_V, QString(), Qt::ControlModifier);
         ok = ok && m_editText == QStringLiteral("Ma");
         qInfo("test-textinput: %s text=%s caret=%d clip=%s", ok ? "PASS" : "FAIL", qPrintable(m_editText), m_editCaret, qPrintable(QGuiApplication::clipboard()->text()));
+        return ok;
+    }
+    bool testAudio() {
+        auto pump = [](int ms) {
+            QElapsedTimer timer;
+            timer.start();
+            while (timer.elapsed() < ms) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                QThread::msleep(5);
+            }
+        };
+        QStringList plugins;
+        for (const QString& path : QCoreApplication::libraryPaths()) {
+            for (const char* name : {"libffmpegmediaplugin.so",
+                                     "libgstreamermediaplugin.so"}) {
+                QString full = path + "/multimedia/" + name;
+                if (QFileInfo::exists(full)) plugins << full;
+            }
+        }
+        qInfo("test-audio: backend=%s outputs=%lld default=%s plugins=%s",
+              qPrintable(qEnvironmentVariable("QT_MEDIA_BACKEND")),
+              (long long)QMediaDevices::audioOutputs().size(),
+              qPrintable(QMediaDevices::defaultAudioOutput().description()),
+              qPrintable(plugins.join(",")));
+        playSound(0, 1, false, true);
+        int firstStage = m_playStage;
+        pump(1500);
+        qInfo("test-audio: preview stage=%d->%d active=%d effectStatus=%d "
+              "effectPlaying=%d playerState=%d playerStatus=%d "
+              "playerError=%d path=%s",
+              firstStage, m_playStage, int(m_playActive),
+              m_effect ? int(m_effect->status()) : -1,
+              m_effect ? int(m_effect->isPlaying()) : -1,
+              m_player ? int(m_player->playbackState()) : -1,
+              m_player ? int(m_player->mediaStatus()) : -1,
+              m_player ? int(m_player->error()) : -1,
+              qPrintable(m_playPath));
+        bool wavOk = QFileInfo::exists(m_playPath) &&
+                     QFileInfo(m_playPath).size() > 100000;
+        bool chainOk = (firstStage == 0 || firstStage == 1) &&
+                       (m_playStage == 0 || m_playStage == 1 ||
+                        m_playStage == 2);
+        stopAlarmSound();
+        pump(100);
+        bool stopOk = !m_playActive && m_playStage == 2;
+        playSound(1, 2, false, false);
+        pump(900);
+        qInfo("test-audio: count2 stage=%d active=%d left=%d times=%d",
+              m_playStage, int(m_playActive), m_playLeft, m_playTimes);
+        stopAlarmSound();
+        playSound(2, 1, true, false);
+        pump(900);
+        qInfo("test-audio: loop stage=%d active=%d loop=%d",
+              m_playStage, int(m_playActive), int(m_playLoop));
+        bool loopOk = m_playLoop;
+        stopAlarmSound();
+        pump(100);
+        stopOk = stopOk && !m_playActive && !m_playLoop;
+        playSound(4, 1, false, true);
+        pump(900);
+        qInfo("test-audio: custom stage=%d active=%d custom=%d fellBack=%d",
+              m_playStage, int(m_playActive), int(m_playCustom),
+              int(m_playFellBack));
+        stopAlarmSound();
+        bool ok = wavOk && chainOk && stopOk && loopOk;
+        qInfo("test-audio: %s", ok ? "PASS" : "FAIL");
         return ok;
     }
     void setDemoSessionInfo() {
@@ -4942,29 +5009,67 @@ protected:
     }
 
     void ensurePlayer() {
+        if (!m_effectWatchdog) {
+            m_effectWatchdog = new QTimer(this);
+            m_effectWatchdog->setSingleShot(true);
+            connect(m_effectWatchdog, &QTimer::timeout, this, [this] {
+                if (!m_playActive) return;
+                if (m_playStage == 1 && m_player &&
+                    m_player->playbackState() !=
+                        QMediaPlayer::PlayingState)
+                    onPlaybackError();
+                else if (m_playStage == 0 && m_effect &&
+                         !m_effect->isPlaying()) {
+                    m_effectPending = false;
+                    m_playActive = false;
+                    m_playPreview = false;
+                    m_playLoop = false;
+                    m_playStage = 2;
+                }
+            });
+        }
         if (!m_effect) {
             m_effect = new QSoundEffect(this);
             m_effect->setVolume(0.85);
             connect(m_effect, &QSoundEffect::statusChanged, this, [this] {
-                if (m_effectPending &&
-                    m_effect->status() == QSoundEffect::Ready) {
+                if (!m_playActive || m_playStage != 0) return;
+                if (m_effect->status() == QSoundEffect::Error) {
+                    m_effectPending = false;
+                    m_playActive = false;
+                    m_playPreview = false;
+                    m_playLoop = false;
+                    m_playStage = 2;
+                } else if (m_effectPending &&
+                           m_effect->status() == QSoundEffect::Ready) {
                     m_effectPending = false;
                     m_effect->play();
                 }
             });
             connect(m_effect, &QSoundEffect::playingChanged, this, [this] {
-                if (!m_effect->isPlaying() && m_playActive && !m_playCustom &&
-                    !m_effectPending) {
+                if (m_effect->isPlaying()) {
+                    m_effectStarted = true;
+                    if (m_effectWatchdog) m_effectWatchdog->stop();
+                } else if (m_effectStarted && m_playActive &&
+                           m_playStage == 0 && !m_effectPending) {
+                    m_effectStarted = false;
                     m_playActive = false;
                     m_playPreview = false;
                     m_playLoop = false;
+                    m_playStage = 2;
                 }
             });
         }
-        if (m_player) return;
+        QAudioDevice device = QMediaDevices::defaultAudioOutput();
+        if (!device.isNull()) m_effect->setAudioDevice(device);
+        if (m_player) {
+            if (!device.isNull() && m_audioOut)
+                m_audioOut->setDevice(device);
+            return;
+        }
         m_player = new QMediaPlayer(this);
         m_audioOut = new QAudioOutput(this);
         m_audioOut->setVolume(0.9);
+        if (!device.isNull()) m_audioOut->setDevice(device);
         m_player->setAudioOutput(m_audioOut);
         connect(m_player, &QMediaPlayer::mediaStatusChanged, this,
                 [this](QMediaPlayer::MediaStatus status) {
@@ -4973,10 +5078,43 @@ protected:
                     else if (status == QMediaPlayer::InvalidMedia)
                         onPlaybackError();
                 });
+        connect(m_player, &QMediaPlayer::playbackStateChanged, this,
+                [this](QMediaPlayer::PlaybackState state) {
+                    if (state == QMediaPlayer::PlayingState &&
+                        m_effectWatchdog)
+                        m_effectWatchdog->stop();
+                });
         connect(m_player, &QMediaPlayer::errorOccurred, this,
                 [this](QMediaPlayer::Error, const QString&) {
                     onPlaybackError();
                 });
+    }
+    void fallbackToEffect() {
+        if (!m_playActive || m_playStage != 1 || m_playPath.isEmpty() ||
+            m_playTriedEffect)
+            return;
+        m_playTriedEffect = true;
+        m_playCustom = false;
+        if (m_player) m_player->stop();
+        m_playStage = 0;
+        m_effectPending = false;
+        m_effectStarted = false;
+        m_effect->stop();
+        m_effect->setLoopCount(m_playLoop ? QSoundEffect::Infinite
+                                          : m_playTimes);
+        m_effect->setSource(QUrl::fromLocalFile(m_playPath));
+        if (m_effect->status() == QSoundEffect::Ready) {
+            m_effect->play();
+        } else if (m_effect->status() == QSoundEffect::Error) {
+            m_playActive = false;
+            m_playPreview = false;
+            m_playLoop = false;
+            m_playStage = 2;
+            return;
+        } else {
+            m_effectPending = true;
+        }
+        if (m_effectWatchdog) m_effectWatchdog->start(700);
     }
     QString builtinSoundPath(int soundId) {
         QString cache = QStandardPaths::writableLocation(
@@ -4997,15 +5135,20 @@ protected:
 
     void playSound(int soundId, int times, bool loop, bool preview) {
         ensurePlayer();
+        if (m_effectWatchdog) m_effectWatchdog->stop();
         m_effectPending = false;
+        m_effectStarted = false;
+        m_playActive = false;
         m_effect->stop();
         m_player->stop();
         m_playLoop = loop;
-        m_playLeft = loop ? 0 : std::max(1, times);
+        m_playTimes = std::max(1, times);
+        m_playLeft = loop ? 0 : m_playTimes;
         m_playPreview = preview;
         m_playCustom = soundId == 4;
         m_playFellBack = false;
-        m_playActive = true;
+        m_playTriedEffect = false;
+        m_playStage = 1;
         QString path;
         if (soundId == 4 && customAvailable()) {
             path = stateDir() + "/" + m_alarmCustomFile;
@@ -5014,23 +5157,23 @@ protected:
                 m_soundNote = soundNoteTextForMissing();
                 m_playCustom = false;
                 m_playFellBack = true;
+                m_playStage = 1;
             }
             path = builtinSoundPath(std::clamp(soundId, 0, 3));
         }
-        if (m_playCustom) {
-            m_player->setSource(QUrl::fromLocalFile(path));
-            m_player->play();
-        } else {
-            m_effect->stop();
-            m_effect->setLoopCount(loop ? QSoundEffect::Infinite
-                                        : std::max(1, times));
-            m_effect->setSource(QUrl::fromLocalFile(path));
-            if (m_effect->status() == QSoundEffect::Ready) {
-                m_effectPending = false;
-                m_effect->play();
-            } else {
-                m_effectPending = true;
+        m_playPath = path;
+        m_playActive = true;
+        if (QMediaDevices::audioOutputs().isEmpty()) {
+            if (m_playCustom) {
+                m_playCustom = false;
+                m_playFellBack = true;
+                m_playPath = builtinSoundPath(0);
             }
+            fallbackToEffect();
+        } else {
+            m_player->setSource(QUrl::fromLocalFile(m_playPath));
+            m_player->play();
+            if (m_effectWatchdog) m_effectWatchdog->start(1200);
         }
         if (loop) m_alarmLimit->start(5 * 60 * 1000);
         else m_alarmLimit->stop();
@@ -5040,7 +5183,7 @@ protected:
                  "Arquivo personalizado não encontrado — usando o Clássico.");
     }
     void onPlaybackEnded() {
-        if (!m_playActive) return;
+        if (!m_playActive || m_playStage != 1) return;
         if (m_playLoop) {
             m_player->setPosition(0);
             m_player->play();
@@ -5053,12 +5196,19 @@ protected:
         }
         m_playActive = false;
         m_playPreview = false;
+        m_playStage = 2;
     }
     void onPlaybackError() {
-        if (!m_playActive) return;
-        if (!m_playCustom || m_playFellBack) {
+        if (!m_playActive || m_playStage != 1) return;
+        if (!m_playCustom) {
+            if (!m_playTriedEffect) {
+                fallbackToEffect();
+                return;
+            }
             m_playActive = false;
             m_playPreview = false;
+            m_playLoop = false;
+            m_playStage = 2;
             return;
         }
 
@@ -5078,9 +5228,12 @@ protected:
     }
     void stopAlarmSound() {
         m_effectPending = false;
+        m_effectStarted = false;
+        m_playActive = false;
+        m_playStage = 2;
+        if (m_effectWatchdog) m_effectWatchdog->stop();
         if (m_effect) m_effect->stop();
         if (m_player) m_player->stop();
-        m_playActive = false;
         m_playPreview = false;
         m_playLoop = false;
         m_playLeft = 0;
@@ -6475,17 +6628,19 @@ private:
     QMediaPlayer* m_player = nullptr;
     QAudioOutput* m_audioOut = nullptr;
     QSoundEffect* m_effect = nullptr;
-    bool m_effectPending = false;
+    QTimer* m_effectWatchdog = nullptr;
+    bool m_effectPending = false, m_effectStarted = false;
     bool m_playActive = false, m_playLoop = false, m_playPreview = false;
     bool m_playCustom = false, m_playFellBack = false;
-    int m_playLeft = 0;
+    bool m_playTriedEffect = false;
+    int m_playLeft = 0, m_playTimes = 1, m_playStage = 2;
+    QString m_playPath;
 };
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
 
-    if (qEnvironmentVariableIsEmpty("QT_MEDIA_BACKEND") &&
-        !QMediaDevices::audioOutputs().isEmpty()) {
+    if (qEnvironmentVariableIsEmpty("QT_MEDIA_BACKEND")) {
         for (const QString& path : QCoreApplication::libraryPaths()) {
             if (QFileInfo::exists(
                     path + "/multimedia/libffmpegmediaplugin.so")) {
@@ -6515,6 +6670,10 @@ int main(int argc, char* argv[]) {
         if (what == QStringLiteral("setup")) w.testSessionsSetup();
         else w.printSessions();
         return 0;
+    }
+    if (args.contains(QStringLiteral("--test-audio"))) {
+        StudyTimer w(true);
+        return w.testAudio() ? 0 : 1;
     }
     if (args.contains(QStringLiteral("--test-textinput"))) {
         StudyTimer w(true);
