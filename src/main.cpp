@@ -4868,12 +4868,21 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
         g_baseScale = g_scale;
     }
 
-    int winW = (int)(460 * g_scale), winH = (int)(700 * g_scale);
     RECT work = {0, 0, GetSystemMetrics(SM_CXSCREEN),
                  GetSystemMetrics(SM_CYSCREEN)};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    int winX = work.left + ((work.right - work.left) - winW) / 2;
-    int winY = work.top + ((work.bottom - work.top) - winH) / 2;
+    int workW = work.right - work.left, workH = work.bottom - work.top;
+    // Windowed by default, like Steam/Discord/Spotify: large horizontal
+    // margin (75% of work width, capped at 1100 logical px for ultrawide)
+    // and medium vertical margin (85% of work height, capped at 920).
+    int winW = std::min((int)(workW * 0.75f), (int)(1100 * g_scale));
+    int winH = std::min((int)(workH * 0.85f), (int)(920 * g_scale));
+    winW = std::max(winW, std::min((int)(380 * g_scale), workW));
+    winH = std::max(winH, std::min((int)(560 * g_scale), workH));
+    winW = std::min(winW, workW);
+    winH = std::min(winH, workH);
+    int winX = work.left + (workW - winW) / 2;
+    int winY = work.top + (workH - winH) / 2;
     if (g_hasSavedRect) {
         RECT virt = {GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
                      GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
@@ -4902,8 +4911,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     }
 
     ApplyAlwaysTop();
-    // opens maximized; restoring returns to the saved/default rect above
-    ShowWindow(g_hwnd, SW_SHOWMAXIMIZED);
+    // Opens windowed (saved rect if any, else the centered default
+    // above); never auto-maximizes. Maximize/restore/fullscreen unchanged.
+    ShowWindow(g_hwnd, SW_SHOWNORMAL);
     UpdateWindow(g_hwnd);
     SetFocus(g_hwnd);
     UpdateWindowTitle();

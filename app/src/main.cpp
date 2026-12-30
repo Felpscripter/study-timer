@@ -201,11 +201,22 @@ public:
 #endif
         m_pt = QLocale::system().language() == QLocale::Portuguese;
         loadState();
-        if (m_hasSavedSize) resize(m_savedSize);
-        else if (!demo) { // restore rect default: 460x700 centered
+        if (!demo) {
             QRect avail = QGuiApplication::primaryScreen()
                               ? QGuiApplication::primaryScreen()->availableGeometry()
                               : QRect(0, 0, 1280, 800);
+            if (m_hasSavedSize) {
+                resize(m_savedSize); // respect the user's own size
+            } else {
+                // Windowed by default, like Steam/Discord/Spotify: large
+                // horizontal margin (75% of work width, capped 1100 for
+                // ultrawide), medium vertical (85%, capped 920).
+                int w = qMin(qRound(avail.width() * 0.75), 1100);
+                int h = qMin(qRound(avail.height() * 0.85), 920);
+                w = qBound(qMin(380, avail.width()), w, avail.width());
+                h = qBound(qMin(560, avail.height()), h, avail.height());
+                resize(w, h);
+            }
             move(avail.center() - QPoint(width() / 2, height() / 2));
         }
         if (demo) {  // screenshot mode: dark, English, populated
@@ -4616,6 +4627,6 @@ int main(int argc, char* argv[]) {
     }
 
     StudyTimer w;
-    w.showMaximized(); // opens maximized; restore returns to saved size
+    w.show(); // opens windowed; never auto-maximizes
     return app.exec();
 }
