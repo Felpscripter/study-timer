@@ -1596,6 +1596,19 @@ static void DrawTrashIcon(Graphics& g, float cx, float cy, float s,
     PointF bin[4] = {P(-4.5f, -4), P(-3.5f, 7), P(3.5f, 7), P(4.5f, -4)};
     g.DrawPolygon(&pen, bin, 4);
 }
+// pencil (rename): diagonal body, sharpened tip at bottom-left,
+// ferrule line near the eraser end; same 1.4 line weight as the
+// trash/copy icons beside it
+static void DrawPencilIcon(Graphics& g, float cx, float cy, float s,
+                           const Color& c) {
+    Pen pen(c, 1.4f * s); StyleIconPen(pen);
+    auto P = [&](float x, float y) { return PointF(cx + x * s, cy + y * s); };
+    PointF body[5] = {P(-7, 7), P(-2.7f, 6.4f), P(4, -0.4f),
+                      P(0.4f, -4), P(-6.4f, 2.7f)};
+    g.DrawPolygon(&pen, body, 5);
+    g.DrawLine(&pen, P(-6.4f, 2.7f), P(-2.7f, 6.4f)); // tip shoulder
+    g.DrawLine(&pen, P(-1.4f, -2.3f), P(2.3f, 1.4f)); // ferrule
+}
 static void DrawPlayIcon(Graphics& g, float cx, float cy, float s,
                          const Color& c) {
     SolidBrush brush(c);
@@ -1929,17 +1942,7 @@ static void DrawSessionRow(Graphics& g, const RectF& r, int idx, bool selected,
                           7 * s, pal.surface);
         if (th) FillRound(g, RectF(tcx - 13 * s, cy - 13 * s, 26 * s, 26 * s),
                           7 * s, pal.surface);
-        {
-            Pen pen(ph ? pal.text : pal.tertiary, 1.4f * s);
-            pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
-            pen.SetLineJoin(LineJoinRound);
-            auto P = [&](float x, float y) {
-                return PointF(pcx + x * s, cy + y * s);
-            };
-            g.DrawLine(&pen, P(-6, 6), P(5, -5));
-            g.DrawLine(&pen, P(2, -7), P(7, -2));
-            g.DrawLine(&pen, P(-6, 6), P(-7, 7));
-        }
+        DrawPencilIcon(g, pcx, cy, s, ph ? pal.text : pal.tertiary);
         {
             Pen pen(th ? pal.red : pal.tertiary, 1.4f * s);
             pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);

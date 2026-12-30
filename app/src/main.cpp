@@ -2503,13 +2503,22 @@ protected:
                                         26 * s, 26 * s), 7 * s, pal.surface);
             if (th) fillRound(g, QRectF(tc.x() - 13 * s, tc.y() - 13 * s,
                                         26 * s, 26 * s), 7 * s, pal.surface);
+            // pencil (rename): diagonal body outline, pointed tip
+            // at bottom-left, eraser band across the top end
             g.save(); g.translate(pc); g.scale(s, s);
             g.setPen(QPen(ph ? pal.text : pal.tertiary, 1.4, Qt::SolidLine,
                           Qt::RoundCap, Qt::RoundJoin));
             g.setBrush(Qt::NoBrush);
-            g.drawLine(QPointF(-6, 6), QPointF(5, -5));
-            g.drawLine(QPointF(2, -7), QPointF(7, -2));
-            g.drawLine(QPointF(-6, 6), QPointF(-7, 7));
+            QPainterPath pencil;
+            pencil.moveTo(-7, 7);       // tip
+            pencil.lineTo(-0.4, 3.9);   // body edge
+            pencil.lineTo(6, -2.5);     // top corner
+            pencil.lineTo(2.5, -6);     // top edge
+            pencil.lineTo(-3.9, 0.4);   // other body edge
+            pencil.closeSubpath();      // back to the tip
+            g.drawPath(pencil);
+            g.drawLine(QPointF(4.6, -1.1), QPointF(1.1, -4.6)); // band
+            g.drawLine(QPointF(-7, 7), QPointF(-4.9, 4.9));     // lead
             g.restore();
             g.save(); g.translate(tc); g.scale(s, s);
             g.setPen(QPen(th ? pal.red : pal.tertiary, 1.4, Qt::SolidLine,
