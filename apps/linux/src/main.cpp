@@ -14,6 +14,7 @@
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QLocale>
 #include <QMediaDevices>
@@ -24,6 +25,7 @@
 #include <QProcess>
 #include <QSaveFile>
 #include <QScreen>
+#include <QSoundEffect>
 #include <QStandardPaths>
 #include <QPalette>
 #include <QStyleHints>
@@ -110,34 +112,48 @@ static QByteArray BuildAlarmWav(int soundId) {
         {calm,    5, 0.070, 1.6, 0.46, 0.22, 0.05, 0.7},
     };
     const Melody& mel = melodies[std::clamp(soundId, 0, 3)];
-    const int sampleRate = 44100;
-    std::vector<qint16> samples;
+    const int sampleRate = 48000;
+    std::vector<double> mono;
     for (int n = 0; n < mel.count; ++n) {
         const Note& note = mel.notes[n];
         int count = int(note.seconds * sampleRate);
+        double attackSec = 0.015;
+        double releaseSec = std::min(0.060, note.seconds * 0.35);
         for (int i = 0; i < count; ++i) {
             double tt = double(i) / sampleRate;
-            double attack = std::min(1.0, tt / 0.008);
-            double envelope = attack * std::exp(-mel.decay * tt / note.seconds);
+            double attack = tt >= attackSec ? 1.0
+                : 0.5 - 0.5 * std::cos(M_PI * tt / attackSec);
+            double remain = note.seconds - tt;
+            double release = remain >= releaseSec ? 1.0
+                : 0.5 + 0.5 * std::cos(M_PI * (1.0 - remain / releaseSec));
+            double envelope = attack * release *
+                              std::exp(-mel.decay * tt / note.seconds);
             double wave = std::sin(2 * M_PI * note.freq * tt)
                         + mel.harm2 * std::sin(4 * M_PI * note.freq * tt)
                         + mel.harm3 * std::sin(6 * M_PI * note.freq * tt);
-            double value = mel.amp * envelope * wave /
-                           (1.0 + mel.harm2 + mel.harm3);
-            samples.push_back(qint16(value * 32767));
+            mono.push_back(mel.amp * envelope * wave /
+                           (1.0 + mel.harm2 + mel.harm3));
         }
-        samples.insert(samples.end(), int(mel.gap * sampleRate), 0);
+        mono.insert(mono.end(), int(mel.gap * sampleRate), 0.0);
     }
-
-    samples.insert(samples.end(), int(mel.tail * sampleRate), 0);
-
+    mono.insert(mono.end(), int(mel.tail * sampleRate), 0.0);
+    double peak = 0.0;
+    for (double v : mono) peak = std::max(peak, std::abs(v));
+    double gain = peak > 0.0 ? 0.80 / peak : 1.0;
+    std::vector<qint16> samples;
+    samples.reserve(mono.size() * 2);
+    for (double v : mono) {
+        qint16 q = qint16(std::clamp(v * gain, -1.0, 1.0) * 32767);
+        samples.push_back(q);
+        samples.push_back(q);
+    }
     QByteArray wav;
     auto put32 = [&](quint32 v) { wav.append(reinterpret_cast<const char*>(&v), 4); };
     auto put16 = [&](quint16 v) { wav.append(reinterpret_cast<const char*>(&v), 2); };
     quint32 dataBytes = quint32(samples.size() * 2);
     wav.append("RIFF"); put32(36 + dataBytes); wav.append("WAVEfmt ");
-    put32(16); put16(1); put16(1); put32(sampleRate); put32(sampleRate * 2);
-    put16(2); put16(16); wav.append("data"); put32(dataBytes);
+    put32(16); put16(1); put16(2); put32(sampleRate); put32(sampleRate * 4);
+    put16(4); put16(16); wav.append("data"); put32(dataBytes);
     wav.append(reinterpret_cast<const char*>(samples.data()), int(dataBytes));
     return wav;
 }
@@ -195,6 +211,7 @@ public:
         resize(460, 700);
         setMouseTracking(true);
         setFocusPolicy(Qt::StrongFocus);
+        setAttribute(Qt::WA_InputMethodEnabled, true);
 
         #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
         m_dark = QGuiApplication::styleHints()->colorScheme() != Qt::ColorScheme::Light;
@@ -311,6 +328,15 @@ public:
             update();
         });
 
+        m_editBlinkTimer = new QTimer(this);
+        m_editBlinkTimer->setInterval(530);
+        connect(m_editBlinkTimer, &QTimer::timeout, this, [this] {
+            if (m_sessUi == SESS_EDIT) {
+                m_editBlink = !m_editBlink;
+                update();
+            }
+        });
+
         m_alarmLimit = new QTimer(this);
         m_alarmLimit->setSingleShot(true);
         connect(m_alarmLimit, &QTimer::timeout, this, [this] {
@@ -372,6 +398,44 @@ public:
         m_pomoInfoOpen = true; update();
     }
     void setDemoSessions() { m_sessUi = SESS_DROPDOWN; update(); }
+    void setDemoSessionEdit() {
+        m_lang = 1;
+        sessOpenEdit(-1, SESS_NONE);
+        m_editText = QString::fromUtf8("Matemática");
+        m_editAnchor = 4;
+        m_editCaret = 8;
+        m_editBlink = true;
+        update();
+    }
+    bool testTextInput() {
+        sessOpenEdit(-1, SESS_NONE);
+        auto key = [this](int k, const QString& txt = QString(),
+                          Qt::KeyboardModifiers mod = Qt::NoModifier) {
+            QKeyEvent e(QEvent::KeyPress, k, mod, txt);
+            keyPressEvent(&e);
+        };
+        editInsert(QString::fromUtf8("Matemtica"));
+        key(Qt::Key_Left); key(Qt::Key_Left); key(Qt::Key_Left); key(Qt::Key_Left);
+        QInputMethodEvent ime;
+        ime.setCommitString(QString::fromUtf8("á"));
+        inputMethodEvent(&ime);
+        bool ok = m_editText == QString::fromUtf8("Matemática") &&
+                  m_editCaret == 6;
+        key(Qt::Key_Home);
+        key(Qt::Key_Right, QString(), Qt::ShiftModifier);
+        key(Qt::Key_Right, QString(), Qt::ShiftModifier);
+        ok = ok && editSelStart() == 0 && editSelEnd() == 2;
+        key(Qt::Key_C, QString(), Qt::ControlModifier);
+        ok = ok && QGuiApplication::clipboard()->text() ==
+                       QStringLiteral("Ma");
+        key(Qt::Key_Delete);
+        ok = ok && m_editText == QString::fromUtf8("temática");
+        key(Qt::Key_A, QString(), Qt::ControlModifier);
+        key(Qt::Key_V, QString(), Qt::ControlModifier);
+        ok = ok && m_editText == QStringLiteral("Ma");
+        qInfo("test-textinput: %s text=%s caret=%d clip=%s", ok ? "PASS" : "FAIL", qPrintable(m_editText), m_editCaret, qPrintable(QGuiApplication::clipboard()->text()));
+        return ok;
+    }
     void setDemoSessionInfo() {
         m_sessReturnUi = SESS_NONE; m_sessUi = SESS_INFO; update();
     }
@@ -4027,24 +4091,51 @@ protected:
             fillRound(g, input, 10 * s, pal.bg);
             strokeRound(g, input, 10 * s,
                         m_editError ? pal.red : pal.text, 1.4);
-            QString shown = m_editText.isEmpty()
+            bool empty = m_editText.isEmpty() && m_editPreedit.isEmpty();
+            QString shown = empty
                 ? T("Session name, e.g. Mathematics",
                     "Nome da sessão, ex.: Matemática")
-                : m_editText;
-            textIn(g, shown, fRow,
-                   m_editText.isEmpty() ? pal.tertiary : pal.text,
-                   QRectF(input.x() + 14 * s, input.y(),
-                          input.width() - 28 * s, input.height()),
-                   Qt::AlignLeft);
-            if (!m_editText.isEmpty()) {
-                QFontMetricsF fm(fRow);
-                qreal cx = input.x() + 14 * s + fm.horizontalAdvance(m_editText);
-                if (cx < input.right() - 10 * s) {
-                    g.setPen(QPen(pal.text, 1.6 * s));
-                    g.drawLine(QPointF(cx + 2 * s, input.center().y() - 10 * s),
-                               QPointF(cx + 2 * s, input.center().y() + 10 * s));
-                }
+                : m_editText.left(m_editCaret) + m_editPreedit +
+                      m_editText.mid(m_editCaret);
+            QFontMetricsF fm(fRow);
+            qreal textX = input.x() + 14 * s;
+            qreal avail = input.width() - 28 * s;
+            int shownCaret = m_editCaret + m_editPreedit.size();
+            qreal caretW = empty ? 0 : fm.horizontalAdvance(shown.left(shownCaret));
+            qreal offset = 0;
+            if (caretW > avail - 4 * s) offset = caretW - avail + 4 * s;
+            g.save();
+            g.setClipRect(input.adjusted(6 * s, 2 * s, -6 * s, -2 * s));
+            if (!empty && m_editAnchor != m_editCaret) {
+                int a = std::min(m_editAnchor, m_editCaret);
+                int b = std::max(m_editAnchor, m_editCaret);
+                qreal x1 = textX - offset + fm.horizontalAdvance(m_editText.left(a));
+                qreal x2 = textX - offset + fm.horizontalAdvance(m_editText.left(b));
+                QColor sel = pal.green;
+                sel.setAlpha(m_dark ? 90 : 70);
+                g.fillRect(QRectF(x1, input.y() + 8 * s, x2 - x1,
+                                  input.height() - 16 * s), sel);
             }
+            textIn(g, shown, fRow,
+                   empty ? pal.tertiary : pal.text,
+                   QRectF(textX - offset, input.y(),
+                          avail + offset + 200 * s, input.height()),
+                   Qt::AlignLeft);
+            if (!m_editPreedit.isEmpty()) {
+                qreal x1 = textX - offset +
+                           fm.horizontalAdvance(m_editText.left(m_editCaret));
+                qreal x2 = x1 + fm.horizontalAdvance(m_editPreedit);
+                g.setPen(QPen(pal.green, 1.4 * s));
+                g.drawLine(QPointF(x1, input.bottom() - 9 * s),
+                           QPointF(x2, input.bottom() - 9 * s));
+            }
+            if (m_editBlink) {
+                qreal cx = textX - offset + caretW;
+                g.setPen(QPen(pal.text, 1.6 * s));
+                g.drawLine(QPointF(cx + 1 * s, input.center().y() - 11 * s),
+                           QPointF(cx + 1 * s, input.center().y() + 11 * s));
+            }
+            g.restore();
             if (m_editError)
                 textIn(g, m_editErrorText, fSmall, pal.red,
                        QRectF(hx, card.y() + 110 * s, card.width() - 48 * s,
@@ -4208,12 +4299,82 @@ protected:
             return;
         }
     }
+    QRectF editInputRect(qreal s) const {
+        QRectF card = sessCardRect(400, 216, s);
+        return QRectF(card.x() + 24 * s, card.y() + 58 * s,
+                      card.width() - 48 * s, 46 * s);
+    }
+    int editSelStart() const {
+        return std::min(m_editAnchor, m_editCaret);
+    }
+    int editSelEnd() const {
+        return std::max(m_editAnchor, m_editCaret);
+    }
+    void editBlinkReset() {
+        m_editBlink = true;
+        if (m_editBlinkTimer) m_editBlinkTimer->start();
+    }
+    void editSetCaret(int pos, bool extend) {
+        m_editCaret = std::clamp(pos, 0, int(m_editText.size()));
+        if (!extend) m_editAnchor = m_editCaret;
+        editBlinkReset();
+        update();
+    }
+    bool editDeleteSelection() {
+        if (m_editAnchor == m_editCaret) return false;
+        int a = editSelStart(), b = editSelEnd();
+        m_editText.remove(a, b - a);
+        m_editCaret = m_editAnchor = a;
+        return true;
+    }
+    void editInsert(const QString& raw) {
+        QString clean;
+        for (QChar c : raw)
+            if (c.isPrint()) clean += c;
+        if (clean.isEmpty()) return;
+        editDeleteSelection();
+        int room = 40 - int(m_editText.size());
+        if (room <= 0) return;
+        clean = clean.left(room);
+        m_editText.insert(m_editCaret, clean);
+        m_editCaret += clean.size();
+        m_editAnchor = m_editCaret;
+        m_editError = false;
+        editBlinkReset();
+        update();
+    }
+    int editPosAt(QPointF p) {
+        qreal s = scale();
+        QRectF input = editInputRect(s);
+        QFont f = font(13.5 * s, false);
+        QFontMetricsF fm(f);
+        qreal textX = input.x() + 14 * s;
+        qreal avail = input.width() - 28 * s;
+        qreal caretW = fm.horizontalAdvance(m_editText.left(m_editCaret));
+        qreal offset = caretW > avail - 4 * s
+                           ? caretW - avail + 4 * s : 0;
+        qreal x = p.x() - textX + offset;
+        int best = 0;
+        qreal bestDist = 1e9;
+        for (int i = 0; i <= int(m_editText.size()); ++i) {
+            qreal w = fm.horizontalAdvance(m_editText.left(i));
+            qreal d = std::abs(w - x);
+            if (d < bestDist) { bestDist = d; best = i; }
+        }
+        return best;
+    }
     void sessOpenEdit(int idx, int returnUi) {
         m_editIdx = idx;
         m_editText = idx >= 0 ? m_sessions[idx].name : QString();
+        m_editCaret = m_editAnchor = int(m_editText.size());
+        m_editPreedit.clear();
         m_editError = false;
         m_sessReturnUi = returnUi;
         m_sessUi = SESS_EDIT;
+        editBlinkReset();
+        setFocus();
+        if (QGuiApplication::inputMethod())
+            QGuiApplication::inputMethod()->update(Qt::ImQueryAll);
         update();
     }
     void sessConfirmEdit() {
@@ -4680,6 +4841,25 @@ protected:
     }
 
     void ensurePlayer() {
+        if (!m_effect) {
+            m_effect = new QSoundEffect(this);
+            m_effect->setVolume(0.85);
+            connect(m_effect, &QSoundEffect::statusChanged, this, [this] {
+                if (m_effectPending &&
+                    m_effect->status() == QSoundEffect::Ready) {
+                    m_effectPending = false;
+                    m_effect->play();
+                }
+            });
+            connect(m_effect, &QSoundEffect::playingChanged, this, [this] {
+                if (!m_effect->isPlaying() && m_playActive && !m_playCustom &&
+                    !m_effectPending) {
+                    m_playActive = false;
+                    m_playPreview = false;
+                    m_playLoop = false;
+                }
+            });
+        }
         if (m_player) return;
         m_player = new QMediaPlayer(this);
         m_audioOut = new QAudioOutput(this);
@@ -4701,7 +4881,7 @@ protected:
         QString cache = QStandardPaths::writableLocation(
             QStandardPaths::CacheLocation);
         QDir().mkpath(cache);
-        QString path = cache + QString("/alarm-%1.wav").arg(soundId);
+        QString path = cache + QString("/alarm-v2-%1.wav").arg(soundId);
         QByteArray wav = BuildAlarmWav(soundId);
         QFileInfo fi(path);
         if (!fi.exists() || fi.size() != wav.size()) {
@@ -4716,6 +4896,8 @@ protected:
 
     void playSound(int soundId, int times, bool loop, bool preview) {
         ensurePlayer();
+        m_effectPending = false;
+        m_effect->stop();
         m_player->stop();
         m_playLoop = loop;
         m_playLeft = loop ? 0 : std::max(1, times);
@@ -4734,8 +4916,21 @@ protected:
             }
             path = builtinSoundPath(std::clamp(soundId, 0, 3));
         }
-        m_player->setSource(QUrl::fromLocalFile(path));
-        m_player->play();
+        if (m_playCustom) {
+            m_player->setSource(QUrl::fromLocalFile(path));
+            m_player->play();
+        } else {
+            m_effect->stop();
+            m_effect->setLoopCount(loop ? QSoundEffect::Infinite
+                                        : std::max(1, times));
+            m_effect->setSource(QUrl::fromLocalFile(path));
+            if (m_effect->status() == QSoundEffect::Ready) {
+                m_effectPending = false;
+                m_effect->play();
+            } else {
+                m_effectPending = true;
+            }
+        }
         if (loop) m_alarmLimit->start(5 * 60 * 1000);
         else m_alarmLimit->stop();
     }
@@ -4781,6 +4976,8 @@ protected:
         playSound(m_alarmSound, times, false, false);
     }
     void stopAlarmSound() {
+        m_effectPending = false;
+        if (m_effect) m_effect->stop();
         if (m_player) m_player->stop();
         m_playActive = false;
         m_playPreview = false;
@@ -5558,6 +5755,10 @@ protected:
     }
 
     void mouseMoveEvent(QMouseEvent* e) override {
+        if (m_editDragging && (e->buttons() & Qt::LeftButton)) {
+            editSetCaret(editPosAt(e->position()), true);
+            return;
+        }
         if (m_miniDragging && (e->buttons() & Qt::LeftButton)) {
             move(e->globalPosition().toPoint() - m_miniDragOffset);
             return;
@@ -5600,7 +5801,10 @@ protected:
                     update();
             }
             int hit = hitButton(computeLayout(), e->position());
-            setCursor(kind != 0 || tipHit || hit != BTN_NONE
+            bool overInput = m_sessUi == SESS_EDIT &&
+                             editInputRect(scale()).contains(e->position());
+            setCursor(overInput ? Qt::IBeamCursor
+                      : kind != 0 || tipHit || hit != BTN_NONE
                           ? Qt::PointingHandCursor
                           : Qt::ArrowCursor);
             return;
@@ -5719,6 +5923,18 @@ protected:
                     return;
                 }
             }
+            if (m_sessUi == SESS_EDIT &&
+                editInputRect(scale()).contains(e->position())) {
+                int pos = editPosAt(e->position());
+                bool extend = e->modifiers() & Qt::ShiftModifier;
+                if (!extend) m_editAnchor = pos;
+                m_editCaret = pos;
+                m_editDragging = true;
+                editBlinkReset();
+                setFocus();
+                update();
+                return;
+            }
             sessHandleClick(kind, idx);
             setFocus();
             return;
@@ -5758,6 +5974,11 @@ protected:
     }
     void mouseReleaseEvent(QMouseEvent* e) override {
         if (e->button() != Qt::LeftButton) return;
+        if (m_editDragging) {
+            m_editDragging = false;
+            update();
+            return;
+        }
         if (m_miniDragging) {
             m_miniDragging = false;
             setCursor(Qt::OpenHandCursor);
@@ -5783,6 +6004,12 @@ protected:
             doButton(pressed);
     }
     void mouseDoubleClickEvent(QMouseEvent* e) override {
+        if (m_sessUi == SESS_EDIT &&
+            editInputRect(scale()).contains(e->position())) {
+            m_editAnchor = 0;
+            editSetCaret(int(m_editText.size()), true);
+            return;
+        }
         if (m_mini || m_sessUi != SESS_NONE || m_soundOpen) return;
         Layout L = computeLayout();
         if (L.ring.contains(e->position()) ||
@@ -5845,23 +6072,94 @@ protected:
                                        e->position());
         update();
     }
+    void inputMethodEvent(QInputMethodEvent* e) override {
+        if (m_sessUi != SESS_EDIT) {
+            QWidget::inputMethodEvent(e);
+            return;
+        }
+        m_editPreedit = e->preeditString();
+        if (!e->commitString().isEmpty())
+            editInsert(e->commitString());
+        editBlinkReset();
+        update();
+        e->accept();
+    }
+    QVariant inputMethodQuery(Qt::InputMethodQuery q) const override {
+        if (m_sessUi == SESS_EDIT) {
+            if (q == Qt::ImEnabled) return true;
+            if (q == Qt::ImCursorPosition) return m_editCaret;
+            if (q == Qt::ImAnchorPosition) return m_editAnchor;
+            if (q == Qt::ImSurroundingText) return m_editText;
+            if (q == Qt::ImCurrentSelection)
+                return m_editText.mid(std::min(m_editAnchor, m_editCaret),
+                                      std::abs(m_editCaret - m_editAnchor));
+            if (q == Qt::ImCursorRectangle)
+                return editInputRect(scale()).toRect();
+            if (q == Qt::ImHints)
+                return int(Qt::ImhNoPredictiveText);
+        }
+        return QWidget::inputMethodQuery(q);
+    }
     void keyPressEvent(QKeyEvent* e) override {
         if (m_sessUi == SESS_EDIT) {
-            if (e->key() == Qt::Key_Escape) {
+            bool ctrl = e->modifiers() & Qt::ControlModifier;
+            bool shift = e->modifiers() & Qt::ShiftModifier;
+            int key = e->key();
+            if (key == Qt::Key_Escape) {
                 m_sessUi = m_sessReturnUi; update();
-            } else if (e->key() == Qt::Key_Return ||
-                       e->key() == Qt::Key_Enter) {
+            } else if (key == Qt::Key_Return || key == Qt::Key_Enter) {
                 sessConfirmEdit();
-            } else if (e->key() == Qt::Key_Backspace) {
-                if (!m_editText.isEmpty()) m_editText.chop(1);
+            } else if (ctrl && key == Qt::Key_A) {
+                m_editAnchor = 0;
+                editSetCaret(int(m_editText.size()), true);
+            } else if (ctrl && (key == Qt::Key_C || key == Qt::Key_X)) {
+                if (m_editAnchor != m_editCaret) {
+                    QGuiApplication::clipboard()->setText(
+                        m_editText.mid(editSelStart(),
+                                       editSelEnd() - editSelStart()));
+                    if (key == Qt::Key_X) {
+                        editDeleteSelection();
+                        m_editError = false;
+                        editBlinkReset();
+                        update();
+                    }
+                }
+            } else if (ctrl && key == Qt::Key_V) {
+                editInsert(QGuiApplication::clipboard()->text()
+                               .simplified());
+            } else if (key == Qt::Key_Left) {
+                if (!shift && m_editAnchor != m_editCaret)
+                    editSetCaret(editSelStart(), false);
+                else
+                    editSetCaret(m_editCaret - 1, shift);
+            } else if (key == Qt::Key_Right) {
+                if (!shift && m_editAnchor != m_editCaret)
+                    editSetCaret(editSelEnd(), false);
+                else
+                    editSetCaret(m_editCaret + 1, shift);
+            } else if (key == Qt::Key_Home) {
+                editSetCaret(0, shift);
+            } else if (key == Qt::Key_End) {
+                editSetCaret(int(m_editText.size()), shift);
+            } else if (key == Qt::Key_Backspace) {
+                if (!editDeleteSelection() && m_editCaret > 0) {
+                    m_editText.remove(m_editCaret - 1, 1);
+                    --m_editCaret;
+                    m_editAnchor = m_editCaret;
+                }
                 m_editError = false;
+                editBlinkReset();
                 update();
-            } else if (!e->text().isEmpty() &&
-                       e->text()[0].isPrint() &&
-                       !(e->modifiers() & Qt::ControlModifier)) {
-                if (m_editText.size() < 40) m_editText += e->text();
+            } else if (key == Qt::Key_Delete) {
+                if (!editDeleteSelection() &&
+                    m_editCaret < int(m_editText.size()))
+                    m_editText.remove(m_editCaret, 1);
                 m_editError = false;
+                editBlinkReset();
                 update();
+            } else if (!ctrl && !e->text().isEmpty() &&
+                       e->text()[0].isPrint()) {
+                editInsert(e->text());
             }
             return;
         }
@@ -6007,8 +6305,11 @@ private:
     int m_sessUi = SESS_NONE;
     int m_sessReturnUi = SESS_NONE;
     int m_editIdx = -1, m_deleteIdx = -1;
-    QString m_editText, m_editErrorText;
+    QString m_editText, m_editErrorText, m_editPreedit;
     bool m_editError = false;
+    int m_editCaret = 0, m_editAnchor = 0;
+    bool m_editBlink = true, m_editDragging = false;
+    QTimer* m_editBlinkTimer = nullptr;
     int m_sessScroll = 0;
     int m_sessHoverKind = 0, m_sessHoverIdx = -2;
     int m_hover = BTN_NONE, m_pressed = BTN_NONE;
@@ -6053,6 +6354,8 @@ private:
     QTimer* m_alarmLimit = nullptr;
     QMediaPlayer* m_player = nullptr;
     QAudioOutput* m_audioOut = nullptr;
+    QSoundEffect* m_effect = nullptr;
+    bool m_effectPending = false;
     bool m_playActive = false, m_playLoop = false, m_playPreview = false;
     bool m_playCustom = false, m_playFellBack = false;
     int m_playLeft = 0;
@@ -6093,6 +6396,10 @@ int main(int argc, char* argv[]) {
         else w.printSessions();
         return 0;
     }
+    if (args.contains(QStringLiteral("--test-textinput"))) {
+        StudyTimer w(true);
+        return w.testTextInput() ? 0 : 1;
+    }
     if (args.contains(QStringLiteral("--bench-paint"))) {
         StudyTimer w(true);
         w.benchPaint();
@@ -6111,7 +6418,7 @@ int main(int argc, char* argv[]) {
         StudyTimer w(true);
         if (args[shotIdx + 1].startsWith(QStringLiteral("pomodoro-info")))
             w.setDemoPomoInfo(args[shotIdx + 1].endsWith(QStringLiteral("-pt")));
-        else if (args[shotIdx + 1].startsWith(QStringLiteral("session-info"))) {
+        else if (args[shotIdx + 1].startsWith(QStringLiteral("session-edit"))) { w.setDemoSessionEdit(); } else if (args[shotIdx + 1].startsWith(QStringLiteral("session-info"))) {
             if (args[shotIdx + 1].contains(QStringLiteral("-light")))
                 w.setDemoLight();
             w.setDemoSessionInfo();
