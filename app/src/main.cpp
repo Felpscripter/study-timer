@@ -636,10 +636,14 @@ protected:
         // session pill + "?" + ranking button, centered as a group
         // above modes.
         // Pill hugs its label (icon + text + chevron), capped for long names.
-        QString pillLabel = T("Study session: ", "Sessão de estudo: ") +
-                            activeSessionName();
-        qreal labelW = QFontMetricsF(font(12.5 * s, true))
-                           .horizontalAdvance(pillLabel);
+        // bold label + medium session name, measured separately so
+        // the pill hugs the mixed-weight text exactly
+        qreal labelW =
+            QFontMetricsF(font(12.5 * s, true))
+                .horizontalAdvance(
+                    T("Study session: ", "Sessão de estudo: ")) +
+            QFontMetricsF(fontMedium(12.5 * s))
+                .horizontalAdvance(activeSessionName());
         qreal rankW = 36 * s, infoBtnW = 30 * s, pillGap = 8 * s;
         // cap beside the "?" and trophy; book (36) + chevron (40)
         // stay fixed, the label ellipsizes inside what remains
@@ -862,6 +866,14 @@ protected:
         QFont f(QStringLiteral("Poppins")); // embedded, see main()
         f.setPixelSize(int(px));
         f.setWeight(semibold ? QFont::DemiBold : QFont::Normal);
+        return f;
+    }
+    // Poppins Medium: lighter than the SemiBold above, for the
+    // session name next to the bold "Study session:" label.
+    static QFont fontMedium(qreal px) {
+        QFont f(QStringLiteral("Poppins")); // embedded, see main()
+        f.setPixelSize(int(px));
+        f.setWeight(QFont::Medium);
         return f;
     }
     // Titles/headings use Chakra Petch SemiBold (square, techy) so
@@ -2381,17 +2393,36 @@ protected:
         strokeRound(g, r, r.height() / 2, pal.border);
         drawBookIcon(g, QPointF(r.x() + 22 * s, r.center().y()), s,
                      pal.secondary);
-        QString label = T("Study session: ", "Sessão de estudo: ") +
-                        activeSessionName();
-        QFont f = font(12.5 * s, true);
-        QFontMetricsF fm(f, g.device());
-        // one line, ellipsized, vertically centered; book and
-        // chevron keep their fixed slots however long the name is
-        QString elided = fm.elidedText(label, Qt::ElideRight,
-                                       int(r.width() - 76 * s));
-        textIn(g, elided, f, hov ? pal.text : pal.secondary,
-               QRectF(r.x() + 36 * s, r.y(), r.width() - 76 * s, r.height()),
-               Qt::AlignLeft);
+        // "Study session:" bold (Poppins SemiBold), the session
+        // name after it lighter (Poppins Medium), so the label is
+        // visually stronger. One line; book and chevron keep their
+        // fixed slots and the name ellipsizes in what remains.
+        QString labelPart = T("Study session: ", "Sessão de estudo: ");
+        QString namePart = activeSessionName();
+        QFont fLabel = font(12.5 * s, true);
+        QFont fName = fontMedium(12.5 * s);
+        QFontMetricsF fmLabel(fLabel, g.device());
+        QFontMetricsF fmName(fName, g.device());
+        qreal availW = r.width() - 76 * s;
+        qreal labelPartW = fmLabel.horizontalAdvance(labelPart);
+        QColor fg = hov ? pal.text : pal.secondary;
+        if (labelPartW >= availW) { // extreme squeeze: label only
+            textIn(g, fmLabel.elidedText(labelPart, Qt::ElideRight,
+                                         int(availW)),
+                   fLabel, fg,
+                   QRectF(r.x() + 36 * s, r.y(), availW, r.height()),
+                   Qt::AlignLeft);
+        } else {
+            textIn(g, labelPart, fLabel, fg,
+                   QRectF(r.x() + 36 * s, r.y(), labelPartW, r.height()),
+                   Qt::AlignLeft);
+            QString elidedName = fmName.elidedText(
+                namePart, Qt::ElideRight, int(availW - labelPartW));
+            textIn(g, elidedName, fName, fg,
+                   QRectF(r.x() + 36 * s + labelPartW, r.y(),
+                          availW - labelPartW, r.height()),
+                   Qt::AlignLeft);
+        }
         drawChevronDown(g, QPointF(r.right() - 20 * s, r.center().y()),
                         s * 1.15, pal.secondary);
         drawSessionInfoButton(g, L, pal, s);

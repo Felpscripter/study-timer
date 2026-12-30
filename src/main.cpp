@@ -115,7 +115,7 @@ static bool g_chakraLoaded = false; // Chakra Petch ONLY for titles
 // made the whole UI fall back to a different font on Windows.
 static PrivateFontCollection* g_privateFonts = nullptr;
 static FontFamily *g_famPoppins = nullptr, *g_famPoppinsSemi = nullptr,
-                  *g_famChakra = nullptr;
+                  *g_famPoppinsMedium = nullptr, *g_famChakra = nullptr;
 static float TransEase() { // 0..1 ease-out cubico, 220 ms
     if (g_transFromMode < 0) return 1.0f;
     float p = (float)(EpochMs() - g_transStartMs) / 220.0f;
@@ -1396,6 +1396,8 @@ static void LoadEmbeddedFonts() {
             if (wcscmp(name, L"Poppins") == 0) g_famPoppins = fams[i].Clone();
             else if (wcscmp(name, L"Poppins SemiBold") == 0)
                 g_famPoppinsSemi = fams[i].Clone();
+            else if (wcscmp(name, L"Poppins Medium") == 0)
+                g_famPoppinsMedium = fams[i].Clone();
             else if (wcscmp(name, L"Chakra Petch") == 0)
                 g_famChakra = fams[i].Clone();
         }
@@ -1403,17 +1405,19 @@ static void LoadEmbeddedFonts() {
     g_poppinsLoaded = g_famPoppins && g_famPoppins->IsAvailable();
     g_chakraLoaded = g_famChakra && g_famChakra->IsAvailable();
 }
-static Font* MakeFont(float size, bool semibold, bool title = false) {
+static Font* MakeFont(float size, bool semibold, bool title = false,
+                      bool medium = false) {
     float px = size * g_scale;
     // cache: creating 9 GDI+ fonts per frame was pure overhead.
     // px rounded to 0.5 so hover-grow sizes share entries.
-    struct FontEntry { float px; bool semi; bool title; Font* font; };
+    struct FontEntry { float px; bool semi; bool title; bool medium;
+                       Font* font; };
     static FontEntry cache[96];
     static int cacheCount = 0;
     float keyPx = floorf(px * 2.0f + 0.5f) / 2.0f;
     for (int i = 0; i < cacheCount; ++i)
         if (cache[i].px == keyPx && cache[i].semi == semibold &&
-            cache[i].title == title)
+            cache[i].title == title && cache[i].medium == medium)
             return cache[i].font;
     if (cacheCount >= 96) {
         for (int i = 0; i < cacheCount; ++i) delete cache[i].font;
@@ -1421,7 +1425,7 @@ static Font* MakeFont(float size, bool semibold, bool title = false) {
     }
     Font* made = nullptr;
     auto finish = [&]() {
-        cache[cacheCount++] = {keyPx, semibold, title, made};
+        cache[cacheCount++] = {keyPx, semibold, title, medium, made};
         return made;
     };
     px = keyPx;
@@ -1432,6 +1436,12 @@ static Font* MakeFont(float size, bool semibold, bool title = false) {
         return finish();
     }
     if (g_poppinsLoaded) {
+        if (medium && g_famPoppinsMedium &&
+            g_famPoppinsMedium->IsAvailable()) {
+            made = new Font(g_famPoppinsMedium, px, FontStyleRegular,
+                            UnitPixel);
+            return finish();
+        }
         if (semibold && g_famPoppinsSemi &&
             g_famPoppinsSemi->IsAvailable()) {
             made = new Font(g_famPoppinsSemi, px, FontStyleRegular,
@@ -1821,17 +1831,30 @@ static void DrawSessionPill(Graphics& g, const Layout& L, const Palette& pal,
     FillRound(g, r, r.Height / 2, hov ? pal.hoverBg : pal.surface);
     StrokeRound(g, r, r.Height / 2, pal.border);
     DrawBookIcon(g, r.X + 22 * s, r.Y + r.Height / 2, s, pal.secondary);
-    Font* f = MakeFont(12.5f, true);
-    std::wstring label = std::wstring(T(L"Study session: ",
-                                         L"Sessão de estudo: ")) +
-                         ActiveSessionName();
-    // one line only, vertically centered between the fixed book icon
-    // and chevron; a long session name truncates with an ellipsis
-    // (the full name stays in the dropdown/modal)
-    DrawTextIn(g, label, f, hov ? pal.text : pal.secondary,
-               RectF(r.X + 38 * s, r.Y, r.Width - 38 * s - 34 * s,
-                     r.Height),
-               StringAlignmentNear, StringAlignmentCenter, true);
+    // mixed weights on one line: the label is bold (Poppins
+    // SemiBold), the session type/name after it lighter (Poppins
+    // Medium). Each part is measured with its own font; only the
+    // name truncates with an ellipsis (full name in the dropdown).
+    Font* fLabel = MakeFont(12.5f, true);
+    Font* fName = MakeFont(12.5f, false, false, true);
+    std::wstring label = T(L"Study session:", L"Sessão de estudo:");
+    Color fg = hov ? pal.text : pal.secondary;
+    float textX = r.X + 38 * s;
+    float textW = r.Width - 38 * s - 34 * s;
+    float labelW = Measure(g, label, fLabel).Width;
+    float gap = 4 * s; // the space after the colon, measured apart
+    if (labelW + gap >= textW) { // pathological narrow pill
+        DrawTextIn(g, label, fLabel, fg, RectF(textX, r.Y, textW, r.Height),
+                   StringAlignmentNear, StringAlignmentCenter, true);
+    } else {
+        DrawTextIn(g, label, fLabel, fg,
+                   RectF(textX, r.Y, labelW + gap, r.Height),
+                   StringAlignmentNear, StringAlignmentCenter, true);
+        DrawTextIn(g, ActiveSessionName(), fName, fg,
+                   RectF(textX + labelW + gap, r.Y,
+                         textW - labelW - gap, r.Height),
+                   StringAlignmentNear, StringAlignmentCenter, true);
+    }
     float cx = r.GetRight() - 20 * s, cy = r.Y + r.Height / 2;
     Pen pen(pal.secondary, 1.6f * s);
     pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
