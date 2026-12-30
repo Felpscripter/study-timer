@@ -1,6 +1,7 @@
 // Study Timer - cross-platform (Qt 6 Widgets), version 1.8.8
 // Stopwatch + countdown timer + Pomodoro by Luiz Felipe Ribeiro (@Felpscripter).
-// Minimalist monochrome design, light/dark themes, English/Portuguese.
+// Minimalist monochrome design, light/dark themes, six languages
+// (English, Portuguese, Spanish, French, German, Italian).
 // State is saved on disk so closing the app never loses time, laps or theme.
 #include <QApplication>
 #include <QClipboard>
@@ -14,6 +15,7 @@
 #include <QAudioOutput>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QHash>
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QIcon>
@@ -34,6 +36,7 @@
 #include <QWheelEvent>
 #include <QWidget>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <vector>
@@ -156,7 +159,9 @@ enum BtnId {
     BTN_SOUND_ROW0, BTN_SOUND_ROW1, BTN_SOUND_ROW2, BTN_SOUND_ROW3,
     BTN_SOUND_ROW4,
     BTN_SOUND_PLAY0, BTN_SOUND_PLAY1, BTN_SOUND_PLAY2, BTN_SOUND_PLAY3,
-    BTN_SOUND_PLAY4, BTN_SESSION_INFO
+    BTN_SOUND_PLAY4, BTN_SESSION_INFO,
+    BTN_LANG_ROW0, BTN_LANG_ROW1, BTN_LANG_ROW2, BTN_LANG_ROW3,
+    BTN_LANG_ROW4, BTN_LANG_ROW5
 };
 enum AppMode { MODE_STOPWATCH = 0, MODE_TIMER = 1, MODE_POMODORO = 2 };
 enum PomoPhase { PHASE_FOCUS = 0, PHASE_BREAK = 1, PHASE_LONG_BREAK = 2 };
@@ -199,7 +204,16 @@ public:
 #else
         m_dark = QGuiApplication::palette().color(QPalette::Window).lightness() < 128;
 #endif
-        m_pt = QLocale::system().language() == QLocale::Portuguese;
+        // system language: pt/es/fr/de/it, anything else English;
+        // a saved lang= choice (loadState) overrides this
+        switch (QLocale::system().language()) {
+            case QLocale::Portuguese: m_lang = 1; break;
+            case QLocale::Spanish: m_lang = 2; break;
+            case QLocale::French: m_lang = 3; break;
+            case QLocale::German: m_lang = 4; break;
+            case QLocale::Italian: m_lang = 5; break;
+            default: m_lang = 0; break;
+        }
         loadState();
         if (!demo) {
             QRect avail = QGuiApplication::primaryScreen()
@@ -220,7 +234,7 @@ public:
             move(avail.center() - QPoint(width() / 2, height() / 2));
         }
         if (demo) {  // screenshot mode: dark, English, populated
-            m_dark = true; m_pt = false; m_helpOpen = false;
+            m_dark = true; m_lang = 0; m_helpOpen = false;
             m_accumMs = 754321; m_running = false;
             m_laps = {61230, 121450, 179980, 243210};
             m_lapSessions = {QStringLiteral("Biologia"),
@@ -357,15 +371,21 @@ public:
     void setDemoLight() { m_dark = false; update(); }
     void setDemoMaximized() { m_demoMaximized = true; update(); }
     void setDemoPomoInfo(bool pt) {
-        m_mode = MODE_POMODORO; m_pt = pt; m_pomoInfoOpen = true; update();
+        m_mode = MODE_POMODORO; m_lang = pt ? 1 : 0;
+        m_pomoInfoOpen = true; update();
     }
     void setDemoSessions() { m_sessUi = SESS_DROPDOWN; update(); }
     void setDemoSessionInfo() {
         m_sessReturnUi = SESS_NONE; m_sessUi = SESS_INFO; update();
     }
-    void setDemoPt() { m_pt = true; update(); }
+    void setDemoPt() { m_lang = 1; update(); }
+    // screenshot checks: 0=en 1=pt 2=es 3=fr 4=de 5=it
+    void setDemoLang(int lang) {
+        m_lang = std::clamp(lang, 0, 5); update();
+    }
+    void setDemoLangMenu() { m_langMenu = true; update(); }
     void setDemoLongSession() { // long PT name: pill must ellipsize
-        m_pt = true;
+        m_lang = 1;
         if (m_sessions.empty()) m_sessions.push_back(Session());
         m_sessions[0].name =
             QString::fromUtf8("Concurso de cachorro");
@@ -546,7 +566,7 @@ public:
             check(sums.first == (4LL * 3600 + 45 * 60) * 1000 &&
                       sums.second == (2LL * 3600 + 30 * 60) * 1000,
                   "ranking Total row sums");
-            m_pt = false;
+            m_lang = 0;
             QString csv = sessSessionsCsv();
             check(csv.startsWith(QStringLiteral(
                       "Date;Session;Time;Starts\n")) &&
@@ -560,10 +580,23 @@ public:
                           "Total;Biologia;01:15:00;1\n")) &&
                       csv.indexOf(key(6)) < csv.indexOf(key(0)),
                   "sessions CSV content EN");
-            m_pt = true;
+            m_lang = 1;
             check(sessSessionsCsv().startsWith(QString::fromUtf8(
                       "Data;Sessão;Tempo;Inícios\n")),
                   "sessions CSV header PT");
+            m_lang = 2;
+            check(sessSessionsCsv().startsWith(QString::fromUtf8(
+                      "Fecha;Sesión;Tiempo;Inicios\n")) &&
+                      sessSessionsCsv().contains(
+                          QString::fromUtf8("\nTotal;Biologia;")),
+                  "sessions CSV header ES");
+            m_lang = 4;
+            check(sessSessionsCsv().startsWith(QStringLiteral(
+                      "Datum;Sitzung;Zeit;Starts\n")) &&
+                      sessSessionsCsv().contains(
+                          QStringLiteral("\nGesamt;Biologia;")),
+                  "sessions CSV header DE");
+            m_lang = 1;
             // chart period aggregation: 30d daily, 3m weekly (13),
             // 1y monthly (12); a 400-day-old entry is outside all
             m_sessions[1].days[key(400)] = 5LL * 3600 * 1000;
@@ -605,7 +638,24 @@ public:
                       sessChartPeriodLabel(3) ==
                       QString::fromUtf8("Último 1 ano"),
                   "chart period labels PT");
-            m_pt = false;
+            m_lang = 2;
+            check(sessChartPeriodLabel(0) ==
+                      QString::fromUtf8("Últimos 7 días") &&
+                      T("Help", "Ajuda") == QStringLiteral("Ayuda") &&
+                      T("No such string", "x") ==
+                          QStringLiteral("No such string"),
+                  "period label + T lookup/fallback ES");
+            check(langFromPersistCode(QStringLiteral("en")) == 0 &&
+                      langFromPersistCode(QStringLiteral("pt")) == 1 &&
+                      langFromPersistCode(QStringLiteral("es")) == 2 &&
+                      langFromPersistCode(QStringLiteral("fr")) == 3 &&
+                      langFromPersistCode(QStringLiteral("de")) == 4 &&
+                      langFromPersistCode(QStringLiteral("it")) == 5 &&
+                      langFromPersistCode(QStringLiteral("xx")) == -1 &&
+                      QString::fromLatin1(langPersistCode(2)) ==
+                          QStringLiteral("es"),
+                  "lang persist codes round-trip");
+            m_lang = 0;
             check(sessChartPeriodLabel(0) ==
                       QStringLiteral("Last 7 days") &&
                       sessChartPeriodLabel(2) ==
@@ -737,7 +787,8 @@ protected:
         L.minBtn   = QRectF(L.maxBtn.x() - 4 * s - 32 * s, btnY, 32 * s, btnH);
         L.themeBtn = QRectF(L.minBtn.x() - 8 * s - 44 * s, btnY, 44 * s, btnH);
         L.helpBtn  = QRectF(L.themeBtn.x() - 4 * s - 54 * s, btnY, 54 * s, btnH);
-        L.langBtn  = QRectF(L.helpBtn.x() - 4 * s - 40 * s, btnY, 40 * s, btnH);
+        // code + chevron (EN/PT/ES/FR/DE/IT dropdown)
+        L.langBtn  = QRectF(L.helpBtn.x() - 4 * s - 58 * s, btnY, 58 * s, btnH);
 
         // taller than the design aspect: center the content group,
         // the card below absorbs the other half of the extra height
@@ -928,6 +979,16 @@ protected:
             if (in(L.pomoInfoCloseBtn)) return BTN_POMO_INFO_CLOSE;
             return BTN_NONE;
         }
+        if (m_langMenu) {
+            // dropdown swallows hits: options + its own button only,
+            // nothing underneath (and no modal can be open with it:
+            // opening one closes the menu, see doButton/setMode)
+            for (int i = 0; i < 6; ++i)
+                if (in(langOptionRect(L, scale(), i)))
+                    return BTN_LANG_ROW0 + i;
+            if (in(L.langBtn)) return BTN_LANG;
+            return BTN_NONE;
+        }
         if (in(L.helpBtn)) return BTN_HELP;
         if (in(L.langBtn)) return BTN_LANG;
         if (in(L.closeBtn)) return BTN_CLOSE;
@@ -987,8 +1048,187 @@ protected:
             default: return true;
         }
     }
+    // Language: 0=en 1=pt 2=es 3=fr 4=de 5=it. English and
+    // Portuguese come from the call site; the other four are looked
+    // up by the English key, falling back to English when missing.
     QString T(const char* en, const char* pt) const {
-        return QString::fromUtf8(m_pt ? pt : en);
+        if (m_lang == 0) return QString::fromUtf8(en);
+        if (m_lang == 1) return QString::fromUtf8(pt);
+        static const QHash<QString, std::array<const char*, 4>> kTrans = {
+        {"%1 starts", {"%1 inicios", "%1 démarrages", "%1 Starts", "%1 avvii"}},
+        {"1 start", {"1 inicio", "1 démarrage", "1 Start", "1 avvio"}},
+        {"A session with this name already exists.", {"Ya existe una sesión con este nombre.", "Une session avec ce nom existe déjà.", "Eine Sitzung mit diesem Namen gibt es schon.", "Esiste già una sessione con questo nome."}},
+        {"Adjust the selected field", {"Ajustar el campo seleccionado", "Ajuster le champ sélectionné", "Ausgewähltes Feld anpassen", "Regola il campo selezionato"}},
+        {"Adjust the times to your rhythm: 25/5 is a starting point, not a rule.", {"Ajusta los tiempos a tu ritmo: 25/5 es un punto de partida, no una regla.", "Adaptez les durées à votre rythme : 25/5 est un point de départ, pas une règle.", "Passe die Zeiten an deinen Rhythmus an: 25/5 ist ein Startpunkt, keine Regel.", "Adatta i tempi al tuo ritmo: 25/5 è un punto di partenza, non una regola."}},
+        {"After 4 blocks, take a longer break (15 minutes).", {"Después de 4 bloques, toma un descanso más largo (15 minutos).", "Après 4 blocs, prenez une pause plus longue (15 minutes).", "Nach 4 Blöcken eine längere Pause machen (15 Minuten).", "Dopo 4 blocchi, fai una pausa più lunga (15 minuti)."}},
+        {"Again", {"Otra vez", "Encore", "Nochmal", "Di nuovo"}},
+        {"Alarm", {"Alarma", "Alarme", "Alarm", "Allarme"}},
+        {"Alarm / Sound", {"Alarma / Sonido", "Alarme / Son", "Alarm / Ton", "Allarme / Suono"}},
+        {"Alarm sound", {"Sonido de alarma", "Son de l'alarme", "Alarmton", "Suono allarme"}},
+        {"Audio files (*.wav *.mp3 *.ogg *.m4a *.flac);;All files (*)", {"Archivos de audio (*.wav *.mp3 *.ogg *.m4a *.flac);;Todos los archivos (*)", "Fichiers audio (*.wav *.mp3 *.ogg *.m4a *.flac);;Tous les fichiers (*)", "Audiodateien (*.wav *.mp3 *.ogg *.m4a *.flac);;Alle Dateien (*)", "File audio (*.wav *.mp3 *.ogg *.m4a *.flac);;Tutti i file (*)"}},
+        {"BREAK", {"DESCANSO", "PAUSE", "PAUSE", "PAUSA"}},
+        {"COUNTING", {"CONTANDO", "EN COURS", "LÄUFT", "IN CORSO"}},
+        {"Calm", {"Calma", "Calme", "Ruhig", "Calma"}},
+        {"Cancel", {"Cancelar", "Annuler", "Abbrechen", "Annulla"}},
+        {"Choose", {"Elegir", "Choisir", "Auswählen", "Scegli"}},
+        {"Choose alarm sound", {"Elegir sonido de alarma", "Choisir le son de l'alarme", "Alarmton auswählen", "Scegli suono allarme"}},
+        {"Choose file…", {"Elegir archivo…", "Choisir un fichier…", "Datei auswählen…", "Scegli file…"}},
+        {"Classic", {"Clásico", "Classique", "Klassisch", "Classico"}},
+        {"Copy the time", {"Copiar el tiempo", "Copier le temps", "Zeit kopieren", "Copia il tempo"}},
+        {"Couldn't play that file — Classic will play.", {"No se pudo reproducir ese archivo: sonará Clásico.", "Impossible de lire ce fichier — Classique sera joué.", "Diese Datei konnte nicht abgespielt werden — Klassisch wird gespielt.", "Impossibile riprodurre quel file: suonerà Classico."}},
+        {"Counts nothing at all", {"No cuenta nada", "Ne compte rien du tout", "Zählt gar nichts", "Non conta nulla"}},
+        {"Create", {"Crear", "Créer", "Erstellen", "Crea"}},
+        {"Current marker  ", {"Marcador actual  ", "Marqueur actuel  ", "Aktueller Marker  ", "Marcatore attuale  "}},
+        {"Custom file not found — Classic will play.", {"Archivo personalizado no encontrado: sonará Clásico.", "Fichier personnalisé introuvable — Classique sera joué.", "Eigene Datei nicht gefunden — Klassisch wird gespielt.", "File personalizzato non trovato: suonerà Classico."}},
+        {"Custom file not found — using Classic.", {"Archivo personalizado no encontrado: se usa Clásico.", "Fichier personnalisé introuvable — Classique utilisé.", "Eigene Datei nicht gefunden — Klassisch wird verwendet.", "File personalizzato non trovato: uso Classico."}},
+        {"Custom sound", {"Sonido personalizado", "Son personnalisé", "Eigener Ton", "Suono personalizzato"}},
+        {"Dawn", {"Amanecer", "Aube", "Morgenrot", "Alba"}},
+        {"Delete", {"Supr", "Suppr", "Entf", "Canc"}},
+        {"Delete session?", {"¿Eliminar sesión?", "Supprimer la session ?", "Sitzung löschen?", "Eliminare la sessione?"}},
+        {"Delete session", {"Eliminar", "Supprimer", "Löschen", "Elimina"}},
+        {"Double click", {"Doble clic", "Double-clic", "Doppelklick", "Doppio clic"}},
+        {"During focus, no phone, no tabs, no quick checks. Note distractions on paper and return.", {"Durante el enfoque, sin teléfono, sin pestañas, sin vistazos rápidos. Anota las distracciones en papel y vuelve.", "Pendant la concentration, pas de téléphone, pas d'onglets, pas de vérifications rapides. Notez les distractions sur papier et revenez.", "Während der Fokuszeit kein Handy, keine Tabs, kein kurzes Nachsehen. Ablenkungen auf Papier notieren und zurück.", "Durante la concentrazione, niente telefono, niente schede, niente controlli rapidi. Annota le distrazioni su carta e torna."}},
+        {"Each Start counts; time is kept", {"Cada inicio cuenta", "Chaque démarrage compte", "Jeder Start zählt", "Ogni avvio conta"}},
+        {"Ends at ", {"Termina a las ", "Se termine à ", "Endet um ", "Termina alle "}},
+        {"Ends at %02d:%02d", {"Termina a las %02d:%02d", "Se termine à %02d:%02d", "Endet um %02d:%02d", "Termina alle %02d:%02d"}},
+        {"Exit fullscreen / close help", {"Salir / cerrar ayuda", "Quitter / fermer l'aide", "Verlassen / Hilfe schließen", "Esci / chiudi aiuto"}},
+        {"Export", {"Exportar", "Exporter", "Exportieren", "Esporta"}},
+        {"FOCUS", {"ENFOQUE", "CONCENTRATION", "FOKUS", "CONCENTRAZIONE"}},
+        {"Free", {"Libre", "Libre", "Frei", "Libero"}},
+        {"Fullscreen", {"Pantalla completa", "Plein écran", "Vollbild", "Schermo intero"}},
+        {"Fullscreen (clock or bar)", {"Pantalla completa (reloj o barra)", "Plein écran (horloge ou barre)", "Vollbild (Uhr oder Leiste)", "Schermo intero (orologio o barra)"}},
+        {"GENERAL", {"GENERAL", "GÉNÉRAL", "ALLGEMEIN", "GENERALE"}},
+        {"Give the session a name.", {"Ponle un nombre a la sesión.", "Donnez un nom à la session.", "Gib der Sitzung einen Namen.", "Dai un nome alla sessione."}},
+        {"HOW TO MAKE IT WORK", {"CÓMO HACERLO FUNCIONAR", "COMMENT ÇA MARCHE", "SO FUNKTIONIERT ES", "COME FARLO FUNZIONARE"}},
+        {"Help", {"Ayuda", "Aide", "Hilfe", "Aiuto"}},
+        {"If you finish early, review or plan the next block instead of stopping.", {"Si terminas antes, repasa o planifica el siguiente bloque en vez de parar.", "Si vous finissez tôt, révisez ou planifiez le bloc suivant au lieu de vous arrêter.", "Wenn du früher fertig bist, wiederhole oder plane den nächsten Block, statt aufzuhören.", "Se finisci prima, ripassa o pianifica il prossimo blocco invece di fermarti."}},
+        {"In Free mode nothing is counted.", {"En modo Libre no se cuenta nada.", "En mode Libre, rien n'est compté.", "Im Frei-Modus wird nichts gezählt.", "In modalità Libero non viene contato nulla."}},
+        {"Keyboard shortcuts and where things live", {"Atajos de teclado y dónde está cada cosa", "Raccourcis clavier et où se trouve chaque chose", "Tastenkürzel und wo alles ist", "Scorciatoie da tastiera e dove si trova tutto"}},
+        {"LONG BREAK", {"DESCANSO LARGO", "PAUSE LONGUE", "LANGE PAUSE", "PAUSA LUNGA"}},
+        {"Last 1 year", {"Último año", "Dernière année", "Letztes Jahr", "Ultimo anno"}},
+        {"Last 3 months", {"Últimos 3 meses", "3 derniers mois", "Letzte 3 Monate", "Ultimi 3 mesi"}},
+        {"Last 30 days", {"Últimos 30 días", "30 derniers jours", "Letzte 30 Tage", "Ultimi 30 giorni"}},
+        {"Last 7 days", {"Últimos 7 días", "7 derniers jours", "Letzte 7 Tage", "Ultimi 7 giorni"}},
+        {"Last year", {"Último año", "Dernière année", "Letztes Jahr", "Ultimo anno"}},
+        {"Light / dark theme", {"Tema claro / oscuro", "Thème clair / sombre", "Helles / dunkles Design", "Tema chiaro / scuro"}},
+        {"Longest total time first", {"Mayor tiempo total primero", "Temps total le plus long d'abord", "Längste Gesamtzeit zuerst", "Tempo totale più lungo prima"}},
+        {"MARKERS", {"MARCADORES", "MARQUEURS", "MARKER", "MARCATORI"}},
+        {"Mark", {"Marcar", "Marquer", "Markieren", "Segna"}},
+        {"Mark a marker", {"Poner un marcador", "Placer un marqueur", "Marker setzen", "Metti un marcatore"}},
+        {"New session", {"Nueva sesión", "Nouvelle session", "Neue Sitzung", "Nuova sessione"}},
+        {"No file chosen yet", {"Ningún archivo elegido", "Aucun fichier choisi", "Noch keine Datei gewählt", "Nessun file scelto"}},
+        {"No markers recorded yet.", {"Aún no hay marcadores.", "Aucun marqueur pour le moment.", "Noch keine Marker.", "Nessun marcatore ancora."}},
+        {"No sessions yet. Create a session to start ranking your study time.", {"Aún no hay sesiones. Crea una para empezar a clasificar tu tiempo de estudio.", "Aucune session pour le moment. Créez-en une pour classer votre temps d'étude.", "Noch keine Sitzungen. Erstelle eine, um deine Lernzeit zu ranken.", "Nessuna sessione ancora. Creane una per classificare il tuo tempo di studio."}},
+        {"No sessions yet. Create one in the study session pill above the modes.", {"Aún no hay sesiones. Crea una en el botón de sesión sobre los modos.", "Aucune session. Créez-en une dans le bouton de session au-dessus des modes.", "Noch keine Sitzungen. Erstelle eine über die Sitzungs-Schaltfläche über den Modi.", "Nessuna sessione ancora. Creane una nel pulsante sessione sopra le modalità."}},
+        {"On the break, actually rest: stand up, water, look away from the screen.", {"En el descanso, descansa de verdad: levántate, agua, mira lejos de la pantalla.", "Pendant la pause, reposez-vous vraiment : levez-vous, buvez de l'eau, regardez loin de l'écran.", "In der Pause wirklich erholen: aufstehen, Wasser, weg vom Bildschirm schauen.", "Nella pausa riposa davvero: alzati, bevi acqua, guarda lontano dallo schermo."}},
+        {"PAUSED", {"PAUSADO", "EN PAUSE", "PAUSIERT", "IN PAUSA"}},
+        {"Pause", {"Pausar", "Pause", "Pause", "Pausa"}},
+        {"Pick a session above the modes", {"Elige una sesión sobre los modos", "Choisissez une session au-dessus des modes", "Sitzung über den Modi wählen", "Scegli una sessione sopra le modalità"}},
+        {"Pick a wav, mp3, ogg, m4a or flac file.", {"Elige un archivo wav, mp3, ogg, m4a o flac.", "Choisissez un fichier wav, mp3, ogg, m4a ou flac.", "Wähle eine wav-, mp3-, ogg-, m4a- oder flac-Datei.", "Scegli un file wav, mp3, ogg, m4a o flac."}},
+        {"Pick one task before starting; write it down.", {"Elige una tarea antes de empezar; anótala.", "Choisissez une tâche avant de commencer ; notez-la.", "Wähle eine Aufgabe vor dem Start; schreib sie auf.", "Scegli un compito prima di iniziare; scrivilo."}},
+        {"Playful", {"Divertido", "Ludique", "Verspielt", "Divertente"}},
+        {"READY", {"LISTO", "PRÊT", "BEREIT", "PRONTO"}},
+        {"RUNNING", {"EN MARCHA", "EN COURS", "LÄUFT", "IN CORSO"}},
+        {"Ranking (trophy)", {"Ranking (trofeo)", "Classement (trophée)", "Ranking (Pokal)", "Classifica (trofeo)"}},
+        {"Recorded session time is never cleared by reset or restart; only deleting a session removes it.", {"El tiempo registrado nunca se borra al reiniciar; solo eliminar la sesión lo quita.", "Le temps enregistré n'est jamais effacé par une réinitialisation ; seule la suppression de la session l'enlève.", "Aufgezeichnete Zeit wird durch Zurücksetzen nie gelöscht; nur das Löschen der Sitzung entfernt sie.", "Il tempo registrato non viene mai cancellato azzerando; solo eliminando la sessione viene rimosso."}},
+        {"Rename session", {"Renombrar sesión", "Renommer la session", "Sitzung umbenennen", "Rinomina sessione"}},
+        {"Reset", {"Poner a cero", "Réinitialiser", "Zurücksetzen", "Azzera"}},
+        {"Reset the cycle", {"Reiniciar el ciclo", "Réinitialiser le cycle", "Zyklus zurücksetzen", "Azzera il ciclo"}},
+        {"Restart", {"Reiniciar", "Redémarrer", "Neu starten", "Riavvia"}},
+        {"Restart the countdown", {"Reiniciar la cuenta atrás", "Redémarrer le compte à rebours", "Countdown neu starten", "Riavvia il conto alla rovescia"}},
+        {"Restart the phase", {"Reiniciar la fase", "Redémarrer la phase", "Phase neu starten", "Riavvia la fase"}},
+        {"Resume", {"Continuar", "Reprendre", "Fortsetzen", "Riprendi"}},
+        {"SESSIONS", {"SESIONES", "SESSIONS", "SITZUNGEN", "SESSIONI"}},
+        {"STOPWATCH", {"CRONÓMETRO", "CHRONOMÈTRE", "STOPPUHR", "CRONOMETRO"}},
+        {"Save", {"Guardar", "Enregistrer", "Speichern", "Salva"}},
+        {"Session name, e.g. Mathematics", {"Nombre de la sesión, ej. Matemáticas", "Nom de la session, ex. Mathématiques", "Sitzungsname, z. B. Mathematik", "Nome sessione, es. Matematica"}},
+        {"Session pill", {"Botón de sesión", "Bouton de session", "Sitzungs-Schaltfläche", "Pulsante sessione"}},
+        {"Session ranking", {"Ranking de sesiones", "Classement des sessions", "Sitzungs-Ranking", "Classifica sessioni"}},
+        {"Session time is never cleared by resetting the clock; only deleting the session removes it.", {"El tiempo de la sesión nunca se borra al reiniciar el reloj; solo eliminar la sesión lo quita.", "Le temps de session n'est jamais effacé en réinitialisant ; seule la suppression l'enlève.", "Sitzungszeit wird durch Zurücksetzen nie gelöscht; nur Löschen entfernt sie.", "Il tempo della sessione non viene mai cancellato azzerando; solo eliminandola viene rimosso."}},
+        {"Sessions organize your study time by subject, like Mathematics or Biology.", {"Las sesiones organizan tu tiempo de estudio por materia, como Matemáticas o Biología.", "Les sessions organisent votre temps d'étude par matière, comme les mathématiques ou la biologie.", "Sitzungen ordnen deine Lernzeit nach Fach, etwa Mathematik oder Biologie.", "Le sessioni organizzano il tempo di studio per materia, come Matematica o Biologia."}},
+        {"Skip", {"Saltar", "Passer", "Überspringen", "Salta"}},
+        {"Skip to the next phase", {"Saltar a la siguiente fase", "Passer à la phase suivante", "Zur nächsten Phase springen", "Salta alla fase successiva"}},
+        {"Sound", {"Sonido", "Son", "Ton", "Suono"}},
+        {"Space", {"Espacio", "Espace", "Leertaste", "Spazio"}},
+        {"Space / Enter", {"Espacio / Enter", "Espace / Entrée", "Leertaste / Enter", "Spazio / Invio"}},
+        {"Start", {"Iniciar", "Démarrer", "Start", "Avvia"}},
+        {"Start / pause", {"Iniciar / pausar", "Démarrer / pause", "Start / Pause", "Avvia / pausa"}},
+        {"Start / pause / stop the alarm", {"Iniciar / pausar / parar la alarma", "Démarrer / pause / arrêter l'alarme", "Start / Pause / Alarm stoppen", "Avvia / pausa / ferma l'allarme"}},
+        {"Starts", {"Inicios", "Démarrages", "Starts", "Avvii"}},
+        {"Stop alarm", {"Parar alarma", "Arrêter l'alarme", "Alarm stoppen", "Ferma allarme"}},
+        {"Stopwatch", {"Cronómetro", "Chronomètre", "Stoppuhr", "Cronometro"}},
+        {"Study session:", {"Sesión de estudio:", "Session d'étude :", "Lernsitzung:", "Sessione di studio:"}},
+        {"Study session: ", {"Sesión de estudio: ", "Session d'étude : ", "Lernsitzung: ", "Sessione di studio: "}},
+        {"Switch field", {"Cambiar de campo", "Changer de champ", "Feld wechseln", "Cambia campo"}},
+        {"Switch sessions anytime in the pill above the modes.", {"Cambia de sesión cuando quieras en el botón sobre los modos.", "Changez de session à tout moment dans le bouton au-dessus des modes.", "Wechsle Sitzungen jederzeit über die Schaltfläche über den Modi.", "Cambia sessione quando vuoi nel pulsante sopra le modalità."}},
+        {"TIME IS UP", {"TIEMPO AGOTADO", "TEMPS ÉCOULÉ", "ZEIT UM", "TEMPO SCADUTO"}},
+        {"TIMER", {"TEMPORIZADOR", "MINUTEUR", "TIMER", "TIMER"}},
+        {"That file could not be copied — using Classic.", {"Ese archivo no se pudo copiar: se usa Clásico.", "Ce fichier n'a pas pu être copié — Classique utilisé.", "Diese Datei konnte nicht kopiert werden — Klassisch wird verwendet.", "Quel file non è stato copiato: uso Classico."}},
+        {"That file could not be played — using Classic.", {"Ese archivo no se pudo reproducir: se usa Clásico.", "Ce fichier n'a pas pu être lu — Classique utilisé.", "Diese Datei konnte nicht abgespielt werden — Klassisch wird verwendet.", "Quel file non è stato riprodotto: uso Classico."}},
+        {"The trophy button next to the ? ranks sessions by total time, with today's time and starts (each Start / Resume press counts one).", {"El botón de trofeo junto al ? clasifica las sesiones por tiempo total, con el tiempo de hoy y los inicios (cada Iniciar / Continuar cuenta uno).", "Le bouton trophée à côté du ? classe les sessions par temps total, avec le temps du jour et les démarrages (chaque Démarrer / Reprendre compte).", "Die Pokal-Schaltfläche neben dem ? rankt Sitzungen nach Gesamtzeit, mit heutiger Zeit und Starts (jeder Start / Fortsetzen zählt).", "Il pulsante trofeo accanto al ? classifica le sessioni per tempo totale, con tempo di oggi e avvii (ogni Avvia / Riprendi conta uno)."}},
+        {"The trophy button opens the ranking: total time, today's time and starts (how many times you pressed Start) for each session. Export there saves the sessions as CSV.", {"El botón de trofeo abre el ranking: tiempo total, tiempo de hoy e inicios de cada sesión. Exportar ahí guarda las sesiones en CSV.", "Le bouton trophée ouvre le classement : temps total, temps du jour et démarrages de chaque session. Exporter y enregistre les sessions en CSV.", "Die Pokal-Schaltfläche öffnet das Ranking: Gesamtzeit, heutige Zeit und Starts jeder Sitzung. Exportieren speichert dort die Sitzungen als CSV.", "Il pulsante trofeo apre la classifica: tempo totale, tempo di oggi e avvii di ogni sessione. Esporta lì salva le sessioni in CSV."}},
+        {"Timer", {"Temporizador", "Minuteur", "Timer", "Timer"}},
+        {"Toggle the alarm, pick its sound", {"Alarma y su sonido", "Alarme et son son", "Alarm und Ton wählen", "Allarme e suo suono"}},
+        {"Total", {"Total", "Total", "Gesamt", "Totale"}},
+        {"Total, today, starts, Export", {"Total, hoy, inicios, Exportar", "Total, aujourd'hui, démarrages, Exporter", "Gesamt, heute, Starts, Exportieren", "Totale, oggi, avvii, Esporta"}},
+        {"Type focus / break minutes", {"Minutos de enfoque / descanso", "Minutes concentration / pause", "Fokus- / Pausenminuten", "Minuti concentrazione / pausa"}},
+        {"Type the duration in the fields", {"Duración en los campos", "Durée dans les champs", "Dauer in die Felder", "Durata nei campi"}},
+        {"What are sessions?", {"¿Qué son las sesiones?", "Que sont les sessions ?", "Was sind Sitzungen?", "Cosa sono le sessioni?"}},
+        {"What is Pomodoro?", {"¿Qué es Pomodoro?", "Qu'est-ce que Pomodoro ?", "Was ist Pomodoro?", "Cos'è il Pomodoro?"}},
+        {"With a session selected, all study time counts for it: stopwatch, timer and Pomodoro focus.", {"Con una sesión elegida, todo el tiempo de estudio cuenta para ella: cronómetro, temporizador y enfoque Pomodoro.", "Avec une session choisie, tout le temps d'étude compte pour elle : chronomètre, minuteur et concentration Pomodoro.", "Mit gewählter Sitzung zählt alle Lernzeit dafür: Stoppuhr, Timer und Pomodoro-Fokus.", "Con una sessione scelta, tutto il tempo di studio conta per lei: cronometro, timer e concentrazione Pomodoro."}},
+        {"Work in focused blocks: 25 minutes of full focus, then a 5-minute break.", {"Trabaja en bloques de enfoque: 25 minutos de concentración total, luego 5 de descanso.", "Travaillez en blocs concentrés : 25 minutes de concentration totale, puis 5 minutes de pause.", "Arbeite in Fokusblöcken: 25 Minuten volle Konzentration, dann 5 Minuten Pause.", "Lavora in blocchi concentrati: 25 minuti di concentrazione totale, poi 5 minuti di pausa."}},
+        {"break minutes", {"minutos de descanso", "minutes de pause", "Pausenminuten", "minuti di pausa"}},
+        {"counts nothing", {"no cuenta nada", "ne compte rien", "zählt nichts", "non conta nulla"}},
+        {"focus minutes", {"minutos de enfoque", "minutes de concentration", "Fokusminuten", "minuti di concentrazione"}},
+        {"hours", {"horas", "heures", "Stunden", "ore"}},
+        {"minutes", {"minutos", "minutes", "Minuten", "minuti"}},
+        {"seconds", {"segundos", "secondes", "Sekunden", "secondi"}},
+        {"today ", {"hoy ", "aujourd'hui ", "heute ", "oggi "}},
+        {"“%1” and its recorded time will be removed.", {"«%1» y su tiempo registrado se eliminarán.", "« %1 » et son temps enregistré seront supprimés.", "„%1“ und die aufgezeichnete Zeit werden entfernt.", "«%1» e il suo tempo registrato verranno rimossi."}},
+        {"“%s” and its recorded time will be removed.", {"«%s» y su tiempo registrado se eliminarán.", "« %s » et son temps enregistré seront supprimés.", "„%s“ und die aufgezeichnete Zeit werden entfernt.", "«%s» e il suo tempo registrato verranno rimossi."}},
+        {"↑ ↓ / wheel", {"↑ ↓ / rueda", "↑ ↓ / molette", "↑ ↓ / Rad", "↑ ↓ / rotella"}},
+        {"CSV file (*.csv);;All files (*)", {"Archivo CSV (*.csv);;Todos los archivos (*)", "Fichier CSV (*.csv);;Tous les fichiers (*)", "CSV-Datei (*.csv);;Alle Dateien (*)", "File CSV (*.csv);;Tutti i file (*)"}},
+        };
+        auto it = kTrans.constFind(QString::fromUtf8(en));
+        if (it == kTrans.constEnd()) return QString::fromUtf8(en);
+        return QString::fromUtf8(it.value()[size_t(m_lang - 2)]);
+    }
+    static const char* langCode(int lang) { // header button label
+        static const char* codes[6] = {"EN", "PT", "ES",
+                                       "FR", "DE", "IT"};
+        return codes[std::clamp(lang, 0, 5)];
+    }
+    static const char* langPersistCode(int lang) { // state.txt lang=
+        static const char* codes[6] = {"en", "pt", "es",
+                                       "fr", "de", "it"};
+        return codes[std::clamp(lang, 0, 5)];
+    }
+    static const char* langName(int lang) { // dropdown row (own name)
+        static const char* names[6] = {
+            "English", "Português", "Español",
+            "Français", "Deutsch", "Italiano"};
+        return names[std::clamp(lang, 0, 5)];
+    }
+    // -1 when unknown (old en/pt values map to 0/1: back-compat)
+    static int langFromPersistCode(const QString& v) {
+        for (int i = 0; i < 6; ++i)
+            if (v == QLatin1String(langPersistCode(i))) return i;
+        return -1;
+    }
+    // Language dropdown geometry, same shape as the period menu:
+    // 6 rows opening downward below the header button, opaque.
+    QRectF langMenuRect(const Layout& L, qreal s) const {
+        qreal menuW = 172 * s;
+        qreal x = std::clamp(L.langBtn.x(), 8 * s,
+                             std::max(8 * s, width() - menuW - 8 * s));
+        return QRectF(x, L.langBtn.bottom() + 6 * s, menuW,
+                      (6 * 32 + 8) * s);
+    }
+    QRectF langOptionRect(const Layout& L, qreal s, int idx) const {
+        QRectF menu = langMenuRect(L, s);
+        return QRectF(menu.x() + 4 * s,
+                      menu.y() + (4 + idx * 32) * s,
+                      menu.width() - 8 * s, 32 * s);
     }
 
     // -------------------------------------------------------------- paint --
@@ -1274,13 +1514,52 @@ protected:
                    Qt::AlignLeft);
         }
     }
+    void drawLangMenu(QPainter& g, const Palette& pal, qreal s,
+                      const Layout& L) {
+        if (!m_langMenu || m_sessUi != SESS_NONE || m_helpOpen ||
+            m_soundOpen || m_pomoInfoOpen)
+            return;
+        QRectF menu = langMenuRect(L, s);
+        fillRound(g, menu.translated(0, 4 * s), 10 * s,
+                  QColor(0, 0, 0, 90));
+        fillRound(g, menu, 10 * s, pal.surface); // opaque
+        strokeRound(g, menu, 10 * s, pal.border);
+        for (int i = 0; i < 6; ++i) {
+            QRectF opt = langOptionRect(L, s, i);
+            bool hov = m_hover == BTN_LANG_ROW0 + i;
+            bool cur = i == m_lang;
+            if (hov) fillRound(g, opt, 7 * s, pal.hoverBg);
+            if (cur) { // check mark on the current language
+                QPointF c(opt.x() + 15 * s, opt.center().y());
+                g.setPen(QPen(pal.green, 1.8 * s, Qt::SolidLine,
+                              Qt::RoundCap, Qt::RoundJoin));
+                g.setBrush(Qt::NoBrush);
+                g.drawLine(c + QPointF(-4.5, 0.5) * s,
+                           c + QPointF(-1.2, 3.8) * s);
+                g.drawLine(c + QPointF(-1.2, 3.8) * s,
+                           c + QPointF(4.8, -3.8) * s);
+            }
+            textIn(g, QString::fromUtf8(langName(i)),
+                   font(12.5 * s, cur),
+                   cur ? pal.green
+                       : hov ? pal.text : pal.secondary,
+                   QRectF(opt.x() + 30 * s, opt.y(),
+                          opt.width() - 30 * s, opt.height()),
+                   Qt::AlignLeft);
+            textIn(g, QString::fromLatin1(langCode(i)),
+                   font(11 * s, false), pal.tertiary,
+                   QRectF(opt.right() - 38 * s, opt.y(), 28 * s,
+                          opt.height()),
+                   Qt::AlignRight);
+        }
+    }
     void paintEvent(QPaintEvent* e) override {
         // Fast path: mode transition animates two pre-rendered frames
         // with alpha blits only - no scene/text/watermark re-render.
         if (m_transFrom >= 0 && !m_transOld.isNull() &&
             !m_transNew.isNull() && m_transOld.size() == size() &&
             m_transNew.size() == size() && !m_helpOpen && !m_pomoInfoOpen &&
-            !m_soundOpen && m_sessUi == SESS_NONE) {
+            !m_soundOpen && !m_langMenu && m_sessUi == SESS_NONE) {
             QPainter g(this);
             g.setRenderHint(QPainter::Antialiasing);
             g.setRenderHint(QPainter::TextAntialiasing);
@@ -1362,10 +1641,19 @@ protected:
             textIn(g, QStringLiteral("Study Timer"), fHeader, pal.text,
                    QRectF(tx + 24 * s, 0, 160 * s, L.titleH), Qt::AlignLeft);
         }
-        // language + help
-        if (m_hover == BTN_LANG) fillRound(g, L.langBtn, 7 * s, pal.hoverBg);
-        textIn(g, m_pt ? QStringLiteral("PT") : QStringLiteral("EN"), fBtn,
-               m_hover == BTN_LANG ? pal.text : pal.secondary, L.langBtn);
+        // language (code + chevron, dropdown) + help
+        if (m_hover == BTN_LANG || m_langMenu)
+            fillRound(g, L.langBtn, 7 * s, pal.hoverBg);
+        {
+            QColor fg = (m_hover == BTN_LANG || m_langMenu)
+                            ? pal.text : pal.secondary;
+            textIn(g, QString::fromLatin1(langCode(m_lang)), fBtn, fg,
+                   QRectF(L.langBtn.x(), L.langBtn.y(),
+                          L.langBtn.width() - 18 * s, L.langBtn.height()));
+            drawChevronDown(
+                g, QPointF(L.langBtn.right() - 13 * s,
+                           L.langBtn.center().y()), s, fg);
+        }
         if (m_hover == BTN_HELP || m_helpOpen)
             fillRound(g, L.helpBtn, 7 * s, pal.hoverBg);
         textIn(g, T("Help", "Ajuda"), fBtn,
@@ -1623,6 +1911,16 @@ protected:
             QFont fUse = amt != 0 ? font(14 * s * k, true) : fBtn;
             qreal iconSpace = id == BTN_MAIN ? 22 * ss : 0;
             qreal labelW = textWidth(g, label, fUse);
+            // long labels in some languages (DE "Zurücksetzen",
+            // "Überspringen", FR "Réinitialiser") shrink to fit
+            // their button instead of spilling over the neighbours
+            qreal labelAvail = rr.width() - iconSpace - 12 * ss;
+            if (labelW > labelAvail && labelW > 0) {
+                fUse = font(std::max(9 * ss,
+                                     14 * s * k * labelAvail / labelW),
+                            true);
+                labelW = textWidth(g, label, fUse);
+            }
             qreal gx = rr.x() + (rr.width() - iconSpace - labelW) / 2;
             if (id == BTN_MAIN) {
                 QPointF ic(gx + 7 * ss, rr.center().y());
@@ -1915,6 +2213,7 @@ protected:
             paintSessionUi(g, L, pal, s, fBtn, fSmall, fSmallSemi, fRow, fRowSemi);
         drawExportMenu(g, pal, s);
         drawPeriodMenu(g, pal, s);
+        drawLangMenu(g, pal, s, L);
         if (m_soundOpen) paintSoundModal(g, L, pal, s, fSmall, fRow, fRowSemi);
         if (m_alarmRinging && m_flashPhase) {
             g.setPen(QPen(pal.red, 3));
@@ -2621,8 +2920,15 @@ protected:
     // total rows only; daily Starts cells stay blank.
     QString sessSessionsCsv() const {
         if (m_sessions.empty()) return QString();
-        QString out = m_pt ? QString::fromUtf8("Data;Sessão;Tempo;Inícios\n")
-                           : QStringLiteral("Date;Session;Time;Starts\n");
+        static const char* kCsvHeader[6] = {
+            "Date;Session;Time;Starts\n",
+            "Data;Sessão;Tempo;Inícios\n",
+            "Fecha;Sesión;Tiempo;Inicios\n",
+            "Date;Session;Temps;Démarrages\n",
+            "Datum;Sitzung;Zeit;Starts\n",
+            "Data;Sessione;Tempo;Avvii\n"};
+        QString out = QString::fromUtf8(
+            kCsvHeader[std::clamp(m_lang, 0, 5)]);
         QMap<QString, std::vector<std::pair<QString, qint64>>> byDate;
         QString today = sessTodayKey();
         for (size_t i = 0; i < m_sessions.size(); ++i) {
@@ -2649,7 +2955,7 @@ protected:
         out += '\n';
         for (size_t i = 0; i < m_sessions.size(); ++i) {
             const Session& se = m_sessions[i];
-            out += QStringLiteral("Total;") + sessCsvField(se.name) + ';' +
+            out += T("Total", "Total") + ';' + sessCsvField(se.name) + ';' +
                    FormatMain(sessDisplayTotalMs(int(i))) + ';' +
                    QString::number(se.starts) + '\n';
         }
@@ -2943,14 +3249,22 @@ protected:
         int tallest = 0;
         for (int d = 1; d < n; ++d)
             if (totals[size_t(d)] > totals[size_t(tallest)]) tallest = d;
-        static const char* kDayEn[7] = {"Sun", "Mon", "Tue", "Wed",
-                                        "Thu", "Fri", "Sat"};
-        static const char* kDayPt[7] = {"Dom", "Seg", "Ter", "Qua",
-                                        "Qui", "Sex", "Sáb"};
-        static const char* kMonthEn[12] = {"J", "F", "M", "A", "M", "J",
-                                           "J", "A", "S", "O", "N", "D"};
-        static const char* kMonthPt[12] = {"J", "F", "M", "A", "M", "J",
-                                           "J", "A", "S", "O", "N", "D"};
+        // weekday short names, 0=Sun, per language (en pt es fr de it)
+        static const char* kDay[6][7] = {
+            {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"},
+            {"Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"},
+            {"Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"},
+            {"Dim", "Lun", "Mar", "Mer", "Jeu", "Ven", "Sam"},
+            {"So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"},
+            {"Dom", "Lun", "Mar", "Mer", "Gio", "Ven", "Sab"}};
+        // month initials (1-year chart), per language
+        static const char* kMonth[6][12] = {
+            {"J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"},
+            {"J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"},
+            {"E", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"},
+            {"J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"},
+            {"J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"},
+            {"G", "F", "M", "A", "M", "G", "L", "A", "S", "O", "N", "D"}};
         qreal slotW = plot.width() / n;
         // 30 daily bars stay thinner; weekly/monthly a bit wider
         qreal barW = m_chartPeriod == 1
@@ -3014,8 +3328,8 @@ protected:
             bool showLabel = true;
             if (m_chartPeriod == 0) {
                 int dow = starts[size_t(d)].dayOfWeek() % 7; // 0=Sun
-                xLabel = m_pt ? QString::fromUtf8(kDayPt[dow])
-                              : QString::fromLatin1(kDayEn[dow]);
+                xLabel = QString::fromUtf8(
+                    kDay[std::clamp(m_lang, 0, 5)][dow]);
             } else if (m_chartPeriod == 1) {
                 showLabel = d % 5 == 0 || isCurrent;
                 xLabel = QString::number(starts[size_t(d)].day());
@@ -3025,8 +3339,8 @@ protected:
                     QStringLiteral("d/M"));
             } else {
                 int mon = starts[size_t(d)].month() - 1;
-                xLabel = QString::fromLatin1(
-                    m_pt ? kMonthPt[mon] : kMonthEn[mon]);
+                xLabel = QString::fromUtf8(
+                    kMonth[std::clamp(m_lang, 0, 5)][mon]);
             }
             if (showLabel) {
                 qreal lw = std::max(slotW, 30 * cs);
@@ -3333,7 +3647,7 @@ protected:
                            false, m_sessHoverKind == 10, pal, s, fBtn);
             QRectF delBtn(hx + bw + 10 * s, y, bw, 42 * s);
             fillRound(g, delBtn, 10 * s, pal.red);
-            textIn(g, T("Delete", "Excluir"), fBtn, QColor(255, 255, 255),
+            textIn(g, T("Delete session", "Excluir"), fBtn, QColor(255, 255, 255),
                    delBtn);
             return;
         }
@@ -3681,7 +3995,7 @@ protected:
         if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) return;
         QString out;
         out += QString("dark=%1\n").arg(m_dark ? 1 : 0);
-        out += QString("lang=%1\n").arg(m_pt ? "pt" : "en");
+        out += QString("lang=%1\n").arg(langPersistCode(m_lang));
         out += QStringLiteral("top=0\n"); // legacy key, pin removed
         out += QString("running=%1\n").arg(m_running ? 1 : 0);
         out += QString("elapsed=%1\n").arg(elapsedMs());
@@ -3758,7 +4072,10 @@ protected:
             if (eq < 0) continue;
             QString key = line.left(eq), val = line.mid(eq + 1);
             if (key == "dark") m_dark = val.toInt() != 0;
-            else if (key == "lang") m_pt = val == "pt";
+            else if (key == "lang") {
+                int lang = langFromPersistCode(val);
+                if (lang >= 0) m_lang = lang; // else keep system guess
+            }
             else if (key == "top") { /* legacy key, ignored */ }
             else if (key == "running") wasRunning = val.toInt() != 0;
             else if (key == "elapsed") elapsed = val.toLongLong();
@@ -4174,6 +4491,7 @@ protected:
         return 1 - q * q * q;
     }
     void setMode(int mode) {
+        m_langMenu = false;
         m_exportMenu = false; m_periodMenu = false;
         m_copyHoverIdx = -1;
         if (mode != m_mode && isVisible() && !isMinimized()) {
@@ -4383,10 +4701,13 @@ protected:
     void exportSessionsCsv() {
         if (m_sessions.empty()) return;
         sessSync(); // credit live stretch before writing
-        QString name = m_pt ? "sessoes.csv" : "sessions.csv";
-        QString filter = m_pt
-            ? QString::fromUtf8("Arquivo CSV (*.csv);;Todos os arquivos (*)")
-            : QStringLiteral("CSV file (*.csv);;All files (*)");
+        static const char* kCsvName[6] = {
+            "sessions.csv", "sessoes.csv", "sesiones.csv",
+            "sessions.csv", "sitzungen.csv", "sessioni.csv"};
+        QString name =
+            QString::fromLatin1(kCsvName[std::clamp(m_lang, 0, 5)]);
+        QString filter = T("CSV file (*.csv);;All files (*)",
+                           "Arquivo CSV (*.csv);;Todos os arquivos (*)");
         QString path = QFileDialog::getSaveFileName(this, QString(), name,
                                                     filter);
         if (path.isEmpty()) return;
@@ -4420,6 +4741,7 @@ protected:
     void doButton(int id) {
         switch (id) {
             case BTN_SESSION_PILL:
+                m_langMenu = false;
                 m_exportMenu = false; m_periodMenu = false;
                 sessSync();
                 m_sessScroll = 0;
@@ -4427,20 +4749,22 @@ protected:
                 update();
                 break;
             case BTN_SESSION_INFO:
+                m_langMenu = false;
                 m_exportMenu = false; m_periodMenu = false;
                 m_sessReturnUi = SESS_NONE;
                 m_sessUi = SESS_INFO;
                 update();
                 break;
             case BTN_RANKING:
+                m_langMenu = false;
                 m_exportMenu = false; m_periodMenu = false;
                 sessSync();
                 m_sessScroll = 0;
                 m_sessUi = SESS_RANKING;
                 update();
                 break;
-            case BTN_HELP: m_helpOpen = !m_helpOpen; if (m_helpOpen) m_helpScroll = 0; update(); break;
-            case BTN_POMO_INFO: m_pomoInfoOpen = true; update(); break;
+            case BTN_HELP: m_langMenu = false; m_helpOpen = !m_helpOpen; if (m_helpOpen) m_helpScroll = 0; update(); break;
+            case BTN_POMO_INFO: m_langMenu = false; m_pomoInfoOpen = true; update(); break;
             case BTN_POMO_INFO_CLOSE: m_pomoInfoOpen = false; update(); break;
             case BTN_HELP_CLOSE: m_helpOpen = false; update(); break;
             case BTN_MODE_SW: setMode(MODE_STOPWATCH); break;
@@ -4462,7 +4786,7 @@ protected:
                 if (!m_alarmOn) { stopAlarm(); stopAlarmSound(); }
                 saveState(); update();
                 break;
-            case BTN_SOUND: m_soundOpen = true; update(); break;
+            case BTN_SOUND: m_langMenu = false; m_soundOpen = true; update(); break;
             case BTN_SOUND_CLOSE: closeSoundModal(); break;
             case BTN_SOUND_CHOOSE: chooseCustomSound(); break;
             case BTN_SOUND_ROW0: case BTN_SOUND_ROW1: case BTN_SOUND_ROW2:
@@ -4482,7 +4806,13 @@ protected:
                 m_copyHoverIdx = m_copiedIdx = -1;
                 saveState(); update();
                 break;
-            case BTN_LANG: m_pt = !m_pt; saveState(); update(); break;
+            case BTN_LANG: // toggle the language dropdown
+                m_langMenu = !m_langMenu; update(); break;
+            case BTN_LANG_ROW0: case BTN_LANG_ROW1: case BTN_LANG_ROW2:
+            case BTN_LANG_ROW3: case BTN_LANG_ROW4: case BTN_LANG_ROW5:
+                m_lang = id - BTN_LANG_ROW0;
+                m_langMenu = false;
+                saveState(); update(); break;
             case BTN_THEME: m_dark = !m_dark; saveState(); update(); break;
             case BTN_MIN: showMinimized(); break;
             case BTN_MAX: toggleMaximize(); break;
@@ -4512,7 +4842,8 @@ protected:
         }
         Layout L = computeLayout();
         int hit = hitButton(L, e->position());
-        int copyHit = (m_helpOpen || m_soundOpen || m_pomoInfoOpen)
+        int copyHit = (m_helpOpen || m_soundOpen || m_pomoInfoOpen ||
+                       m_langMenu)
                           ? -1 : markerCopyHit(L, scale(), e->position());
         if (copyHit != m_copyHoverIdx) {
             m_copyHoverIdx = copyHit;
@@ -4538,6 +4869,20 @@ protected:
     void mousePressEvent(QMouseEvent* e) override {
         if (e->button() != Qt::LeftButton) return;
         Layout L = computeLayout();
+        if (m_langMenu && m_sessUi == SESS_NONE && !m_helpOpen &&
+            !m_soundOpen && !m_pomoInfoOpen) {
+            int hit = hitButton(L, e->position());
+            if (hit >= BTN_LANG_ROW0 && hit <= BTN_LANG_ROW5)
+                doButton(hit); // select: persists + closes
+            else {
+                // button toggles it shut; outside click closes too.
+                // Either way the click is swallowed (no Start etc.).
+                m_langMenu = false;
+                update();
+            }
+            setFocus();
+            return;
+        }
         if (m_sessUi != SESS_NONE) {
             int winHit = hitButton(L, e->position());
             if (winHit == BTN_CLOSE || winHit == BTN_MAX ||
@@ -4628,6 +4973,7 @@ protected:
             toggleFullscreen();
     }
     void wheelEvent(QWheelEvent* e) override {
+        if (m_langMenu) return;
         if (m_helpOpen) {
             int d = e->angleDelta().y();
             if (d != 0) {
@@ -4718,6 +5064,12 @@ protected:
             } else if (e->key() == Qt::Key_F11) toggleFullscreen();
             return;
         }
+        if (m_langMenu) {
+            if (e->key() == Qt::Key_Escape) {
+                m_langMenu = false; update();
+            } else if (e->key() == Qt::Key_F11) toggleFullscreen();
+            return;
+        }
         if (e->isAutoRepeat()) return;
         if (m_helpOpen) {
             if (e->key() == Qt::Key_Escape) { m_helpOpen = false; update(); }
@@ -4794,7 +5146,8 @@ protected:
 
 private:
     bool m_demo = false;
-    bool m_dark = true, m_pt = false;
+    bool m_dark = true;
+    int m_lang = 0; // 0=en 1=pt 2=es 3=fr 4=de 5=it
     bool m_running = false;
     qint64 m_accumMs = 0;
     Clock::time_point m_steadyStart;
@@ -4843,6 +5196,7 @@ private:
     int m_sessHoverKind = 0, m_sessHoverIdx = -2;
     int m_hover = BTN_NONE, m_pressed = BTN_NONE;
     int m_copyHoverIdx = -1, m_pressedCopyIdx = -1, m_copiedIdx = -1;
+    bool m_langMenu = false; // header language dropdown open
     bool m_exportMenu = false; // ranking Export dropdown open
     bool m_periodMenu = false; // ranking chart period dropdown open
     int m_chartPeriod = 0; // 0=7 days, 1=30 days, 2=3 months, 3=1 year
@@ -4967,6 +5321,9 @@ int main(int argc, char* argv[]) {
             if (args[shotIdx + 1].contains(QStringLiteral("-light")))
                 w.setDemoLight();
             w.setDemoSound();
+        } else if (args[shotIdx + 1].startsWith(
+                       QStringLiteral("lang-menu"))) {
+            w.setDemoLangMenu();
         } else if (args[shotIdx + 1].startsWith(QStringLiteral("help"))) {
             w.setDemoHelp();
         } else {
@@ -4977,6 +5334,16 @@ int main(int argc, char* argv[]) {
         }
         if (args[shotIdx + 1].contains(QStringLiteral("-pt")))
             w.setDemoPt();
+        // --screenshot help-es / lang-menu-de / ranking-it ... :
+        // language suffix picks the demo language
+        if (args[shotIdx + 1].contains(QStringLiteral("-es")))
+            w.setDemoLang(2);
+        else if (args[shotIdx + 1].contains(QStringLiteral("-fr")))
+            w.setDemoLang(3);
+        else if (args[shotIdx + 1].contains(QStringLiteral("-de")))
+            w.setDemoLang(4);
+        else if (args[shotIdx + 1].contains(QStringLiteral("-it")))
+            w.setDemoLang(5);
         if (shotIdx + 3 < args.size()) {
             QStringList wh = args[shotIdx + 3].split('x');
             if (wh.size() == 2) w.resize(wh[0].toInt(), wh[1].toInt());

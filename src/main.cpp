@@ -38,9 +38,200 @@ using Clock = std::chrono::steady_clock;
 // ---------------------------------------------------------------- estado ---
 static HWND g_hwnd = nullptr;
 static bool g_dark = true;
-static bool g_pt = false;  // idioma da interface: false=English, true=Portugues
+// Interface language: 0=en 1=pt 2=es 3=fr 4=de 5=it. Every UI
+// string goes through T(english, portugues); for es/fr/de/it the
+// English text is the lookup key into kTrans below (131 entries,
+// alphabetical by key, binary searched), falling back to English
+// for anything untranslated.
+enum UiLang { UI_EN = 0, UI_PT, UI_ES, UI_FR, UI_DE, UI_IT,
+              UI_LANG_COUNT };
+static int g_lang = UI_EN;
+static bool g_langOpen = false; // header language dropdown
+static int g_langHover = -1;    // highlighted menu row, -1 = none
+static int LangIdx() {
+    return std::max(0, std::min(g_lang, (int)UI_LANG_COUNT - 1));
+}
+static const wchar_t* const kLangCodes[UI_LANG_COUNT] = {
+    L"EN", L"PT", L"ES", L"FR", L"DE", L"IT"};
+static const wchar_t* const kLangNames[UI_LANG_COUNT] = {
+    L"English", L"Portugu\u00eas", L"Espa\u00f1ol",
+    L"Fran\u00e7ais", L"Deutsch", L"Italiano"};
+static const wchar_t* const kLangStateValues[UI_LANG_COUNT] = {
+    L"en", L"pt", L"es", L"fr", L"de", L"it"};
+struct TransEntry {
+    const wchar_t* en;
+    const wchar_t* tr[4]; // es, fr, de, it
+};
+static const TransEntry kTrans[] = {
+    {L"%1 starts", {L"%1 inicios", L"%1 démarrages", L"%1 Starts", L"%1 avvii"}},
+    {L"1 start", {L"1 inicio", L"1 démarrage", L"1 Start", L"1 avvio"}},
+    {L"A session with this name already exists.", {L"Ya existe una sesión con este nombre.", L"Une session avec ce nom existe déjà.", L"Eine Sitzung mit diesem Namen gibt es schon.", L"Esiste già una sessione con questo nome."}},
+    {L"Adjust the selected field", {L"Ajustar el campo seleccionado", L"Ajuster le champ sélectionné", L"Ausgewähltes Feld anpassen", L"Regola il campo selezionato"}},
+    {L"Adjust the times to your rhythm: 25/5 is a starting point, not a rule.", {L"Ajusta los tiempos a tu ritmo: 25/5 es un punto de partida, no una regla.", L"Adaptez les durées à votre rythme : 25/5 est un point de départ, pas une règle.", L"Passe die Zeiten an deinen Rhythmus an: 25/5 ist ein Startpunkt, keine Regel.", L"Adatta i tempi al tuo ritmo: 25/5 è un punto di partenza, non una regola."}},
+    {L"After 4 blocks, take a longer break (15 minutes).", {L"Después de 4 bloques, toma un descanso más largo (15 minutos).", L"Après 4 blocs, prenez une pause plus longue (15 minutes).", L"Nach 4 Blöcken eine längere Pause machen (15 Minuten).", L"Dopo 4 blocchi, fai una pausa più lunga (15 minuti)."}},
+    {L"Again", {L"Otra vez", L"Encore", L"Nochmal", L"Di nuovo"}},
+    {L"Alarm", {L"Alarma", L"Alarme", L"Alarm", L"Allarme"}},
+    {L"Alarm / Sound", {L"Alarma / Sonido", L"Alarme / Son", L"Alarm / Ton", L"Allarme / Suono"}},
+    {L"Alarm sound", {L"Sonido de alarma", L"Son de l'alarme", L"Alarmton", L"Suono allarme"}},
+    {L"Audio files (*.wav *.mp3 *.ogg *.m4a *.flac);;All files (*)", {L"Archivos de audio (*.wav *.mp3 *.ogg *.m4a *.flac);;Todos los archivos (*)", L"Fichiers audio (*.wav *.mp3 *.ogg *.m4a *.flac);;Tous les fichiers (*)", L"Audiodateien (*.wav *.mp3 *.ogg *.m4a *.flac);;Alle Dateien (*)", L"File audio (*.wav *.mp3 *.ogg *.m4a *.flac);;Tutti i file (*)"}},
+    {L"BREAK", {L"DESCANSO", L"PAUSE", L"PAUSE", L"PAUSA"}},
+    {L"COUNTING", {L"CONTANDO", L"EN COURS", L"LÄUFT", L"IN CORSO"}},
+    {L"Calm", {L"Calma", L"Calme", L"Ruhig", L"Calma"}},
+    {L"Cancel", {L"Cancelar", L"Annuler", L"Abbrechen", L"Annulla"}},
+    {L"Choose", {L"Elegir", L"Choisir", L"Auswählen", L"Scegli"}},
+    {L"Choose alarm sound", {L"Elegir sonido de alarma", L"Choisir le son de l'alarme", L"Alarmton auswählen", L"Scegli suono allarme"}},
+    {L"Choose file…", {L"Elegir archivo…", L"Choisir un fichier…", L"Datei auswählen…", L"Scegli file…"}},
+    {L"Classic", {L"Clásico", L"Classique", L"Klassisch", L"Classico"}},
+    {L"Copy the time", {L"Copiar el tiempo", L"Copier le temps", L"Zeit kopieren", L"Copia il tempo"}},
+    {L"Couldn't play that file — Classic will play.", {L"No se pudo reproducir ese archivo: sonará Clásico.", L"Impossible de lire ce fichier — Classique sera joué.", L"Diese Datei konnte nicht abgespielt werden — Klassisch wird gespielt.", L"Impossibile riprodurre quel file: suonerà Classico."}},
+    {L"Counts nothing at all", {L"No cuenta nada", L"Ne compte rien du tout", L"Zählt gar nichts", L"Non conta nulla"}},
+    {L"Create", {L"Crear", L"Créer", L"Erstellen", L"Crea"}},
+    {L"Current marker  ", {L"Marcador actual  ", L"Marqueur actuel  ", L"Aktueller Marker  ", L"Marcatore attuale  "}},
+    {L"Custom file not found — Classic will play.", {L"Archivo personalizado no encontrado: sonará Clásico.", L"Fichier personnalisé introuvable — Classique sera joué.", L"Eigene Datei nicht gefunden — Klassisch wird gespielt.", L"File personalizzato non trovato: suonerà Classico."}},
+    {L"Custom file not found — using Classic.", {L"Archivo personalizado no encontrado: se usa Clásico.", L"Fichier personnalisé introuvable — Classique utilisé.", L"Eigene Datei nicht gefunden — Klassisch wird verwendet.", L"File personalizzato non trovato: uso Classico."}},
+    {L"Custom sound", {L"Sonido personalizado", L"Son personnalisé", L"Eigener Ton", L"Suono personalizzato"}},
+    {L"Dawn", {L"Amanecer", L"Aube", L"Morgenrot", L"Alba"}},
+    {L"Delete", {L"Supr", L"Suppr", L"Entf", L"Canc"}},
+    {L"Delete session", {L"Eliminar", L"Supprimer", L"Löschen", L"Elimina"}},
+    {L"Delete session?", {L"¿Eliminar sesión?", L"Supprimer la session ?", L"Sitzung löschen?", L"Eliminare la sessione?"}},
+    {L"Double click", {L"Doble clic", L"Double-clic", L"Doppelklick", L"Doppio clic"}},
+    {L"During focus, no phone, no tabs, no quick checks. Note distractions on paper and return.", {L"Durante el enfoque, sin teléfono, sin pestañas, sin vistazos rápidos. Anota las distracciones en papel y vuelve.", L"Pendant la concentration, pas de téléphone, pas d'onglets, pas de vérifications rapides. Notez les distractions sur papier et revenez.", L"Während der Fokuszeit kein Handy, keine Tabs, kein kurzes Nachsehen. Ablenkungen auf Papier notieren und zurück.", L"Durante la concentrazione, niente telefono, niente schede, niente controlli rapidi. Annota le distrazioni su carta e torna."}},
+    {L"Each Start counts; time is kept", {L"Cada inicio cuenta", L"Chaque démarrage compte", L"Jeder Start zählt", L"Ogni avvio conta"}},
+    {L"Ends at ", {L"Termina a las ", L"Se termine à ", L"Endet um ", L"Termina alle "}},
+    {L"Ends at %02d:%02d", {L"Termina a las %02d:%02d", L"Se termine à %02d:%02d", L"Endet um %02d:%02d", L"Termina alle %02d:%02d"}},
+    {L"Exit fullscreen / close help", {L"Salir / cerrar ayuda", L"Quitter / fermer l'aide", L"Verlassen / Hilfe schließen", L"Esci / chiudi aiuto"}},
+    {L"Export", {L"Exportar", L"Exporter", L"Exportieren", L"Esporta"}},
+    {L"FOCUS", {L"ENFOQUE", L"CONCENTRATION", L"FOKUS", L"CONCENTRAZIONE"}},
+    {L"Free", {L"Libre", L"Libre", L"Frei", L"Libero"}},
+    {L"Fullscreen", {L"Pantalla completa", L"Plein écran", L"Vollbild", L"Schermo intero"}},
+    {L"Fullscreen (clock or bar)", {L"Pantalla completa (reloj o barra)", L"Plein écran (horloge ou barre)", L"Vollbild (Uhr oder Leiste)", L"Schermo intero (orologio o barra)"}},
+    {L"GENERAL", {L"GENERAL", L"GÉNÉRAL", L"ALLGEMEIN", L"GENERALE"}},
+    {L"Give the session a name.", {L"Ponle un nombre a la sesión.", L"Donnez un nom à la session.", L"Gib der Sitzung einen Namen.", L"Dai un nome alla sessione."}},
+    {L"HOW TO MAKE IT WORK", {L"CÓMO HACERLO FUNCIONAR", L"COMMENT ÇA MARCHE", L"SO FUNKTIONIERT ES", L"COME FARLO FUNZIONARE"}},
+    {L"Help", {L"Ayuda", L"Aide", L"Hilfe", L"Aiuto"}},
+    {L"If you finish early, review or plan the next block instead of stopping.", {L"Si terminas antes, repasa o planifica el siguiente bloque en vez de parar.", L"Si vous finissez tôt, révisez ou planifiez le bloc suivant au lieu de vous arrêter.", L"Wenn du früher fertig bist, wiederhole oder plane den nächsten Block, statt aufzuhören.", L"Se finisci prima, ripassa o pianifica il prossimo blocco invece di fermarti."}},
+    {L"In Free mode nothing is counted.", {L"En modo Libre no se cuenta nada.", L"En mode Libre, rien n'est compté.", L"Im Frei-Modus wird nichts gezählt.", L"In modalità Libero non viene contato nulla."}},
+    {L"Keyboard shortcuts and where things live", {L"Atajos de teclado y dónde está cada cosa", L"Raccourcis clavier et où se trouve chaque chose", L"Tastenkürzel und wo alles ist", L"Scorciatoie da tastiera e dove si trova tutto"}},
+    {L"LONG BREAK", {L"DESCANSO LARGO", L"PAUSE LONGUE", L"LANGE PAUSE", L"PAUSA LUNGA"}},
+    {L"Last 1 year", {L"Último año", L"Dernière année", L"Letztes Jahr", L"Ultimo anno"}},
+    {L"Last 3 months", {L"Últimos 3 meses", L"3 derniers mois", L"Letzte 3 Monate", L"Ultimi 3 mesi"}},
+    {L"Last 30 days", {L"Últimos 30 días", L"30 derniers jours", L"Letzte 30 Tage", L"Ultimi 30 giorni"}},
+    {L"Last 7 days", {L"Últimos 7 días", L"7 derniers jours", L"Letzte 7 Tage", L"Ultimi 7 giorni"}},
+    {L"Last year", {L"Último año", L"Dernière année", L"Letztes Jahr", L"Ultimo anno"}},
+    {L"Light / dark theme", {L"Tema claro / oscuro", L"Thème clair / sombre", L"Helles / dunkles Design", L"Tema chiaro / scuro"}},
+    {L"Longest total time first", {L"Mayor tiempo total primero", L"Temps total le plus long d'abord", L"Längste Gesamtzeit zuerst", L"Tempo totale più lungo prima"}},
+    {L"MARKERS", {L"MARCADORES", L"MARQUEURS", L"MARKER", L"MARCATORI"}},
+    {L"Mark", {L"Marcar", L"Marquer", L"Markieren", L"Segna"}},
+    {L"Mark a marker", {L"Poner un marcador", L"Placer un marqueur", L"Marker setzen", L"Metti un marcatore"}},
+    {L"New session", {L"Nueva sesión", L"Nouvelle session", L"Neue Sitzung", L"Nuova sessione"}},
+    {L"No file chosen yet", {L"Ningún archivo elegido", L"Aucun fichier choisi", L"Noch keine Datei gewählt", L"Nessun file scelto"}},
+    {L"No markers recorded yet.", {L"Aún no hay marcadores.", L"Aucun marqueur pour le moment.", L"Noch keine Marker.", L"Nessun marcatore ancora."}},
+    {L"No sessions yet. Create a session to start ranking your study time.", {L"Aún no hay sesiones. Crea una para empezar a clasificar tu tiempo de estudio.", L"Aucune session pour le moment. Créez-en une pour classer votre temps d'étude.", L"Noch keine Sitzungen. Erstelle eine, um deine Lernzeit zu ranken.", L"Nessuna sessione ancora. Creane una per classificare il tuo tempo di studio."}},
+    {L"No sessions yet. Create one in the study session pill above the modes.", {L"Aún no hay sesiones. Crea una en el botón de sesión sobre los modos.", L"Aucune session. Créez-en une dans le bouton de session au-dessus des modes.", L"Noch keine Sitzungen. Erstelle eine über die Sitzungs-Schaltfläche über den Modi.", L"Nessuna sessione ancora. Creane una nel pulsante sessione sopra le modalità."}},
+    {L"On the break, actually rest: stand up, water, look away from the screen.", {L"En el descanso, descansa de verdad: levántate, agua, mira lejos de la pantalla.", L"Pendant la pause, reposez-vous vraiment : levez-vous, buvez de l'eau, regardez loin de l'écran.", L"In der Pause wirklich erholen: aufstehen, Wasser, weg vom Bildschirm schauen.", L"Nella pausa riposa davvero: alzati, bevi acqua, guarda lontano dallo schermo."}},
+    {L"PAUSED", {L"PAUSADO", L"EN PAUSE", L"PAUSIERT", L"IN PAUSA"}},
+    {L"Pause", {L"Pausar", L"Pause", L"Pause", L"Pausa"}},
+    {L"Pick a session above the modes", {L"Elige una sesión sobre los modos", L"Choisissez une session au-dessus des modes", L"Sitzung über den Modi wählen", L"Scegli una sessione sopra le modalità"}},
+    {L"Pick a wav, mp3, ogg, m4a or flac file.", {L"Elige un archivo wav, mp3, ogg, m4a o flac.", L"Choisissez un fichier wav, mp3, ogg, m4a ou flac.", L"Wähle eine wav-, mp3-, ogg-, m4a- oder flac-Datei.", L"Scegli un file wav, mp3, ogg, m4a o flac."}},
+    {L"Pick one task before starting; write it down.", {L"Elige una tarea antes de empezar; anótala.", L"Choisissez une tâche avant de commencer ; notez-la.", L"Wähle eine Aufgabe vor dem Start; schreib sie auf.", L"Scegli un compito prima di iniziare; scrivilo."}},
+    {L"Playful", {L"Divertido", L"Ludique", L"Verspielt", L"Divertente"}},
+    {L"READY", {L"LISTO", L"PRÊT", L"BEREIT", L"PRONTO"}},
+    {L"RUNNING", {L"EN MARCHA", L"EN COURS", L"LÄUFT", L"IN CORSO"}},
+    {L"Ranking (trophy)", {L"Ranking (trofeo)", L"Classement (trophée)", L"Ranking (Pokal)", L"Classifica (trofeo)"}},
+    {L"Recorded session time is never cleared by reset or restart; only deleting a session removes it.", {L"El tiempo registrado nunca se borra al reiniciar; solo eliminar la sesión lo quita.", L"Le temps enregistré n'est jamais effacé par une réinitialisation ; seule la suppression de la session l'enlève.", L"Aufgezeichnete Zeit wird durch Zurücksetzen nie gelöscht; nur das Löschen der Sitzung entfernt sie.", L"Il tempo registrato non viene mai cancellato azzerando; solo eliminando la sessione viene rimosso."}},
+    {L"Rename session", {L"Renombrar sesión", L"Renommer la session", L"Sitzung umbenennen", L"Rinomina sessione"}},
+    {L"Reset", {L"Poner a cero", L"Réinitialiser", L"Zurücksetzen", L"Azzera"}},
+    {L"Reset the cycle", {L"Reiniciar el ciclo", L"Réinitialiser le cycle", L"Zyklus zurücksetzen", L"Azzera il ciclo"}},
+    {L"Restart", {L"Reiniciar", L"Redémarrer", L"Neu starten", L"Riavvia"}},
+    {L"Restart the countdown", {L"Reiniciar la cuenta atrás", L"Redémarrer le compte à rebours", L"Countdown neu starten", L"Riavvia il conto alla rovescia"}},
+    {L"Restart the phase", {L"Reiniciar la fase", L"Redémarrer la phase", L"Phase neu starten", L"Riavvia la fase"}},
+    {L"Resume", {L"Continuar", L"Reprendre", L"Fortsetzen", L"Riprendi"}},
+    {L"SESSIONS", {L"SESIONES", L"SESSIONS", L"SITZUNGEN", L"SESSIONI"}},
+    {L"STOPWATCH", {L"CRONÓMETRO", L"CHRONOMÈTRE", L"STOPPUHR", L"CRONOMETRO"}},
+    {L"Save", {L"Guardar", L"Enregistrer", L"Speichern", L"Salva"}},
+    {L"Session name, e.g. Mathematics", {L"Nombre de la sesión, ej. Matemáticas", L"Nom de la session, ex. Mathématiques", L"Sitzungsname, z. B. Mathematik", L"Nome sessione, es. Matematica"}},
+    {L"Session pill", {L"Botón de sesión", L"Bouton de session", L"Sitzungs-Schaltfläche", L"Pulsante sessione"}},
+    {L"Session ranking", {L"Ranking de sesiones", L"Classement des sessions", L"Sitzungs-Ranking", L"Classifica sessioni"}},
+    {L"Session time is never cleared by resetting the clock; only deleting the session removes it.", {L"El tiempo de la sesión nunca se borra al reiniciar el reloj; solo eliminar la sesión lo quita.", L"Le temps de session n'est jamais effacé en réinitialisant ; seule la suppression l'enlève.", L"Sitzungszeit wird durch Zurücksetzen nie gelöscht; nur Löschen entfernt sie.", L"Il tempo della sessione non viene mai cancellato azzerando; solo eliminandola viene rimosso."}},
+    {L"Sessions organize your study time by subject, like Mathematics or Biology.", {L"Las sesiones organizan tu tiempo de estudio por materia, como Matemáticas o Biología.", L"Les sessions organisent votre temps d'étude par matière, comme les mathématiques ou la biologie.", L"Sitzungen ordnen deine Lernzeit nach Fach, etwa Mathematik oder Biologie.", L"Le sessioni organizzano il tempo di studio per materia, come Matematica o Biologia."}},
+    {L"Skip", {L"Saltar", L"Passer", L"Überspringen", L"Salta"}},
+    {L"Skip to the next phase", {L"Saltar a la siguiente fase", L"Passer à la phase suivante", L"Zur nächsten Phase springen", L"Salta alla fase successiva"}},
+    {L"Sound", {L"Sonido", L"Son", L"Ton", L"Suono"}},
+    {L"Space", {L"Espacio", L"Espace", L"Leertaste", L"Spazio"}},
+    {L"Space / Enter", {L"Espacio / Enter", L"Espace / Entrée", L"Leertaste / Enter", L"Spazio / Invio"}},
+    {L"Start", {L"Iniciar", L"Démarrer", L"Start", L"Avvia"}},
+    {L"Start / pause", {L"Iniciar / pausar", L"Démarrer / pause", L"Start / Pause", L"Avvia / pausa"}},
+    {L"Start / pause / stop the alarm", {L"Iniciar / pausar / parar la alarma", L"Démarrer / pause / arrêter l'alarme", L"Start / Pause / Alarm stoppen", L"Avvia / pausa / ferma l'allarme"}},
+    {L"Starts", {L"Inicios", L"Démarrages", L"Starts", L"Avvii"}},
+    {L"Stop alarm", {L"Parar alarma", L"Arrêter l'alarme", L"Alarm stoppen", L"Ferma allarme"}},
+    {L"Stopwatch", {L"Cronómetro", L"Chronomètre", L"Stoppuhr", L"Cronometro"}},
+    {L"Study session:", {L"Sesión de estudio:", L"Session d'étude :", L"Lernsitzung:", L"Sessione di studio:"}},
+    {L"Study session: ", {L"Sesión de estudio: ", L"Session d'étude : ", L"Lernsitzung: ", L"Sessione di studio: "}},
+    {L"Switch field", {L"Cambiar de campo", L"Changer de champ", L"Feld wechseln", L"Cambia campo"}},
+    {L"Switch sessions anytime in the pill above the modes.", {L"Cambia de sesión cuando quieras en el botón sobre los modos.", L"Changez de session à tout moment dans le bouton au-dessus des modes.", L"Wechsle Sitzungen jederzeit über die Schaltfläche über den Modi.", L"Cambia sessione quando vuoi nel pulsante sopra le modalità."}},
+    {L"TIME IS UP", {L"TIEMPO AGOTADO", L"TEMPS ÉCOULÉ", L"ZEIT UM", L"TEMPO SCADUTO"}},
+    {L"TIMER", {L"TEMPORIZADOR", L"MINUTEUR", L"TIMER", L"TIMER"}},
+    {L"That file could not be copied — using Classic.", {L"Ese archivo no se pudo copiar: se usa Clásico.", L"Ce fichier n'a pas pu être copié — Classique utilisé.", L"Diese Datei konnte nicht kopiert werden — Klassisch wird verwendet.", L"Quel file non è stato copiato: uso Classico."}},
+    {L"That file could not be played — using Classic.", {L"Ese archivo no se pudo reproducir: se usa Clásico.", L"Ce fichier n'a pas pu être lu — Classique utilisé.", L"Diese Datei konnte nicht abgespielt werden — Klassisch wird verwendet.", L"Quel file non è stato riprodotto: uso Classico."}},
+    {L"The trophy button next to the ? ranks sessions by total time, with today's time and starts (each Start / Resume press counts one).", {L"El botón de trofeo junto al ? clasifica las sesiones por tiempo total, con el tiempo de hoy y los inicios (cada Iniciar / Continuar cuenta uno).", L"Le bouton trophée à côté du ? classe les sessions par temps total, avec le temps du jour et les démarrages (chaque Démarrer / Reprendre compte).", L"Die Pokal-Schaltfläche neben dem ? rankt Sitzungen nach Gesamtzeit, mit heutiger Zeit und Starts (jeder Start / Fortsetzen zählt).", L"Il pulsante trofeo accanto al ? classifica le sessioni per tempo totale, con tempo di oggi e avvii (ogni Avvia / Riprendi conta uno)."}},
+    {L"The trophy button opens the ranking: total time, today's time and starts (how many times you pressed Start) for each session. Export there saves the sessions as CSV.", {L"El botón de trofeo abre el ranking: tiempo total, tiempo de hoy e inicios de cada sesión. Exportar ahí guarda las sesiones en CSV.", L"Le bouton trophée ouvre le classement : temps total, temps du jour et démarrages de chaque session. Exporter y enregistre les sessions en CSV.", L"Die Pokal-Schaltfläche öffnet das Ranking: Gesamtzeit, heutige Zeit und Starts jeder Sitzung. Exportieren speichert dort die Sitzungen als CSV.", L"Il pulsante trofeo apre la classifica: tempo totale, tempo di oggi e avvii di ogni sessione. Esporta lì salva le sessioni in CSV."}},
+    {L"Timer", {L"Temporizador", L"Minuteur", L"Timer", L"Timer"}},
+    {L"Toggle the alarm, pick its sound", {L"Alarma y su sonido", L"Alarme et son son", L"Alarm und Ton wählen", L"Allarme e suo suono"}},
+    {L"Total", {L"Total", L"Total", L"Gesamt", L"Totale"}},
+    {L"Total, today, starts, Export", {L"Total, hoy, inicios, Exportar", L"Total, aujourd'hui, démarrages, Exporter", L"Gesamt, heute, Starts, Exportieren", L"Totale, oggi, avvii, Esporta"}},
+    {L"Type focus / break minutes", {L"Minutos de enfoque / descanso", L"Minutes concentration / pause", L"Fokus- / Pausenminuten", L"Minuti concentrazione / pausa"}},
+    {L"Type the duration in the fields", {L"Duración en los campos", L"Durée dans les champs", L"Dauer in die Felder", L"Durata nei campi"}},
+    {L"What are sessions?", {L"¿Qué son las sesiones?", L"Que sont les sessions ?", L"Was sind Sitzungen?", L"Cosa sono le sessioni?"}},
+    {L"What is Pomodoro?", {L"¿Qué es Pomodoro?", L"Qu'est-ce que Pomodoro ?", L"Was ist Pomodoro?", L"Cos'è il Pomodoro?"}},
+    {L"With a session selected, all study time counts for it: stopwatch, timer and Pomodoro focus.", {L"Con una sesión elegida, todo el tiempo de estudio cuenta para ella: cronómetro, temporizador y enfoque Pomodoro.", L"Avec une session choisie, tout le temps d'étude compte pour elle : chronomètre, minuteur et concentration Pomodoro.", L"Mit gewählter Sitzung zählt alle Lernzeit dafür: Stoppuhr, Timer und Pomodoro-Fokus.", L"Con una sessione scelta, tutto il tempo di studio conta per lei: cronometro, timer e concentrazione Pomodoro."}},
+    {L"Work in focused blocks: 25 minutes of full focus, then a 5-minute break.", {L"Trabaja en bloques de enfoque: 25 minutos de concentración total, luego 5 de descanso.", L"Travaillez en blocs concentrés : 25 minutes de concentration totale, puis 5 minutes de pause.", L"Arbeite in Fokusblöcken: 25 Minuten volle Konzentration, dann 5 Minuten Pause.", L"Lavora in blocchi concentrati: 25 minuti di concentrazione totale, poi 5 minuti di pausa."}},
+    {L"break minutes", {L"minutos de descanso", L"minutes de pause", L"Pausenminuten", L"minuti di pausa"}},
+    {L"counts nothing", {L"no cuenta nada", L"ne compte rien", L"zählt nichts", L"non conta nulla"}},
+    {L"focus minutes", {L"minutos de enfoque", L"minutes de concentration", L"Fokusminuten", L"minuti di concentrazione"}},
+    {L"hours", {L"horas", L"heures", L"Stunden", L"ore"}},
+    {L"minutes", {L"minutos", L"minutes", L"Minuten", L"minuti"}},
+    {L"seconds", {L"segundos", L"secondes", L"Sekunden", L"secondi"}},
+    {L"today ", {L"hoy ", L"aujourd'hui ", L"heute ", L"oggi "}},
+    {L"“%1” and its recorded time will be removed.", {L"«%1» y su tiempo registrado se eliminarán.", L"« %1 » et son temps enregistré seront supprimés.", L"„%1“ und die aufgezeichnete Zeit werden entfernt.", L"«%1» e il suo tempo registrato verranno rimossi."}},
+    {L"“%s” and its recorded time will be removed.", {L"«%s» y su tiempo registrado se eliminarán.", L"« %s » et son temps enregistré seront supprimés.", L"„%s“ und die aufgezeichnete Zeit werden entfernt.", L"«%s» e il suo tempo registrato verranno rimossi."}},
+    {L"↑ ↓ / wheel", {L"↑ ↓ / rueda", L"↑ ↓ / molette", L"↑ ↓ / Rad", L"↑ ↓ / rotella"}},
+};
 static const wchar_t* T(const wchar_t* en, const wchar_t* pt) {
-    return g_pt ? pt : en;
+    if (g_lang == UI_EN) return en;
+    if (g_lang == UI_PT) return pt;
+    if (g_lang < UI_ES || g_lang >= UI_LANG_COUNT) return en;
+    int lo = 0, hi = (int)(sizeof(kTrans) / sizeof(kTrans[0])) - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        int cmp = wcscmp(en, kTrans[mid].en);
+        if (cmp == 0) return kTrans[mid].tr[g_lang - UI_ES];
+        if (cmp < 0) hi = mid - 1;
+        else lo = mid + 1;
+    }
+    return en; // untranslated: English fallback
+}
+// First run (no saved lang= yet): follow the Windows UI language.
+static int DetectSystemLang() {
+    switch (PRIMARYLANGID(GetUserDefaultUILanguage())) {
+        case LANG_PORTUGUESE: return UI_PT;
+        case LANG_SPANISH: return UI_ES;
+        case LANG_FRENCH: return UI_FR;
+        case LANG_GERMAN: return UI_DE;
+        case LANG_ITALIAN: return UI_IT;
+        default: return UI_EN;
+    }
+}
+// Saved lang= value; old files only ever wrote en|pt. Unknown
+// values keep the system-detected default instead of forcing en.
+static int ParseLangValue(const std::wstring& raw, int fallback) {
+    std::wstring val = raw;
+    while (!val.empty() &&
+           (val.back() == L'\r' || val.back() == L' ' ||
+            val.back() == L'\t'))
+        val.pop_back();
+    for (int i = 0; i < UI_LANG_COUNT; ++i)
+        if (val == kLangStateValues[i]) return i;
+    return fallback;
 }
 static bool g_running = false;
 static long long g_accumMs = 0;                 // tempo acumulado (pausado)
@@ -144,7 +335,9 @@ enum BtnId {
     BTN_SOUND_ROW0, BTN_SOUND_ROW1, BTN_SOUND_ROW2, BTN_SOUND_ROW3,
     BTN_SOUND_ROW4,
     BTN_SOUND_PLAY0, BTN_SOUND_PLAY1, BTN_SOUND_PLAY2, BTN_SOUND_PLAY3,
-    BTN_SOUND_PLAY4, BTN_MARKER_COPY, BTN_SESSION_INFO
+    BTN_SOUND_PLAY4, BTN_MARKER_COPY, BTN_SESSION_INFO,
+    BTN_LANG_ITEM0, BTN_LANG_ITEM1, BTN_LANG_ITEM2, BTN_LANG_ITEM3,
+    BTN_LANG_ITEM4, BTN_LANG_ITEM5
 };
 static bool g_helpOpen = false;
 static float g_helpScroll = 0; // px, help modal (small windows)
@@ -410,13 +603,16 @@ static std::wstring SessFormatMs(long long ms) {
     return buf;
 }
 static std::wstring SessStartsText(long long starts) {
+    static const wchar_t* const kStarts[UI_LANG_COUNT][2] = {
+        {L"%lld start", L"%lld starts"},
+        {L"%lld in\u00edcio", L"%lld in\u00edcios"},
+        {L"%lld inicio", L"%lld inicios"},
+        {L"%lld d\u00e9marrage", L"%lld d\u00e9marrages"},
+        {L"%lld Start", L"%lld Starts"},
+        {L"%lld avvio", L"%lld avvii"},
+    };
     wchar_t buf[48];
-    if (g_pt)
-        swprintf(buf, 48, starts == 1 ? L"%lld início" : L"%lld inícios",
-                 starts);
-    else
-        swprintf(buf, 48, starts == 1 ? L"%lld start" : L"%lld starts",
-                 starts);
+    swprintf(buf, 48, kStarts[LangIdx()][starts == 1 ? 0 : 1], starts);
     return buf;
 }
 static bool SessIsCounting() {
@@ -660,21 +856,37 @@ static std::vector<SessChartBar> SessChartBars() {
         std::mktime(&tmv); // normalize across month/year bounds
         return tmv;
     };
-    static const wchar_t* kDayEn[7] = {L"Sun", L"Mon", L"Tue", L"Wed",
-                                       L"Thu", L"Fri", L"Sat"};
-    static const wchar_t* kDayPt[7] = {L"Dom", L"Seg", L"Ter", L"Qua",
-                                       L"Qui", L"Sex", L"Sáb"};
-    static const wchar_t* kMonEn[12] = {L"J", L"F", L"M", L"A", L"M", L"J",
-                                        L"J", L"A", L"S", L"O", L"N", L"D"};
-    static const wchar_t* kMonPt[12] = {L"J", L"F", L"M", L"A", L"M", L"J",
-                                        L"J", L"A", L"S", L"O", L"N", L"D"};
+    // short weekday names (Sun..Sat) and month initials per language
+    static const wchar_t* const kDay[UI_LANG_COUNT][7] = {
+        {L"Sun", L"Mon", L"Tue", L"Wed", L"Thu", L"Fri", L"Sat"},
+        {L"Dom", L"Seg", L"Ter", L"Qua", L"Qui", L"Sex", L"S\u00e1b"},
+        {L"Dom", L"Lun", L"Mar", L"Mi\u00e9", L"Jue", L"Vie",
+         L"S\u00e1b"},
+        {L"Dim", L"Lun", L"Mar", L"Mer", L"Jeu", L"Ven", L"Sam"},
+        {L"So", L"Mo", L"Di", L"Mi", L"Do", L"Fr", L"Sa"},
+        {L"Dom", L"Lun", L"Mar", L"Mer", L"Gio", L"Ven", L"Sab"},
+    };
+    static const wchar_t* const kMon[UI_LANG_COUNT][12] = {
+        {L"J", L"F", L"M", L"A", L"M", L"J", L"J", L"A", L"S", L"O",
+         L"N", L"D"}, // Jan..Dec
+        {L"J", L"F", L"M", L"A", L"M", L"J", L"J", L"A", L"S", L"O",
+         L"N", L"D"}, // jan..dez
+        {L"E", L"F", L"M", L"A", L"M", L"J", L"J", L"A", L"S", L"O",
+         L"N", L"D"}, // ene..dic
+        {L"J", L"F", L"M", L"A", L"M", L"J", L"J", L"A", L"S", L"O",
+         L"N", L"D"}, // janv..d\u00e9c
+        {L"J", L"F", L"M", L"A", L"M", L"J", L"J", L"A", L"S", L"O",
+         L"N", L"D"}, // Jan..Dez
+        {L"G", L"F", L"M", L"A", L"M", L"G", L"L", L"A", L"S", L"O",
+         L"N", L"D"}, // gen..dic
+    };
     for (int i = 0; i < n; ++i) {
         SessChartBar& b = bars[(size_t)i];
         b.current = i == n - 1;
         wchar_t buf[16];
         if (g_chartPeriod == 3) {
             int mon = ((today.tm_mon - (n - 1 - i)) % 12 + 12) % 12;
-            b.label = g_pt ? kMonPt[mon] : kMonEn[mon];
+            b.label = kMon[LangIdx()][mon];
         } else if (g_chartPeriod == 2) {
             std::tm start = dateDaysAgo((n - 1 - i) * 7 + 6);
             swprintf(buf, 16, L"%02d/%02d", start.tm_mday,
@@ -685,7 +897,7 @@ static std::vector<SessChartBar> SessChartBars() {
             int ago = n - 1 - i;
             std::tm day = dateDaysAgo(ago);
             if (n == 7) {
-                b.label = g_pt ? kDayPt[day.tm_wday] : kDayEn[day.tm_wday];
+                b.label = kDay[LangIdx()][day.tm_wday];
             } else {
                 swprintf(buf, 16, L"%02d/%02d", day.tm_mday,
                          day.tm_mon + 1);
@@ -751,8 +963,15 @@ static std::string SessCsvField(const std::wstring& v) {
 // Starts are a lifetime count: total rows only, daily cells blank.
 static std::string SessSessionsCsv() {
     if (g_sessions.empty()) return "";
-    std::string out = g_pt ? "Data;Sess\xC3\xA3o;Tempo;In\xC3\xAD" "cios\n"
-                           : "Date;Session;Time;Starts\n";
+    static const char* const kCsvHeader[UI_LANG_COUNT] = {
+        "Date;Session;Time;Starts\n",
+        "Data;Sess\xC3\xA3o;Tempo;In\xC3\xAD" "cios\n",
+        "Fecha;Sesi\xC3\xB3n;Tiempo;Inicios\n",
+        "Date;Session;Temps;D\xC3\xA9marrages\n",
+        "Datum;Sitzung;Zeit;Starts\n",
+        "Data;Sessione;Tempo;Avvii\n",
+    };
+    std::string out = kCsvHeader[LangIdx()];
     std::map<std::string,
              std::vector<std::pair<std::wstring, long long>>> byDate;
     std::string today = SessDayKey(EpochMs());
@@ -784,7 +1003,8 @@ static std::string SessSessionsCsv() {
         const Session& se = g_sessions[i];
         std::wstring main, centis;
         FormatParts(SessDisplayTotalMs((int)i), main, centis);
-        out += "Total;" + SessCsvField(se.name) + ";" +
+        out += SessWideToUtf8(T(L"Total", L"Total")) + ";" +
+               SessCsvField(se.name) + ";" +
                SessWideToUtf8(main) + ";" + std::to_string(se.starts) +
                "\n";
     }
@@ -957,7 +1177,7 @@ static void SaveState() {
         else GetWindowRect(g_hwnd, &rc);
     }
     f << L"dark=" << (g_dark ? 1 : 0) << L"\n";
-    f << L"lang=" << (g_pt ? L"pt" : L"en") << L"\n";
+    f << L"lang=" << kLangStateValues[LangIdx()] << L"\n";
     f << L"top=0\n"; // legacy key, pin removed
     f << L"running=" << (g_running ? 1 : 0) << L"\n";
     f << L"elapsed=" << ElapsedMs() << L"\n";
@@ -1026,7 +1246,7 @@ static bool SystemPrefersDark() {
 }
 static void LoadState() {
     g_dark = SystemPrefersDark();
-    g_pt = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_PORTUGUESE;
+    g_lang = DetectSystemLang(); // saved lang= below wins
     std::wstring path = StateDir() + L"\\estado.txt";
     if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
         // migra o estado da pasta antiga (Cronometro) sem perder nada
@@ -1052,7 +1272,7 @@ static void LoadState() {
         std::wstring val = line.substr(eq + 1);
         try {
             if (key == L"dark") g_dark = std::stoi(val) != 0;
-            else if (key == L"lang") g_pt = (val == L"pt");
+            else if (key == L"lang") g_lang = ParseLangValue(val, g_lang);
             else if (key == L"top") { /* legacy key, ignored */ }
             else if (key == L"running") wasRunning = std::stoi(val) != 0;
             else if (key == L"elapsed") elapsed = std::stoll(val);
@@ -1271,7 +1491,8 @@ static Layout ComputeLayout(float w, float h) {
     L.minBtn = RectF(L.maxBtn.X - 4 * s - 32 * s, btnY, 32 * s, btnH);
     L.themeBtn = RectF(L.minBtn.X - 8 * s - 44 * s, btnY, 44 * s, btnH);
     L.helpBtn = RectF(L.themeBtn.X - 4 * s - 54 * s, btnY, 54 * s, btnH);
-    L.langBtn = RectF(L.helpBtn.X - 4 * s - 40 * s, btnY, 40 * s, btnH);
+    // code + chevron (EN v): wider than the old EN/PT toggle
+    L.langBtn = RectF(L.helpBtn.X - 4 * s - 56 * s, btnY, 56 * s, btnH);
 
     // taller than the design aspect: center the content group,
     // the card below absorbs the other half of the extra height
@@ -1418,6 +1639,28 @@ static Layout ComputeLayout(float w, float h) {
 static bool Inside(const RectF& r, float x, float y) {
     return x >= r.X && x <= r.GetRight() && y >= r.Y && y <= r.GetBottom();
 }
+// Language dropdown under the header button, same shape as the
+// ranking period/export menus: 6 rows of 32 + 4 padding top/bottom.
+// Left-aligned with the button, clamped inside the window.
+static RectF LangMenuRect(const Layout& L, float s) {
+    float mw = 184 * s, mh = (UI_LANG_COUNT * 32 + 8) * s;
+    float x = std::min(std::max(L.langBtn.X, 8 * s),
+                       std::max(8 * s, L.w - 8 * s - mw));
+    float y = L.langBtn.GetBottom() + 6 * s;
+    if (y + mh > L.h - 8 * s) y = std::max(8 * s, L.h - 8 * s - mh);
+    return RectF(x, y, mw, mh);
+}
+static RectF LangMenuItemRect(const Layout& L, float s, int i) {
+    RectF menu = LangMenuRect(L, s);
+    return RectF(menu.X + 4 * s, menu.Y + 4 * s + i * 32 * s,
+                 menu.Width - 8 * s, 32 * s);
+}
+static int LangMenuHit(const Layout& L, float s, float x, float y) {
+    if (!g_langOpen) return -1;
+    for (int i = 0; i < UI_LANG_COUNT; ++i)
+        if (Inside(LangMenuItemRect(L, s, i), x, y)) return i;
+    return -1;
+}
 // Markers panel geometry, shared by painting and hit-testing so the
 // per-row copy icon always matches what is on screen (scroll included).
 static float MarkerHeaderH(float s) { return 40 * s; }
@@ -1474,6 +1717,15 @@ static int HitButton(const Layout& L, float x, float y) {
         for (int i = 0; i < 5; ++i)
             if (Inside(L.soundRow[i], x, y)) return BTN_SOUND_ROW0 + i;
         return BTN_NONE;
+    }
+    if (g_langOpen) {
+        int item = LangMenuHit(L, g_scale, x, y);
+        if (item >= 0) return BTN_LANG_ITEM0 + item;
+        if (Inside(L.langBtn, x, y)) return BTN_LANG;
+        if (Inside(L.closeBtn, x, y)) return BTN_CLOSE;
+        if (Inside(L.maxBtn, x, y)) return BTN_MAX;
+        if (Inside(L.minBtn, x, y)) return BTN_MIN;
+        return BTN_NONE; // menu is modal over the content below it
     }
     if (Inside(L.closeBtn, x, y)) return BTN_CLOSE;
     if (Inside(L.helpBtn, x, y)) return BTN_HELP;
@@ -2546,7 +2798,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
             FillRound(g, RectF(tr.X + 8 * ms, tr.Y + 9 * ms, 3 * ms,
                                tr.Height - 18 * ms),
                       1.5f * ms, pal.green);
-            DrawTextIn(g, L"Total", fRowSemiM, pal.text,
+            DrawTextIn(g, T(L"Total", L"Total"), fRowSemiM, pal.text,
                        RectF(tr.X + 20 * ms, tr.Y + 2 * ms,
                              tr.Width - 20 * ms - 124 * ms, 22 * ms),
                        StringAlignmentNear);
@@ -2637,7 +2889,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
                        false, g_sessHoverKind == 10, pal, s, fBtn);
         RectF delBtn(hx + bw + 10 * s, y, bw, 42 * s);
         FillRound(g, delBtn, 10 * s, pal.red);
-        DrawTextIn(g, T(L"Delete", L"Excluir"), fBtn,
+        DrawTextIn(g, T(L"Delete session", L"Excluir"), fBtn,
                    Color(255, 255, 255, 255), delBtn);
         return;
     }
@@ -2767,6 +3019,43 @@ static void SessHit(const Layout& L, float s, float x, float y, int& kind,
         return;
     }
 }
+// Language dropdown, drawn last in Paint (above content and the
+// session UI), styled like the ranking period menu: opaque surface,
+// shadow, hover row, green check on the current language.
+static void DrawLangMenu(Graphics& g, const Layout& L, float s,
+                         const Palette& pal) {
+    if (!g_langOpen) return;
+    RectF menu = LangMenuRect(L, s);
+    FillRound(g, RectF(menu.X, menu.Y + 4 * s, menu.Width, menu.Height),
+              12 * s, Color(90, 0, 0, 0));
+    FillRound(g, menu, 12 * s, pal.surface);
+    StrokeRound(g, menu, 12 * s, pal.border);
+    for (int i = 0; i < UI_LANG_COUNT; ++i) {
+        RectF item = LangMenuItemRect(L, s, i);
+        bool hov = g_langHover == i;
+        bool sel = i == g_lang;
+        if (hov) FillRound(g, item, 8 * s, pal.hoverBg);
+        if (sel) { // check mark on the active language
+            float cx = item.X + 15 * s, cy = item.Y + item.Height / 2;
+            Pen pen(pal.green, 1.8f * s);
+            pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
+            pen.SetLineJoin(LineJoinRound);
+            g.DrawLine(&pen, cx - 4.5f * s, cy, cx - 1.5f * s,
+                       cy + 3.5f * s);
+            g.DrawLine(&pen, cx - 1.5f * s, cy + 3.5f * s,
+                       cx + 5 * s, cy - 4 * s);
+        }
+        DrawTextIn(g, kLangNames[i], MakeFont(13, sel),
+                   sel || hov ? pal.text : pal.secondary,
+                   RectF(item.X + 28 * s, item.Y,
+                         item.Width - 28 * s - 38 * s, item.Height),
+                   StringAlignmentNear);
+        DrawTextIn(g, kLangCodes[i], MakeFont(11, true), pal.tertiary,
+                   RectF(item.GetRight() - 38 * s, item.Y, 26 * s,
+                         item.Height),
+                   StringAlignmentFar);
+    }
+}
 static void Paint(HWND hwnd) {
 
     RECT rc;
@@ -2787,7 +3076,8 @@ static void Paint(HWND hwnd) {
     // transition fast path: blits only, no scene re-render
     if (g_transFromMode >= 0 && g_transNewReady && g_transOldBmp &&
         g_transOldW == w && g_transOldH == h && !g_helpOpen &&
-        !g_pomoInfoOpen && !g_soundOpen && g_sessUi == SESS_NONE) {
+        !g_pomoInfoOpen && !g_soundOpen && !g_langOpen &&
+        g_sessUi == SESS_NONE) {
         ComposeTransitionFrame(w, h);
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(hwnd, &ps);
@@ -2855,16 +3145,30 @@ static void Paint(HWND hwnd) {
             SolidBrush iconBrush(pal.text);
             g.FillEllipse(&iconBrush, cx - 1.4f * s, cy - 1.4f * s, 2.8f * s, 2.8f * s);
             FillRound(g, RectF(cx - 3.5f * s, ty - 10.5f * s, 7 * s, 3 * s), 1.5f * s, pal.text);
+            float titleW = std::min(
+                160 * s, std::max(0.0f, L.langBtn.X - tx - 32 * s));
             DrawTextIn(g, L"Study Timer", fHeader, pal.text,
-                       RectF(tx + 24 * s, 0, 160 * s, L.titleH),
+                       RectF(tx + 24 * s, 0, titleW, L.titleH),
                        StringAlignmentNear);
         }
-        // idioma (EN/PT)
+        // idioma: codigo + chevron, abre o menu de idiomas
         {
-            bool hov = g_hoverBtn == BTN_LANG;
+            bool hov = g_hoverBtn == BTN_LANG || g_langOpen;
             if (hov) FillRound(g, L.langBtn, 7 * s, pal.hoverBg);
-            DrawTextIn(g, g_pt ? L"PT" : L"EN", fBtn,
-                       hov ? pal.text : pal.secondary, L.langBtn);
+            DrawTextIn(g, kLangCodes[LangIdx()], fBtn,
+                       hov ? pal.text : pal.secondary,
+                       RectF(L.langBtn.X + 2 * s, L.langBtn.Y,
+                             L.langBtn.Width - 20 * s, L.langBtn.Height));
+            float chx = L.langBtn.GetRight() - 13 * s;
+            float chy = L.langBtn.Y + L.langBtn.Height / 2;
+            float dir = g_langOpen ? -1.0f : 1.0f; // flips when open
+            Pen pen(hov ? pal.text : pal.secondary, 1.4f * s);
+            pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
+            pen.SetLineJoin(LineJoinRound);
+            g.DrawLine(&pen, chx - 4 * s, chy - 2 * s * dir, chx,
+                       chy + 2.5f * s * dir);
+            g.DrawLine(&pen, chx, chy + 2.5f * s * dir, chx + 4 * s,
+                       chy - 2 * s * dir);
         }
         // aba Ajuda
         {
@@ -2946,7 +3250,12 @@ static void Paint(HWND hwnd) {
                 if (!selected && g_hoverBtn == id)
                     FillRound(g, r, r.Height / 2, pal.hoverBg);
                 bool lit = selected && TransEase() >= 0.5f;
-                DrawTextIn(g, label, fBtn,
+                Font* fSeg = fBtn;
+                float labelW = Measure(g, label, fSeg).Width;
+                if (labelW > r.Width - 12 * s) // e.g. Chronometre
+                    fSeg = MakeFont(14 * (r.Width - 12 * s) / labelW,
+                                    true);
+                DrawTextIn(g, label, fSeg,
                            lit ? pal.primaryText : pal.secondary, r);
             };
             segBtn(L.modeSwBtn, BTN_MODE_SW, T(L"Stopwatch", L"Cronômetro"), g_mode == MODE_STOPWATCH);
@@ -3141,6 +3450,14 @@ static void Paint(HWND hwnd) {
             Font* fBtnScaled = amt != 0.0f ? MakeFont(14 * k, true) : nullptr;
             Font* fUse = fBtnScaled ? fBtnScaled : fBtn;
             SizeF labelSize = Measure(g, label, fUse);
+            if (iconSpace + labelSize.Width > rr.Width - 10 * ss) {
+                // long label in a narrow button (e.g. DE
+                // Zurucksetzen): shrink the font, never overflow
+                float fit = (rr.Width - 10 * ss - iconSpace) /
+                            labelSize.Width;
+                fUse = MakeFont(14 * k * fit, true);
+                labelSize = Measure(g, label, fUse);
+            }
             float groupW = iconSpace + labelSize.Width;
             float gx = rr.X + (rr.Width - groupW) / 2;
             if (id == BTN_MAIN) {
@@ -3779,6 +4096,10 @@ static void Paint(HWND hwnd) {
             PaintSessionUi(g, L, pal, s, (float)w, (float)h, fBtn, fSmall,
                            fRow, fRowSemi);
 
+        if (g_sessUi == SESS_NONE && !g_helpOpen && !g_pomoInfoOpen &&
+            !g_soundOpen)
+            DrawLangMenu(g, L, s, pal);
+
         if (g_alarmRinging && g_flashPhase) {
             Pen flashPen(pal.red, 3.0f);
             g.DrawRectangle(&flashPen, 1.5f, 1.5f, w - 3.0f, h - 3.0f);
@@ -4064,9 +4385,21 @@ static void ChooseCustomAlarmFile() {
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = g_hwnd;
-    ofn.lpstrFilter =
-        g_pt ? L"Arquivos de áudio\0*.wav;*.mp3;*.ogg;*.wma;*.m4a\0"
-             : L"Audio files\0*.wav;*.mp3;*.ogg;*.wma;*.m4a\0";
+    static const wchar_t* const kAudioFilter[UI_LANG_COUNT] = {
+        L"Audio files\0*.wav;*.mp3;*.ogg;*.wma;*.m4a\0"
+        L"All files\0*.*\0",
+        L"Arquivos de \u00e1udio\0*.wav;*.mp3;*.ogg;*.wma;*.m4a\0"
+        L"Todos os arquivos\0*.*\0",
+        L"Archivos de audio\0*.wav;*.mp3;*.ogg;*.wma;*.m4a\0"
+        L"Todos los archivos\0*.*\0",
+        L"Fichiers audio\0*.wav;*.mp3;*.ogg;*.wma;*.m4a\0"
+        L"Tous les fichiers\0*.*\0",
+        L"Audiodateien\0*.wav;*.mp3;*.ogg;*.wma;*.m4a\0"
+        L"Alle Dateien\0*.*\0",
+        L"File audio\0*.wav;*.mp3;*.ogg;*.wma;*.m4a\0"
+        L"Tutti i file\0*.*\0",
+    };
+    ofn.lpstrFilter = kAudioFilter[LangIdx()];
     ofn.lpstrFile = file;
     ofn.nMaxFile = 4096;
     ofn.lpstrTitle = T(L"Choose alarm sound", L"Escolher som do alarme");
@@ -4428,13 +4761,24 @@ static void CopyTime() { // Ctrl+C: current time of the visible mode
 static void ExportSessionsCsv() {
     if (g_sessions.empty()) return;
     SessSync(); // credita o trecho ao vivo antes de escrever
-    wchar_t file[MAX_PATH] = L"sessions.csv";
-    if (g_pt) wcscpy_s(file, L"sessoes.csv");
+    static const wchar_t* const kCsvFileName[UI_LANG_COUNT] = {
+        L"sessions.csv", L"sessoes.csv", L"sesiones.csv",
+        L"sessions.csv", L"sitzungen.csv", L"sessioni.csv",
+    };
+    static const wchar_t* const kCsvFilter[UI_LANG_COUNT] = {
+        L"CSV file\0*.csv\0All files\0*.*\0",
+        L"Arquivo CSV\0*.csv\0Todos os arquivos\0*.*\0",
+        L"Archivo CSV\0*.csv\0Todos los archivos\0*.*\0",
+        L"Fichier CSV\0*.csv\0Tous les fichiers\0*.*\0",
+        L"CSV-Datei\0*.csv\0Alle Dateien\0*.*\0",
+        L"File CSV\0*.csv\0Tutti i file\0*.*\0",
+    };
+    wchar_t file[MAX_PATH];
+    wcscpy_s(file, kCsvFileName[LangIdx()]);
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = g_hwnd;
-    ofn.lpstrFilter = g_pt ? L"Arquivo CSV\0*.csv\0Todos os arquivos\0*.*\0"
-                           : L"CSV file\0*.csv\0All files\0*.*\0";
+    ofn.lpstrFilter = kCsvFilter[LangIdx()];
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH;
     ofn.lpstrDefExt = L"csv";
@@ -4491,7 +4835,17 @@ static void ToggleMaximize() {
     SaveState();
     InvalidateRect(g_hwnd, nullptr, FALSE);
 }
+static void SelectLanguage(int idx) {
+    if (idx < 0 || idx >= UI_LANG_COUNT) return;
+    g_lang = idx;
+    g_langOpen = false;
+    g_langHover = -1;
+    g_hoverBtn = BTN_NONE; // was a menu row id; next move re-hovers
+    SaveState(); // persists lang=en|pt|es|fr|de|it
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
 static void DoButton(int id) {
+    if (id != BTN_LANG) { g_langOpen = false; g_langHover = -1; }
     switch (id) {
         case BTN_SESSION_PILL:
             SessSync();
@@ -4579,7 +4933,8 @@ static void DoButton(int id) {
             InvalidateRect(g_hwnd, nullptr, FALSE);
             break;
         case BTN_LANG:
-            g_pt = !g_pt; SaveState();
+            g_langOpen = !g_langOpen;
+            g_langHover = g_langOpen ? g_lang : -1;
             InvalidateRect(g_hwnd, nullptr, FALSE);
             break;
         case BTN_THEME:
@@ -4739,6 +5094,27 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 return 0;
             }
+            if (g_langOpen && !g_helpOpen && !g_pomoInfoOpen &&
+                !g_soundOpen) {
+                int hit = HitButton(L, x, y);
+                int item = hit >= BTN_LANG_ITEM0 &&
+                                   hit <= BTN_LANG_ITEM5
+                               ? hit - BTN_LANG_ITEM0 : -1;
+                if (hit != g_hoverBtn || item != g_langHover) {
+                    g_hoverBtn = hit;
+                    g_langHover = item;
+                    g_markerCopyHover = -1;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                SetCursor(LoadCursorW(
+                    nullptr, hit != BTN_NONE ? IDC_HAND : IDC_ARROW));
+                if (!g_trackingMouse) {
+                    TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
+                    TrackMouseEvent(&tme);
+                    g_trackingMouse = true;
+                }
+                return 0;
+            }
             int hit = HitButton(L, x, y);
             int markerIdx = hit == BTN_MARKER_COPY
                                 ? MarkerCopyHit(L, x, y) : -1;
@@ -4760,6 +5136,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_MOUSELEAVE:
             g_trackingMouse = false;
             g_markerCopyHover = -1;
+            g_langHover = -1;
             g_sessHoverKind = 0;
             g_sessHoverIdx = -2;
             if (g_hoverBtn != BTN_NONE) {
@@ -4805,6 +5182,38 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
+            if (g_langOpen && !g_helpOpen && !g_pomoInfoOpen &&
+                !g_soundOpen) {
+                int item = LangMenuHit(L, g_scale, x, y);
+                if (item >= 0) { // select + persist + close
+                    SelectLanguage(item);
+                    SetFocus(hwnd);
+                    return 0;
+                }
+                if (Inside(L.langBtn, x, y)) { // toggle closed
+                    g_langOpen = false;
+                    g_langHover = -1;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    SetFocus(hwnd);
+                    return 0;
+                }
+                if (Inside(LangMenuRect(L, g_scale), x, y)) {
+                    SetFocus(hwnd); // menu padding: keep it open
+                    return 0;
+                }
+                // click outside closes; window controls still work,
+                // content clicks are swallowed (like the session
+                // dropdown) so dismissing never starts the timer
+                g_langOpen = false;
+                g_langHover = -1;
+                int winHit = HitButton(L, x, y);
+                if (winHit != BTN_CLOSE && winHit != BTN_MAX &&
+                    winHit != BTN_MIN) {
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    SetFocus(hwnd);
+                    return 0;
+                }
+            }
             int hit = HitButton(L, x, y);
             if (hit != BTN_NONE && ButtonEnabled(hit)) {
                 g_pressedBtn = hit;
@@ -4845,10 +5254,25 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             float x = (float)GET_X_LPARAM(lp), y = (float)GET_Y_LPARAM(lp);
             RECT rc; GetClientRect(hwnd, &rc);
             Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
+            if (g_langOpen) { // 2nd click of a double-click on EN v
+                bool ring = Inside(L.ring, x, y) &&
+                            !Inside(LangMenuRect(L, g_scale), x, y);
+                g_langOpen = false;
+                g_langHover = -1;
+                if (ring) ToggleFullscreen();
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             if (Inside(L.ring, x, y)) ToggleFullscreen();
             return 0;
         }
         case WM_MOUSEWHEEL: {
+            if (g_langOpen) {
+                g_langOpen = false;
+                g_langHover = -1;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             if (g_helpOpen) {
                 int d = GET_WHEEL_DELTA_WPARAM(wp);
                 g_helpScroll = std::max(0.0f, g_helpScroll +
@@ -4954,6 +5378,27 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     ToggleFullscreen();
                 }
                 return 0;
+            }
+            if (g_langOpen && !g_soundOpen && !g_helpOpen &&
+                !g_pomoInfoOpen) {
+                if (wp == VK_ESCAPE) {
+                    g_langOpen = false;
+                    g_langHover = -1;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (wp == VK_DOWN || wp == VK_UP) {
+                    int cur = g_langHover >= 0 ? g_langHover : g_lang;
+                    g_langHover = (cur + (wp == VK_DOWN ? 1 : -1) +
+                                   UI_LANG_COUNT) % UI_LANG_COUNT;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (wp == VK_RETURN) {
+                    SelectLanguage(g_langHover >= 0 ? g_langHover
+                                                    : g_lang);
+                    return 0;
+                }
             }
             if (lp & (1 << 30)) return 0; // ignora repeticao da tecla
             if (g_soundOpen) {
@@ -5120,6 +5565,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
+        case WM_ACTIVATE:
+            if (LOWORD(wp) == WA_INACTIVE && g_langOpen) {
+                g_langOpen = false;
+                g_langHover = -1;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
         case WM_CLOSE:
             StopAlarmSound();
             SaveState();
