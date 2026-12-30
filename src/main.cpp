@@ -140,7 +140,7 @@ enum BtnId {
     BTN_SOUND_ROW0, BTN_SOUND_ROW1, BTN_SOUND_ROW2, BTN_SOUND_ROW3,
     BTN_SOUND_ROW4,
     BTN_SOUND_PLAY0, BTN_SOUND_PLAY1, BTN_SOUND_PLAY2, BTN_SOUND_PLAY3,
-    BTN_SOUND_PLAY4, BTN_MARKER_COPY
+    BTN_SOUND_PLAY4, BTN_MARKER_COPY, BTN_SESSION_INFO
 };
 static bool g_helpOpen = false;
 static int g_hoverBtn = BTN_NONE;
@@ -723,6 +723,7 @@ static void SessHandleClick(int kind, int idx) {
             else if (kind == 4) { g_deleteIdx = idx; g_sessUi = SESS_DELETE; }
             else if (kind == 5) SessOpenEdit(-1, SESS_DROPDOWN);
             else if (kind == 13) { g_rankScroll = 0; g_rankingExportOpen = false; g_sessUi = SESS_RANKING; }
+            else if (kind == 8) { g_sessReturnUi = SESS_DROPDOWN; g_sessUi = SESS_INFO; }
             else g_sessUi = SESS_NONE; // clique fora fecha
             break;
         case SESS_EDIT:
@@ -1074,7 +1075,7 @@ static void LoadState() {
 // ---------------------------------------------------------------- layout ---
 struct Layout {
     float w, h, pad, titleH;
-    RectF sessionPill, rankingBtn;
+    RectF sessionPill, sessionInfoBtn, rankingBtn;
     RectF themeBtn, pinBtn, maxBtn, minBtn, closeBtn;
     RectF githubLink;
     RectF modeSeg, modeSwBtn, modeTimerBtn, modePomoBtn;
@@ -1107,14 +1108,18 @@ static Layout ComputeLayout(float w, float h) {
     // taller than the design aspect: center the content group,
     // the card below absorbs the other half of the extra height
     float extraY = std::max(0.0f, (h - 700 * s) / 2.0f);
-    // pilula de sessao + botao de ranking logo a direita, o conjunto
-    // centralizado acima do seletor de modos
-    float rankW = 38 * s, rankGap = 8 * s;
-    float pillW = std::min(340 * s, w - 48 * s - rankW - rankGap);
-    float groupX = (w - (pillW + rankGap + rankW)) / 2.0f;
+    // pilula de sessao + "?" (explicacao) + botao de ranking, o
+    // conjunto centralizado acima do seletor de modos; a pilula
+    // encolhe primeiro em janela estreita (nome longo vira "...")
+    float rankW = 38 * s, infoW = 30 * s, rankGap = 8 * s;
+    float pillW = std::min(340 * s,
+                           w - 48 * s - infoW - rankW - rankGap * 2);
+    float groupX = (w - (pillW + rankGap + infoW + rankGap + rankW)) / 2.0f;
     L.sessionPill = RectF(groupX, L.titleH + 6 * s + extraY, pillW, 30 * s);
-    L.rankingBtn = RectF(groupX + pillW + rankGap, L.sessionPill.Y,
-                         rankW, 30 * s);
+    L.sessionInfoBtn = RectF(groupX + pillW + rankGap, L.sessionPill.Y,
+                             infoW, 30 * s);
+    L.rankingBtn = RectF(L.sessionInfoBtn.GetRight() + rankGap,
+                         L.sessionPill.Y, rankW, 30 * s);
     float segW = std::min(392 * s, w - 48 * s), segH = 36 * s;
     L.modeSeg = RectF((w - segW) / 2.0f, L.titleH + 44 * s + extraY, segW, segH);
     float segBtnW = (segW - 8 * s) / 3;
@@ -1289,6 +1294,7 @@ static int HitButton(const Layout& L, float x, float y) {
     if (Inside(L.pinBtn, x, y)) return BTN_PIN;
     if (Inside(L.themeBtn, x, y)) return BTN_THEME;
     if (Inside(L.sessionPill, x, y)) return BTN_SESSION_PILL;
+    if (Inside(L.sessionInfoBtn, x, y)) return BTN_SESSION_INFO;
     if (Inside(L.rankingBtn, x, y)) return BTN_RANKING;
     if (Inside(L.modeSwBtn, x, y)) return BTN_MODE_SW;
     if (Inside(L.modeTimerBtn, x, y)) return BTN_MODE_TIMER;
@@ -1820,8 +1826,22 @@ static void DrawSessionPill(Graphics& g, const Layout& L, const Palette& pal,
     g.DrawLine(&pen, cx - 5 * s, cy - 2.5f * s, cx, cy + 2.5f * s);
     g.DrawLine(&pen, cx, cy + 2.5f * s, cx + 5 * s, cy - 2.5f * s);
 }
+// botao "?" entre a pilula e o trofeu: abre a explicacao
+// "What are sessions?" (SESS_INFO). Mesmo chip da pilula (superficie
+// + borda, hover nos dois temas); com o dropdown aberto o hover vem
+// do SessHit (kind 8), pois o HitButton so trata a janela ali.
+static void DrawSessionInfoButton(Graphics& g, const Layout& L,
+                                  const Palette& pal) {
+    bool hov = g_hoverBtn == BTN_SESSION_INFO || g_sessHoverKind == 8 ||
+               g_sessUi == SESS_INFO;
+    RectF r = L.sessionInfoBtn;
+    FillRound(g, r, r.Height / 2, hov ? pal.hoverBg : pal.surface);
+    StrokeRound(g, r, r.Height / 2, pal.border);
+    DrawTextIn(g, L"?", MakeFont(14, true), hov ? pal.text : pal.secondary,
+               r);
+}
 // botao de ranking (trofeu), chip da mesma altura da pilula, logo a
-// direita dela
+// direita do "?" 
 static void DrawRankingButton(Graphics& g, const Layout& L,
                               const Palette& pal, float s) {
     bool hov = g_hoverBtn == BTN_RANKING || g_sessUi == SESS_RANKING;
@@ -2366,10 +2386,10 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
                  L"No modo Livre nada é contabilizado."));
         bullet(T(L"Switch sessions anytime in the pill above the modes.",
                  L"Troque de sessão quando quiser no botão acima dos modos."));
-        bullet(T(L"The trophy button next to the pill ranks sessions by "
+        bullet(T(L"The trophy button next to the ? ranks sessions by "
                  L"total time, with today's time and starts (each "
                  L"Start / Resume press counts one).",
-                 L"O botão de troféu ao lado da sessão mostra o ranking "
+                 L"O botão de troféu ao lado do ? mostra o ranking "
                  L"por tempo total, com o tempo de hoje e os inícios "
                  L"(cada Iniciar / Continuar conta um)."));
         bullet(T(L"Recorded session time is never cleared by reset or "
@@ -2380,13 +2400,14 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
     }
 }
 // kinds: 1 pill, 2 row(idx), 3 rename, 4 trash, 5 new, 6 confirm,
-// 10 cancel, 11 delete, 12 close, 13 ranking,
+// 8 question, 10 cancel, 11 delete, 12 close, 13 ranking,
 // 14 Export select toggle, 15 CSV option
 static void SessHit(const Layout& L, float s, float x, float y, int& kind,
                     int& idx) {
     kind = 0; idx = -2;
     if (g_sessUi == SESS_DROPDOWN) {
         if (Inside(L.sessionPill, x, y)) { kind = 1; return; }
+        if (Inside(L.sessionInfoBtn, x, y)) { kind = 8; return; }
         if (Inside(L.rankingBtn, x, y)) { kind = 13; return; }
         RectF panel = SessPanelRect(L.sessionPill, s);
         if (!Inside(panel, x, y)) return;
@@ -2598,6 +2619,7 @@ static void Paint(HWND hwnd) {
         }
 
         DrawSessionPill(g, L, pal, s);
+        DrawSessionInfoButton(g, L, pal);
         DrawRankingButton(g, L, pal, s);
 
         // ----- seletor de modo -----
@@ -4086,6 +4108,11 @@ static void DoButton(int id) {
             SessSync();
             g_sessScroll = 0;
             g_sessUi = SESS_DROPDOWN;
+            InvalidateRect(g_hwnd, nullptr, FALSE);
+            break;
+        case BTN_SESSION_INFO:
+            g_sessReturnUi = SESS_NONE;
+            g_sessUi = SESS_INFO;
             InvalidateRect(g_hwnd, nullptr, FALSE);
             break;
         case BTN_RANKING:

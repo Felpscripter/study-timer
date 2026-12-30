@@ -156,7 +156,7 @@ enum BtnId {
     BTN_SOUND_ROW0, BTN_SOUND_ROW1, BTN_SOUND_ROW2, BTN_SOUND_ROW3,
     BTN_SOUND_ROW4,
     BTN_SOUND_PLAY0, BTN_SOUND_PLAY1, BTN_SOUND_PLAY2, BTN_SOUND_PLAY3,
-    BTN_SOUND_PLAY4
+    BTN_SOUND_PLAY4, BTN_SESSION_INFO
 };
 enum AppMode { MODE_STOPWATCH = 0, MODE_TIMER = 1, MODE_POMODORO = 2 };
 enum PomoPhase { PHASE_FOCUS = 0, PHASE_BREAK = 1, PHASE_LONG_BREAK = 2 };
@@ -172,7 +172,7 @@ enum SessUi { SESS_NONE = 0, SESS_DROPDOWN, SESS_EDIT,
 
 struct Layout {
     qreal pad, titleH;
-    QRectF sessionPill, rankingBtn;
+    QRectF sessionPill, sessionInfoBtn, rankingBtn;
     QRectF themeBtn, pinBtn, minBtn, maxBtn, closeBtn, helpBtn, langBtn, githubLink;
     QRectF modeSeg, modeSwBtn, modeTimerBtn, modePomoBtn, ring;
     QRectF lapBtn, mainBtn, restartBtn, skipBtn;
@@ -345,6 +345,9 @@ public:
         m_mode = MODE_POMODORO; m_pt = pt; m_pomoInfoOpen = true; update();
     }
     void setDemoSessions() { m_sessUi = SESS_DROPDOWN; update(); }
+    void setDemoSessionInfo() {
+        m_sessReturnUi = SESS_NONE; m_sessUi = SESS_INFO; update();
+    }
     void setDemoPt() { m_pt = true; update(); }
     void setDemoLongSession() { // long PT name: pill must ellipsize
         m_pt = true;
@@ -630,26 +633,30 @@ protected:
         // taller than the design aspect: center the content group,
         // the card below absorbs the other half of the extra height
         qreal extraY = std::max(0.0, (h - 700 * s) / 2);
-        // session pill + ranking button, centered as a group above modes.
+        // session pill + "?" + ranking button, centered as a group
+        // above modes.
         // Pill hugs its label (icon + text + chevron), capped for long names.
         QString pillLabel = T("Study session: ", "Sessão de estudo: ") +
                             activeSessionName();
         qreal labelW = QFontMetricsF(font(12.5 * s, true))
                            .horizontalAdvance(pillLabel);
-        qreal rankW = 36 * s, pillGap = 8 * s;
-        // cap beside the trophy; book (36) + chevron (40) stay fixed,
-        // the label ellipsizes on one line inside what remains
+        qreal rankW = 36 * s, infoBtnW = 30 * s, pillGap = 8 * s;
+        // cap beside the "?" and trophy; book (36) + chevron (40)
+        // stay fixed, the label ellipsizes inside what remains
         qreal pillMax = std::max(160 * s,
                                  std::min(360 * s,
-                                          w - 32 * s - rankW - pillGap));
+                                          w - 32 * s - infoBtnW - rankW -
+                                              pillGap * 2));
         qreal pillW = std::clamp(labelW + 92 * s,
                                  std::min(220 * s, pillMax), pillMax);
-        qreal groupW = pillW + pillGap + rankW;
+        qreal groupW = pillW + pillGap + infoBtnW + pillGap + rankW;
         qreal groupX = (w - groupW) / 2;
-        L.sessionPill = QRectF(groupX, L.titleH + 6 * s + extraY,
-                               pillW, 30 * s);
-        L.rankingBtn = QRectF(groupX + pillW + pillGap,
-                              L.titleH + 6 * s + extraY, rankW, 30 * s);
+        qreal pillY = L.titleH + 6 * s + extraY;
+        L.sessionPill = QRectF(groupX, pillY, pillW, 30 * s);
+        L.sessionInfoBtn = QRectF(groupX + pillW + pillGap, pillY,
+                                  infoBtnW, 30 * s);
+        L.rankingBtn = QRectF(L.sessionInfoBtn.right() + pillGap, pillY,
+                              rankW, 30 * s);
         qreal segW = std::min(392 * s, w - 48 * s), segH = 36 * s;
         L.modeSeg = QRectF((w - segW) / 2, L.titleH + 44 * s + extraY, segW, segH);
         qreal segBtnW = (segW - 8 * s) / 3;
@@ -795,6 +802,7 @@ protected:
         if (in(L.pinBtn)) return BTN_PIN;
         if (in(L.themeBtn)) return BTN_THEME;
         if (in(L.sessionPill)) return BTN_SESSION_PILL;
+        if (in(L.sessionInfoBtn)) return BTN_SESSION_INFO;
         if (in(L.rankingBtn)) return BTN_RANKING;
         if (in(L.modeSwBtn)) return BTN_MODE_SW;
         if (in(L.modeTimerBtn)) return BTN_MODE_TIMER;
@@ -1814,8 +1822,8 @@ protected:
             }},
             {T("SESSIONS", "SESSÕES"), {
                 {T("Session pill", "Botão de sessão"),
-                 T("Pick a session above modes",
-                   "Escolha a sessão acima")},
+                 T("Pick a session; ? explains",
+                   "Escolha a sessão; ? explica")},
                 {T("Free", "Livre"),
                  T("Counts nothing at all",
                    "Não conta nada")},
@@ -2386,9 +2394,22 @@ protected:
                Qt::AlignLeft);
         drawChevronDown(g, QPointF(r.right() - 20 * s, r.center().y()),
                         s * 1.15, pal.secondary);
+        drawSessionInfoButton(g, L, pal, s);
         drawRankingButton(g, L, pal, s);
     }
-    // Trophy chip immediately right of the session pill: opens ranking.
+    // "?" chip immediately left of the trophy: opens the existing
+    // "What are sessions?" explanation. Same pill surface/border and
+    // hover treatment as the session pill, in both themes.
+    void drawSessionInfoButton(QPainter& g, const Layout& L,
+                               const Palette& pal, qreal s) {
+        bool hov = m_hover == BTN_SESSION_INFO || m_sessUi == SESS_INFO;
+        QRectF r = L.sessionInfoBtn;
+        fillRound(g, r, r.height() / 2, hov ? pal.hoverBg : pal.surface);
+        strokeRound(g, r, r.height() / 2, pal.border);
+        textIn(g, QStringLiteral("?"), font(13.5 * s, true),
+               hov ? pal.text : pal.secondary, r);
+    }
+    // Trophy chip right of the "?" button: opens ranking.
     void drawRankingButton(QPainter& g, const Layout& L,
                            const Palette& pal, qreal s) {
         bool hov = m_hover == BTN_RANKING || m_sessUi == SESS_RANKING;
@@ -2947,6 +2968,7 @@ protected:
         kind = 0; idx = -2;
         if (m_sessUi == SESS_DROPDOWN) {
             if (L.sessionPill.contains(p)) { kind = 1; return; }
+            if (L.sessionInfoBtn.contains(p)) { kind = 8; return; }
             QRectF panel = sessPanelRect(L, s);
             if (!panel.contains(p)) return;
             int total = sessListCount() + 1;
@@ -3054,6 +3076,9 @@ protected:
         switch (m_sessUi) {
             case SESS_DROPDOWN:
                 if (kind == 1) { m_sessUi = SESS_NONE; }
+                else if (kind == 8) {
+                    m_sessReturnUi = SESS_NONE; m_sessUi = SESS_INFO;
+                }
                 else if (kind == 2) { m_sessUi = SESS_NONE; selectSession(idx); }
                 else if (kind == 3) sessOpenEdit(idx, SESS_DROPDOWN);
                 else if (kind == 4) {
@@ -3910,6 +3935,12 @@ protected:
                 m_sessUi = SESS_DROPDOWN;
                 update();
                 break;
+            case BTN_SESSION_INFO:
+                m_exportMenu = false;
+                m_sessReturnUi = SESS_NONE;
+                m_sessUi = SESS_INFO;
+                update();
+                break;
             case BTN_RANKING:
                 m_exportMenu = false;
                 sessSync();
@@ -4397,7 +4428,11 @@ int main(int argc, char* argv[]) {
         StudyTimer w(true);
         if (args[shotIdx + 1].startsWith(QStringLiteral("pomodoro-info")))
             w.setDemoPomoInfo(args[shotIdx + 1].endsWith(QStringLiteral("-pt")));
-        else if (args[shotIdx + 1].startsWith(QStringLiteral("sessions"))) {
+        else if (args[shotIdx + 1].startsWith(QStringLiteral("session-info"))) {
+            if (args[shotIdx + 1].contains(QStringLiteral("-light")))
+                w.setDemoLight();
+            w.setDemoSessionInfo();
+        } else if (args[shotIdx + 1].startsWith(QStringLiteral("sessions"))) {
             if (args[shotIdx + 1].endsWith("-light")) w.setDemoLight();
             w.setDemoSessions();
         } else if (args[shotIdx + 1].startsWith(
