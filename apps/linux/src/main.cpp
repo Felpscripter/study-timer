@@ -1388,8 +1388,8 @@ protected:
             QPainter bg(&m_bgCache);
             bg.setRenderHint(QPainter::Antialiasing);
             bg.setRenderHint(QPainter::SmoothPixmapTransform);
-            QColor ink = m_dark ? QColor(255, 255, 255, 28)
-                                : QColor(0, 0, 0, 32);
+            QColor ink = m_dark ? QColor(255, 255, 255, 18)
+                                : QColor(0, 0, 0, 22);
             bg.setPen(QPen(ink, 1.5 * s, Qt::SolidLine, Qt::RoundCap,
                            Qt::RoundJoin));
             bg.setBrush(Qt::NoBrush);

@@ -2332,7 +2332,7 @@ static void DrawWatermark(Graphics& g, float s, float w, float h) {
         bg.SetPixelOffsetMode(PixelOffsetModeHalf);
         bg.SetCompositingQuality(CompositingQualityHighQuality);
         bg.Clear(Color(0, 0, 0, 0));
-        Color ink = g_dark ? Color(28, 255, 255, 255) : Color(32, 0, 0, 0);
+        Color ink = g_dark ? Color(18, 255, 255, 255) : Color(22, 0, 0, 0);
         Pen pen(ink, 1.5f);
         pen.SetStartCap(LineCapRound);
         pen.SetEndCap(LineCapRound);
