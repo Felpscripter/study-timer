@@ -306,16 +306,17 @@ struct Session {
     // (so excluir a sessao apaga o tempo registrado dela)
     std::map<std::string, long long> days;
 };
-enum SessUi { SESS_NONE = 0, SESS_DROPDOWN, SESS_STARTUP, SESS_EDIT,
+enum SessUi { SESS_NONE = 0, SESS_DROPDOWN, SESS_EDIT,
               SESS_DELETE, SESS_INFO, SESS_RANKING };
 static std::vector<Session> g_sessions;
 static int g_activeSession = -1; // -1 = Livre (nao conta nada)
-static bool g_sessionAsk = true; // modal de selecao ao abrir
+// Legacy state key (sessionAsk): parsed and written back only for
+// back-compat; the app no longer asks for a session on startup.
+static bool g_sessionAsk = true;
 static long long g_sessLastMs = 0;
 static bool g_sessCounting = false;
 static int g_sessUi = SESS_NONE;
 static int g_sessReturnUi = SESS_NONE;
-static int g_modalSel = -1;
 static int g_editIdx = -1, g_deleteIdx = -1;
 static std::wstring g_editText, g_editErrorText;
 static bool g_editError = false;
@@ -492,7 +493,7 @@ static RectF SessCardRect(float wMax, float hgt, float s) {
 }
 // escala dos modais de sessao: acompanha a janela, mas com teto perto
 // da escala DPI base, para o modal nao ficar gigante maximizado /
-// em tela cheia (a 100% o modal inicial tem no maximo 380 px)
+// em tela cheia
 static float SessModalScale(float s) {
     return std::min(s, g_baseScale * 1.15f);
 }
@@ -500,29 +501,6 @@ static RectF SessCardRectScaled(float wMax, float hgt, float ms, float s) {
     float cw = std::min(wMax * ms, g_layoutW - 32 * s);
     float ch = std::min(hgt * ms, g_layoutH - 32 * s);
     return RectF((g_layoutW - cw) / 2, (g_layoutH - ch) / 2, cw, ch);
-}
-// modal inicial compacto: titulo 48 + linhas de 40 + nova sessao +
-// checkbox + Selecionar (sem botao "Nao obrigado")
-static float SessStartupHeight(int vis) {
-    return 48.0f + (vis * 40.0f - 4.0f) + 8.0f + 34.0f + 10.0f + 24.0f +
-           8.0f + 38.0f + 16.0f;
-}
-static int SessStartupVisible(float s) {
-    float ms = SessModalScale(s);
-    int vis = std::min(SessListCount(), 5);
-    while (vis > 1 && SessStartupHeight(vis) * ms > g_layoutH - 32 * s)
-        --vis;
-    return vis;
-}
-static RectF SessStartupCard(float s) {
-    return SessCardRectScaled(380, SessStartupHeight(SessStartupVisible(s)),
-                              SessModalScale(s), s);
-}
-static RectF SessStartupRow(const RectF& card, int row, float s) {
-    float ms = SessModalScale(s);
-    return RectF(card.X + 16 * ms,
-                 card.Y + 48 * ms + (row - g_sessScroll) * 40 * ms,
-                 card.Width - 32 * ms, 36 * ms);
 }
 // ranking: todas as sessoes (sem Livre), maior tempo total primeiro
 static std::vector<int> SessRankingOrder() {
@@ -714,14 +692,8 @@ static void SessConfirmEdit() {
         Session se; se.name = name;
         g_sessions.push_back(se);
         int newIdx = (int)g_sessions.size() - 1;
-        if (g_sessReturnUi == SESS_STARTUP) {
-            g_modalSel = newIdx;
-            SaveState();
-            g_sessUi = SESS_STARTUP;
-        } else {
-            g_sessUi = SESS_NONE;
-            SelectSession(newIdx);
-        }
+        g_sessUi = SESS_NONE;
+        SelectSession(newIdx);
     }
     SessInvalidate();
 }
@@ -752,13 +724,6 @@ static void SessHandleClick(int kind, int idx) {
             else if (kind == 5) SessOpenEdit(-1, SESS_DROPDOWN);
             else if (kind == 13) { g_rankScroll = 0; g_rankingExportOpen = false; g_sessUi = SESS_RANKING; }
             else g_sessUi = SESS_NONE; // clique fora fecha
-            break;
-        case SESS_STARTUP:
-            if (kind == 2) g_modalSel = idx;
-            else if (kind == 6) { g_sessUi = SESS_NONE; SelectSession(g_modalSel); }
-            else if (kind == 5) SessOpenEdit(-1, SESS_STARTUP);
-            else if (kind == 8) { g_sessReturnUi = SESS_STARTUP; g_sessUi = SESS_INFO; }
-            else if (kind == 9) { g_sessionAsk = !g_sessionAsk; SaveState(); }
             break;
         case SESS_EDIT:
             if (kind == 6) SessConfirmEdit();
@@ -2188,70 +2153,6 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
     }
     SolidBrush dim(Color(165, 0, 0, 0));
     g.FillRectangle(&dim, 0.0f, 0.0f, w, h);
-    if (g_sessUi == SESS_STARTUP) {
-        float ms = SessModalScale(s), ratio = ms / s;
-        Font* fBtnM = MakeFont(14 * ratio, true);
-        Font* fTitleM = MakeFont(15.5f * ratio, true, true);
-        Font* fRowM = MakeFont(13.5f * ratio, false);
-        Font* fRowSemiM = MakeFont(13.5f * ratio, true);
-        Font* fSmallM = MakeFont(11 * ratio, false);
-        RectF card = SessStartupCard(s);
-        FillRound(g, card, 16 * ms, pal.surface);
-        StrokeRound(g, card, 16 * ms, pal.border);
-        float hx = card.X + 18 * ms;
-        DrawTextIn(g, T(L"Select a session?", L"Deseja selecionar uma sessão?"),
-                   fTitleM, pal.text,
-                   RectF(hx, card.Y + 10 * ms, card.Width - 76 * ms, 28 * ms),
-                   StringAlignmentNear);
-        RectF qBtn(card.GetRight() - 46 * ms, card.Y + 10 * ms, 28 * ms,
-                   28 * ms);
-        bool qh = g_sessHoverKind == 8;
-        FillRound(g, qBtn, 14 * ms, qh ? pal.hoverBg : pal.bg);
-        StrokeRound(g, qBtn, 14 * ms, pal.border);
-        DrawTextIn(g, L"?", fBtnM, qh ? pal.text : pal.secondary, qBtn);
-        int vis = SessStartupVisible(s);
-        GraphicsState st = g.Save();
-        g.SetClip(RectF(card.X + 8 * ms, card.Y + 44 * ms,
-                        card.Width - 16 * ms, vis * 40 * ms + 4 * ms));
-        for (int row = 0; row < SessListCount(); ++row) {
-            RectF r = SessStartupRow(card, row, s);
-            if (r.GetBottom() < card.Y + 48 * ms ||
-                r.Y > card.Y + 48 * ms + vis * 40 * ms) continue;
-            int idx = row - 1;
-            DrawSessionRow(g, r, idx, idx == g_modalSel,
-                           g_sessHoverKind == 2 && g_sessHoverIdx == idx,
-                           false, pal, ms, fRowSemiM, fSmallM);
-        }
-        g.Restore(st);
-        float y = card.Y + 48 * ms + (vis * 40 - 4) * ms + 8 * ms;
-        // checkbox logo abaixo da lista de sessoes
-        RectF box(hx, y + 3 * ms, 16 * ms, 16 * ms);
-        FillRound(g, box, 5 * ms, g_sessionAsk ? pal.bg : pal.primaryBg);
-        StrokeRound(g, box, 5 * ms, pal.border);
-        if (!g_sessionAsk) {
-            float cx = box.X + box.Width / 2, cy = box.Y + box.Height / 2;
-            Pen pen(pal.primaryText, 2.0f * ms);
-            pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
-            pen.SetLineJoin(LineJoinRound);
-            g.DrawLine(&pen, cx - 4.5f * ms, cy, cx - 1.5f * ms,
-                       cy + 3.5f * ms);
-            g.DrawLine(&pen, cx - 1.5f * ms, cy + 3.5f * ms, cx + 5 * ms,
-                       cy - 4 * ms);
-        }
-        DrawTextIn(g, T(L"Don't show again", L"Não mostrar novamente"), fRowM,
-                   pal.secondary,
-                   RectF(hx + 26 * ms, y, card.Width - 62 * ms, 22 * ms),
-                   StringAlignmentNear);
-        y += 32 * ms;
-        DrawSessButton(g, RectF(hx, y, card.Width - 36 * ms, 34 * ms),
-                       T(L"+  New session", L"+  Criar nova sessão"), false,
-                       g_sessHoverKind == 5, pal, ms, fBtnM);
-        y += 44 * ms;
-        DrawSessButton(g, RectF(hx, y, card.Width - 36 * ms, 38 * ms),
-                       T(L"Select", L"Selecionar"), true,
-                       g_sessHoverKind == 6, pal, ms, fBtnM);
-        return;
-    }
     if (g_sessUi == SESS_RANKING) {
         float ms = SessModalScale(s), ratio = ms / s;
         Font* fTitleM = MakeFont(16.5f * ratio, true, true);
@@ -2479,7 +2380,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
     }
 }
 // kinds: 1 pill, 2 row(idx), 3 rename, 4 trash, 5 new, 6 confirm,
-// 8 question, 9 checkbox, 10 cancel, 11 delete, 12 close, 13 ranking,
+// 10 cancel, 11 delete, 12 close, 13 ranking,
 // 14 Export select toggle, 15 CSV option
 static void SessHit(const Layout& L, float s, float x, float y, int& kind,
                     int& idx) {
@@ -2501,32 +2402,6 @@ static void SessHit(const Layout& L, float s, float x, float y, int& kind,
             }
             kind = 2;
             return;
-        }
-        return;
-    }
-    if (g_sessUi == SESS_STARTUP) {
-        float ms = SessModalScale(s);
-        RectF card = SessStartupCard(s);
-        if (Inside(RectF(card.GetRight() - 46 * ms, card.Y + 10 * ms,
-                         28 * ms, 28 * ms), x, y)) { kind = 8; return; }
-        for (int row = 0; row < SessListCount(); ++row) {
-            if (Inside(SessStartupRow(card, row, s), x, y)) {
-                kind = 2; idx = row - 1; return;
-            }
-        }
-        float hx = card.X + 18 * ms;
-        int vis = SessStartupVisible(s);
-        float yy = card.Y + 48 * ms + (vis * 40 - 4) * ms + 8 * ms;
-        if (Inside(RectF(hx, yy, card.Width - 36 * ms, 24 * ms), x, y)) {
-            kind = 9; return; // checkbox abaixo da lista
-        }
-        yy += 32 * ms;
-        if (Inside(RectF(hx, yy, card.Width - 36 * ms, 34 * ms), x, y)) {
-            kind = 5; return;
-        }
-        yy += 44 * ms;
-        if (Inside(RectF(hx, yy, card.Width - 36 * ms, 38 * ms), x, y)) {
-            kind = 6; return;
         }
         return;
     }
@@ -4388,7 +4263,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     InvalidateRect(hwnd, &dirty, FALSE);
                 }
                 if ((g_sessUi == SESS_DROPDOWN ||
-                     g_sessUi == SESS_STARTUP ||
                      g_sessUi == SESS_RANKING) &&
                     g_activeSession >= 0 && SessIsCounting()) {
                     static long long lastSessTickMs = 0;
@@ -4400,9 +4274,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                                  (float)rc.bottom);
                         RectF area = g_sessUi == SESS_DROPDOWN
                             ? SessPanelRect(L.sessionPill, g_scale)
-                            : g_sessUi == SESS_STARTUP
-                                  ? SessStartupCard(g_scale)
-                                  : SessRankingCard(g_scale);
+                            : SessRankingCard(g_scale);
                         RECT dirty = {(LONG)area.X - 2, (LONG)area.Y - 2,
                                       (LONG)area.GetRight() + 2,
                                       (LONG)area.GetBottom() + 2};
@@ -4566,12 +4438,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
-            if (g_sessUi == SESS_DROPDOWN || g_sessUi == SESS_STARTUP) {
-                int total = SessListCount() +
-                            (g_sessUi == SESS_DROPDOWN ? 1 : 0);
-                int vis = g_sessUi == SESS_DROPDOWN
-                              ? std::min(total, 7)
-                              : SessStartupVisible(g_scale);
+            if (g_sessUi == SESS_DROPDOWN) {
+                int total = SessListCount() + 1;
+                int vis = std::min(total, 7);
                 int maxScroll = std::max(0, total - vis);
                 g_sessScroll = std::max(0, std::min(
                     g_sessScroll + (delta < 0 ? 1 : -1), maxScroll));
@@ -4640,8 +4509,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (wp == VK_ESCAPE) {
                     if (g_sessUi == SESS_RANKING && g_rankingExportOpen) {
                         g_rankingExportOpen = false;
-                    } else if (g_sessUi == SESS_STARTUP) {
-                        g_sessUi = SESS_NONE; SaveState();
                     } else if (g_sessUi == SESS_INFO)
                         g_sessUi = g_sessReturnUi;
                     else if (g_sessUi == SESS_DELETE)
@@ -4649,8 +4516,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     else { g_sessUi = SESS_NONE; g_rankingExportOpen = false; }
                     InvalidateRect(hwnd, nullptr, FALSE);
                 } else if (wp == VK_RETURN) {
-                    if (g_sessUi == SESS_STARTUP) SessHandleClick(6, -2);
-                    else if (g_sessUi == SESS_DELETE) SessHandleClick(11, -2);
+                    if (g_sessUi == SESS_DELETE) SessHandleClick(11, -2);
                 } else if (wp == VK_F11) {
                     ToggleFullscreen();
                 }
@@ -4844,11 +4710,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
         return 0;
     }
 
+    // Opens directly: LoadState already restored the last session
+    // silently (g_activeSession); no session modal on startup.
     LoadState();
-    if (g_sessionAsk) { // pergunta a sessao ao abrir (ultima pre-selecionada)
-        g_sessUi = SESS_STARTUP;
-        g_modalSel = g_activeSession;
-    }
 
     GdiplusStartupInput gdiInput;
     ULONG_PTR gdiToken;
