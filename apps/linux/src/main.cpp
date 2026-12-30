@@ -21,6 +21,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QProcess>
 #include <QSaveFile>
 #include <QScreen>
 #include <QStandardPaths>
@@ -35,6 +36,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <vector>
 
 using Clock = std::chrono::steady_clock;
@@ -787,6 +789,7 @@ public:
     }
 protected:
     void closeEvent(QCloseEvent* e) override {
+        if (m_mini) kwinSetKeepAbove(false);
         stopAlarmSound();
         if (!m_demo) saveState();
         QWidget::closeEvent(e);
@@ -5157,6 +5160,192 @@ protected:
         f.write("\xEF\xBB\xBF");
         f.write(sessSessionsCsv().toUtf8());
     }
+    QString miniCaption() const {
+        return QStringLiteral("Study Timer Mini %1")
+            .arg(QCoreApplication::applicationPid());
+    }
+    void kwinRuleSet(bool above) {
+        QString configDir = QStandardPaths::writableLocation(
+            QStandardPaths::GenericConfigLocation);
+        if (configDir.isEmpty()) return;
+        QString path = configDir + QStringLiteral("/kwinrulesrc");
+        QString content;
+        QFile in(path);
+        if (in.open(QIODevice::ReadOnly | QIODevice::Text))
+            content = QString::fromUtf8(in.readAll());
+        const QString id = QStringLiteral("study-timer-mini");
+        QStringList lines = content.split(QLatin1Char('\n'));
+        QStringList kept;
+        bool skipping = false;
+        for (const QString& line : lines) {
+            QString trimmed = line.trimmed();
+            if (trimmed.startsWith(QLatin1Char('[')) &&
+                trimmed.endsWith(QLatin1Char(']')))
+                skipping = trimmed == QStringLiteral("[") + id +
+                                         QStringLiteral("]");
+            if (!skipping) kept << line;
+        }
+        lines = kept;
+        auto updateList = [&](const QString& key) {
+            for (int i = 0; i < lines.size(); i++) {
+                if (!lines[i].trimmed().startsWith(key +
+                                                   QStringLiteral("=")))
+                    continue;
+                QString value = lines[i].section(QLatin1Char('='), 1);
+                QStringList parts = value.split(
+                    QLatin1Char(','), Qt::SkipEmptyParts);
+                for (QString& part : parts) part = part.trimmed();
+                parts.removeAll(id);
+                if (above) parts << id;
+                lines[i] = key + QStringLiteral("=") +
+                           parts.join(QLatin1Char(','));
+                return true;
+            }
+            return false;
+        };
+        bool hasOrder = updateList(QStringLiteral("Order"));
+        bool hasRules = updateList(QStringLiteral("rules"));
+        while (!lines.isEmpty() && lines.last().trimmed().isEmpty())
+            lines.removeLast();
+        if (!hasOrder && !hasRules && above) {
+            bool hasGeneral = false;
+            for (const QString& line : lines)
+                if (line.trimmed() == QStringLiteral("[General]"))
+                    hasGeneral = true;
+            if (!hasGeneral) lines << QStringLiteral("[General]");
+            lines << QStringLiteral("Order=") + id;
+        }
+        if (above) {
+            lines << QString();
+            lines << QStringLiteral("[") + id + QStringLiteral("]");
+            lines << QStringLiteral(
+                "Description=Study Timer mini always on top");
+            lines << QStringLiteral("above=true");
+            lines << QStringLiteral("aboverule=2");
+            lines << QStringLiteral("title=^Study Timer Mini");
+            lines << QStringLiteral("titlematch=3");
+            lines << QStringLiteral("types=1");
+        }
+        QDir().mkpath(configDir);
+        QSaveFile out(path);
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Text)) return;
+        out.write(lines.join(QLatin1Char('\n')).toUtf8());
+        out.write("\n");
+        if (!out.commit()) return;
+        QString gdbus = QStandardPaths::findExecutable(
+            QStringLiteral("gdbus"));
+        if (gdbus.isEmpty()) return;
+        QProcess::startDetached(
+            gdbus,
+            {QStringLiteral("call"), QStringLiteral("--session"),
+             QStringLiteral("--dest"), QStringLiteral("org.kde.KWin"),
+             QStringLiteral("--object-path"), QStringLiteral("/KWin"),
+             QStringLiteral("--method"),
+             QStringLiteral("org.kde.KWin.reconfigure")});
+    }
+    void kwinSetKeepAbove(bool above) {
+        if (m_demo &&
+            qEnvironmentVariableIsEmpty("STUDY_TIMER_KWIN_TEST"))
+            return;
+        QString desktop = qEnvironmentVariable("XDG_CURRENT_DESKTOP");
+        if (!desktop.isEmpty() &&
+            !desktop.contains(QStringLiteral("KDE"), Qt::CaseInsensitive))
+            return;
+        kwinRuleSet(above);
+        QString gdbus = QStandardPaths::findExecutable(
+            QStringLiteral("gdbus"));
+        if (gdbus.isEmpty()) return;
+        QString script = QStringLiteral(
+            "(function(){"
+            "var list = workspace.windowList ? workspace.windowList() "
+            ": workspace.clientList();"
+            "for (var i = 0; i < list.length; i++) {"
+            "var w = list[i];"
+            "if (w.caption === \"%1\") w.keepAbove = %2;"
+            "}})();")
+            .arg(miniCaption(), above ? QStringLiteral("true")
+                                      : QStringLiteral("false"));
+        QString dir = QStandardPaths::writableLocation(
+            QStandardPaths::TempLocation);
+        if (dir.isEmpty()) return;
+        QString name = QStringLiteral("study-timer-mini-%1-%2")
+            .arg(QCoreApplication::applicationPid())
+            .arg(++m_kwinScriptSeq);
+        QString path = dir + QStringLiteral("/") + name +
+                       QStringLiteral(".js");
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return;
+        f.write(script.toUtf8());
+        f.close();
+        QProcess* load = new QProcess;
+        connect(load, qOverload<int, QProcess::ExitStatus>(
+                          &QProcess::finished),
+                [this, load, gdbus, name, path](int,
+                                                QProcess::ExitStatus) {
+                    QString out = QString::fromUtf8(
+                        load->readAllStandardOutput());
+                    load->deleteLater();
+                    QString digits;
+                    for (QChar c : out)
+                        if (c.isDigit()) digits += c;
+                    auto unload = [gdbus, name, path] {
+                        QProcess* proc = new QProcess;
+                        connect(proc,
+                                qOverload<int, QProcess::ExitStatus>(
+                                    &QProcess::finished),
+                                [proc, path](int,
+                                             QProcess::ExitStatus) {
+                                    proc->deleteLater();
+                                    QFile::remove(path);
+                                });
+                        proc->start(
+                            gdbus,
+                            {QStringLiteral("call"),
+                             QStringLiteral("--session"),
+                             QStringLiteral("--dest"),
+                             QStringLiteral("org.kde.KWin"),
+                             QStringLiteral("--object-path"),
+                             QStringLiteral("/Scripting"),
+                             QStringLiteral("--method"),
+                             QStringLiteral(
+                                 "org.kde.kwin.Scripting.unloadScript"),
+                             name});
+                    };
+                    if (digits.isEmpty()) {
+                        unload();
+                        return;
+                    }
+                    QProcess* run = new QProcess;
+                    connect(run,
+                            qOverload<int, QProcess::ExitStatus>(
+                                &QProcess::finished),
+                            [run, unload](int,
+                                          QProcess::ExitStatus) {
+                                run->deleteLater();
+                                unload();
+                            });
+                    run->start(
+                        gdbus,
+                        {QStringLiteral("call"),
+                         QStringLiteral("--session"),
+                         QStringLiteral("--dest"),
+                         QStringLiteral("org.kde.KWin"),
+                         QStringLiteral("--object-path"),
+                         QStringLiteral("/Scripting/Script") + digits,
+                         QStringLiteral("--method"),
+                         QStringLiteral("org.kde.kwin.Script.run")});
+                });
+        load->start(gdbus,
+                    {QStringLiteral("call"), QStringLiteral("--session"),
+                     QStringLiteral("--dest"),
+                     QStringLiteral("org.kde.KWin"),
+                     QStringLiteral("--object-path"),
+                     QStringLiteral("/Scripting"),
+                     QStringLiteral("--method"),
+                     QStringLiteral("org.kde.kwin.Scripting.loadScript"),
+                     path, name});
+    }
     void enterMini() {
         if (m_mini) return;
         m_langMenu = false;
@@ -5197,9 +5386,14 @@ protected:
         setMaximumSize(320, 180);
         resize(320, 180);
         move(target);
+        setWindowTitle(miniCaption());
         show();
         move(target);
         m_miniTransition = false;
+        for (int delay : {0, 150, 400, 900})
+            QTimer::singleShot(delay, this, [this] {
+                if (m_mini) kwinSetKeepAbove(true);
+            });
         QTimer::singleShot(50, this, [this, target] {
             if (m_mini && !m_miniDragging &&
                 (pos() - target).manhattanLength() <= 16)
@@ -5213,6 +5407,8 @@ protected:
     }
     void exitMini() {
         if (!m_mini) return;
+        kwinSetKeepAbove(false);
+        setWindowTitle(QStringLiteral("Study Timer"));
         m_miniPos = pos();
         m_hasMiniPos = true;
         m_mini = false;
@@ -5836,6 +6032,7 @@ private:
     bool m_miniTransition = false;
     QPoint m_miniDragOffset;
     QTimer* m_miniSaveTimer = nullptr;
+    int m_kwinScriptSeq = 0;
     bool m_demoMaximized = false;
     bool m_hasSavedSize = false;
     QPixmap m_bgCache;
