@@ -22,10 +22,10 @@ from PIL import Image, ImageDraw
 img = Image.new("RGBA", (512, 512), (0, 0, 0, 0))
 d = ImageDraw.Draw(img)
 d.rounded_rectangle([0, 0, 511, 511], radius=112, fill=(10, 10, 10, 255))
-d.rounded_rectangle([196, 56, 316, 96], radius=20, fill=(237, 237, 237, 255))
-d.ellipse([96, 128, 416, 448], outline=(237, 237, 237, 255), width=36)
-d.line([256, 288, 340, 204], fill=(237, 237, 237, 255), width=32)
-d.ellipse([230, 262, 282, 314], fill=(237, 237, 237, 255))
+d.rounded_rectangle([207, 92, 305, 125], radius=16, fill=(237, 237, 237, 255))
+d.ellipse([125, 151, 387, 413], outline=(237, 237, 237, 255), width=30)
+d.line([256, 282, 325, 213], fill=(237, 237, 237, 255), width=26)
+d.ellipse([235, 261, 277, 303], fill=(237, 237, 237, 255))
 img.save(sys.argv[1])
 PYEOF
 
