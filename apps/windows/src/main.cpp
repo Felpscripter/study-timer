@@ -112,6 +112,7 @@ static const TransEntry kTrans[] = {
     {L"MARKERS", {L"MARCADORES", L"MARQUEURS", L"MARKER", L"MARCATORI"}},
     {L"Mark", {L"Marcar", L"Marquer", L"Markieren", L"Segna"}},
     {L"Mark a marker", {L"Poner un marcador", L"Placer un marqueur", L"Marker setzen", L"Metti un marcatore"}},
+    {L"Mini mode (always on top)", {L"Modo mini (siempre visible)", L"Mode mini (toujours au premier plan)", L"Mini-Modus (immer im Vordergrund)", L"Modalità mini (sempre in primo piano)"}},
     {L"New session", {L"Nueva sesión", L"Nouvelle session", L"Neue Sitzung", L"Nuova sessione"}},
     {L"No file chosen yet", {L"Ningún archivo elegido", L"Aucun fichier choisi", L"Noch keine Datei gewählt", L"Nessun file scelto"}},
     {L"No markers recorded yet.", {L"Aún no hay marcadores.", L"Aucun marqueur pour le moment.", L"Noch keine Marker.", L"Nessun marcatore ancora."}},
@@ -245,6 +246,12 @@ static bool g_fullscreen = false;
 static RECT g_preFullRect = {0, 0, 0, 0};
 static RECT g_preFullNormalRect = {0, 0, 0, 0};
 static bool g_preFullMaximized = false;
+static bool g_mini = false;
+static RECT g_preMiniNormalRect = {0, 0, 0, 0};
+static bool g_preMiniMaximized = false;
+static bool g_preMiniFullscreen = false;
+static int g_miniSavedX = 0, g_miniSavedY = 0;
+static bool g_hasMiniPos = false;
 static float g_scrollPx = 0.0f;
 static RECT g_savedRect = {0, 0, 0, 0};
 static bool g_hasSavedRect = false;
@@ -325,7 +332,8 @@ enum BtnId {
     BTN_SOUND_PLAY0, BTN_SOUND_PLAY1, BTN_SOUND_PLAY2, BTN_SOUND_PLAY3,
     BTN_SOUND_PLAY4, BTN_MARKER_COPY, BTN_SESSION_INFO,
     BTN_LANG_ITEM0, BTN_LANG_ITEM1, BTN_LANG_ITEM2, BTN_LANG_ITEM3,
-    BTN_LANG_ITEM4, BTN_LANG_ITEM5
+    BTN_LANG_ITEM4, BTN_LANG_ITEM5,
+    BTN_MINI, BTN_MINI_PLAY, BTN_MINI_EXIT, BTN_MINI_CLOSE
 };
 static bool g_helpOpen = false;
 static float g_helpScroll = 0;
@@ -1209,7 +1217,17 @@ static void SaveState() {
     std::wofstream f(tmp.c_str(), std::ios::trunc);
     if (!f) return;
     RECT rc = {0, 0, 0, 0};
-    if (g_fullscreen) rc = g_preFullNormalRect;
+    if (g_mini) {
+        rc = g_preMiniNormalRect;
+        if (g_hwnd) {
+            RECT mr = {0, 0, 0, 0};
+            if (GetWindowRect(g_hwnd, &mr)) {
+                g_miniSavedX = mr.left;
+                g_miniSavedY = mr.top;
+                g_hasMiniPos = true;
+            }
+        }
+    } else if (g_fullscreen) rc = g_preFullNormalRect;
     else if (g_hwnd) {
 
         WINDOWPLACEMENT wp = {};
@@ -1224,6 +1242,8 @@ static void SaveState() {
     f << L"elapsed=" << ElapsedMs() << L"\n";
     f << L"savedAt=" << EpochMs() << L"\n";
     f << L"win=" << rc.left << L"," << rc.top << L"," << rc.right << L"," << rc.bottom << L"\n";
+    if (g_hasMiniPos)
+        f << L"miniX=" << g_miniSavedX << L"\nminiY=" << g_miniSavedY << L"\n";
     f << L"mode=" << g_mode << L"\n";
     f << L"timerDuration=" << g_timerDurationMs << L"\n";
     f << L"timerRemaining=" << TimerRemainingMs() << L"\n";
@@ -1304,6 +1324,7 @@ static void LoadState() {
     bool wasRunning = false;
     bool timerWasRunning = false;
     bool pomoWasRunning = false;
+    bool gotMiniX = false, gotMiniY = false;
     std::wstring activeName;
     while (std::getline(f, line)) {
         size_t eq = line.find(L'=');
@@ -1314,6 +1335,8 @@ static void LoadState() {
             if (key == L"dark") g_dark = std::stoi(val) != 0;
             else if (key == L"lang") g_lang = ParseLangValue(val, g_lang);
             else if (key == L"top") {   }
+            else if (key == L"miniX") { g_miniSavedX = std::stoi(val); gotMiniX = true; }
+            else if (key == L"miniY") { g_miniSavedY = std::stoi(val); gotMiniY = true; }
             else if (key == L"running") wasRunning = std::stoi(val) != 0;
             else if (key == L"elapsed") elapsed = std::stoll(val);
             else if (key == L"savedAt") savedAt = std::stoll(val);
@@ -1398,6 +1421,7 @@ static void LoadState() {
             }
         } catch (...) {   }
     }
+    g_hasMiniPos = gotMiniX && gotMiniY;
     g_activeSession = activeName.empty() ? -1 : SessFind(activeName);
 
     long long timerRemainSave = g_timerRemainingMs;
@@ -1502,7 +1526,8 @@ static void LoadState() {
 struct Layout {
     float w, h, pad, titleH;
     RectF sessionPill, sessionInfoBtn, rankingBtn;
-    RectF themeBtn, maxBtn, minBtn, closeBtn;
+    RectF themeBtn, maxBtn, minBtn, closeBtn, miniBtn;
+    RectF miniPlayBtn, miniExitBtn, miniCloseBtn;
     RectF githubLink;
     RectF modeSeg, modeSwBtn, modeTimerBtn, modePomoBtn;
     RectF fieldRect[3];
@@ -1526,7 +1551,12 @@ static Layout ComputeLayout(float w, float h) {
     L.closeBtn = RectF(w - 12 * s - 32 * s, btnY, 32 * s, btnH);
     L.maxBtn = RectF(L.closeBtn.X - 4 * s - 32 * s, btnY, 32 * s, btnH);
     L.minBtn = RectF(L.maxBtn.X - 4 * s - 32 * s, btnY, 32 * s, btnH);
-    L.themeBtn = RectF(L.minBtn.X - 8 * s - 44 * s, btnY, 44 * s, btnH);
+    L.miniBtn = RectF(L.minBtn.X - 4 * s - 32 * s, btnY, 32 * s, btnH);
+    L.themeBtn = RectF(L.miniBtn.X - 8 * s - 44 * s, btnY, 44 * s, btnH);
+    L.miniCloseBtn = RectF(8 * s, 8 * s, 32 * s, 28 * s);
+    L.miniExitBtn = RectF(w - 8 * s - 32 * s, 8 * s, 32 * s, 28 * s);
+    L.miniPlayBtn = RectF((w - 40 * s) / 2.0f, h - 12 * s - 40 * s,
+                          40 * s, 40 * s);
     L.helpBtn = RectF(L.themeBtn.X - 4 * s - 54 * s, btnY, 54 * s, btnH);
 
     L.langBtn = RectF(L.helpBtn.X - 4 * s - 56 * s, btnY, 56 * s, btnH);
@@ -1722,6 +1752,12 @@ static int MarkerCopyHit(const Layout& L, float x, float y) {
     return -1;
 }
 static int HitButton(const Layout& L, float x, float y) {
+    if (g_mini) {
+        if (Inside(L.miniCloseBtn, x, y)) return BTN_MINI_CLOSE;
+        if (Inside(L.miniExitBtn, x, y)) return BTN_MINI_EXIT;
+        if (Inside(L.miniPlayBtn, x, y)) return BTN_MINI_PLAY;
+        return BTN_NONE;
+    }
     if (g_sessUi != SESS_NONE) {
 
         if (Inside(L.closeBtn, x, y)) return BTN_CLOSE;
@@ -1763,6 +1799,7 @@ static int HitButton(const Layout& L, float x, float y) {
     if (Inside(L.minBtn, x, y)) return BTN_MIN;
     if (Inside(L.maxBtn, x, y)) return BTN_MAX;
     if (Inside(L.themeBtn, x, y)) return BTN_THEME;
+    if (Inside(L.miniBtn, x, y)) return BTN_MINI;
     if (Inside(L.sessionPill, x, y)) return BTN_SESSION_PILL;
     if (Inside(L.sessionInfoBtn, x, y)) return BTN_SESSION_INFO;
     if (Inside(L.rankingBtn, x, y)) return BTN_RANKING;
@@ -1812,6 +1849,7 @@ static bool ButtonEnabled(int id) {
         case BTN_POMO_FIELD_FOCUS: case BTN_POMO_FIELD_BREAK:
             return !g_pomoRunning;
         case BTN_MAIN:
+        case BTN_MINI_PLAY:
             return g_mode == MODE_TIMER
                        ? (g_alarmRinging || g_timerDurationMs > 0)
                        : true;
@@ -2075,6 +2113,25 @@ static void DrawPlayIcon(Graphics& g, float cx, float cy, float s,
                      PointF(cx - 4 * s, cy + 6 * s),
                      PointF(cx + 6 * s, cy)};
     g.FillPolygon(&brush, tri, 3);
+}
+static void DrawMiniIcon(Graphics& g, float cx, float cy, float s,
+                         const Color& c, bool expand) {
+    Pen pen(c, 1.6f * s);
+    StyleIconPen(pen);
+    const float signs[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+    for (const auto& q : signs) {
+        float ox = cx + q[0] * 7 * s, oy = cy + q[1] * 7 * s;
+        float ix = cx + q[0] * 2.5f * s, iy = cy + q[1] * 2.5f * s;
+        if (expand) {
+            PointF pts[3] = {PointF(ix, oy), PointF(ox, oy),
+                             PointF(ox, iy)};
+            g.DrawLines(&pen, pts, 3);
+        } else {
+            PointF pts[3] = {PointF(ox, iy), PointF(ix, iy),
+                             PointF(ix, oy)};
+            g.DrawLines(&pen, pts, 3);
+        }
+    }
 }
 
 static Bitmap* g_bgBmp = nullptr;
@@ -3255,6 +3312,135 @@ static void DrawLangMenu(Graphics& g, const Layout& L, float s,
                    StringAlignmentFar);
     }
 }
+static void PaintMini(Graphics& g, const Layout& L, const Palette& pal,
+                      float s, float w, float h, long long displayMs) {
+    bool timeUp = g_mode == MODE_TIMER &&
+                  (g_alarmRinging || g_timerFinished);
+    std::wstring label;
+    Color labelColor = pal.secondary;
+    if (timeUp) {
+        label = T(L"TIME IS UP", L"TEMPO ESGOTADO");
+        labelColor = pal.red;
+    } else if (g_mode == MODE_POMODORO) {
+        label = ActiveSessionName() + L" \u00b7 " +
+                (g_pomoPhase == PHASE_FOCUS ? T(L"FOCUS", L"FOCO")
+                 : g_pomoPhase == PHASE_BREAK ? T(L"BREAK", L"PAUSA")
+                 : T(L"LONG BREAK", L"PAUSA LONGA"));
+    } else {
+        label = ActiveSessionName() + L" \u00b7 " +
+                (g_mode == MODE_TIMER ? T(L"Timer", L"Temporizador")
+                                      : T(L"Stopwatch", L"Cron\u00f4metro"));
+    }
+    DrawTextIn(g, label, MakeFont(11.5f, true), labelColor,
+               RectF(44 * s, 6 * s, w - 88 * s, 26 * s),
+               StringAlignmentCenter, StringAlignmentCenter, true);
+
+    std::wstring mainPart, centisPart;
+    FormatParts(displayMs, mainPart, centisPart);
+    bool showCentis = g_mode == MODE_STOPWATCH;
+    float fit = 1.0f;
+    Font* fT = MakeFont(54, true);
+    Font* fC = MakeFont(27, false);
+    SizeF mainSize = Measure(g, mainPart, fT);
+    SizeF centisSize = showCentis ? Measure(g, centisPart, fC)
+                                  : SizeF(0, 0);
+    float maxW = w - 28 * s;
+    if (mainSize.Width + centisSize.Width > maxW) {
+        fit = maxW / (mainSize.Width + centisSize.Width);
+        fT = MakeFont(54 * fit, true);
+        fC = MakeFont(27 * fit, false);
+        mainSize = Measure(g, mainPart, fT);
+        if (showCentis) centisSize = Measure(g, centisPart, fC);
+    }
+    float totalW = mainSize.Width + centisSize.Width;
+    float cx = w / 2.0f;
+    float cy = (34 * s + L.miniPlayBtn.Y - 4 * s) / 2.0f;
+    Color timeColor = g_alarmRinging && g_mode == MODE_TIMER &&
+                              g_flashPhase
+                          ? pal.red
+                          : pal.text;
+    DrawTextIn(g, mainPart, fT, timeColor,
+               RectF(cx - totalW / 2, cy - 34 * s * fit,
+                     mainSize.Width + 2, 68 * s * fit),
+               StringAlignmentNear);
+    if (showCentis)
+        DrawTextIn(g, centisPart, fC, pal.tertiary,
+                   RectF(cx - totalW / 2 + mainSize.Width,
+                         cy - 34 * s * fit + 28 * s * fit,
+                         centisSize.Width + 2, 40 * s * fit),
+                   StringAlignmentNear);
+
+    {
+        RectF r = L.miniPlayBtn;
+        bool enabled = ButtonEnabled(BTN_MINI_PLAY);
+        bool hov = enabled && (g_hoverBtn == BTN_MINI_PLAY ||
+                               g_pressedBtn == BTN_MINI_PLAY);
+        Color fill;
+        Color fg;
+        if (g_alarmRinging && g_mode == MODE_TIMER) {
+            fill = pal.red;
+            fg = Color(255, 255, 255, 255);
+        } else {
+            fill = hov ? pal.primaryHover : pal.primaryBg;
+            fg = pal.primaryText;
+        }
+        if (!enabled) {
+            fill = Color(110, fill.GetR(), fill.GetG(), fill.GetB());
+            fg = Color(110, fg.GetR(), fg.GetG(), fg.GetB());
+        }
+        SolidBrush brush(fill);
+        g.FillEllipse(&brush, r);
+        float icx = r.X + r.Width / 2, icy = r.Y + r.Height / 2;
+        bool running = g_mode == MODE_TIMER ? g_timerRunning
+                       : g_mode == MODE_POMODORO ? g_pomoRunning
+                                                 : g_running;
+        SolidBrush iconBrush(fg);
+        if (g_alarmRinging && g_mode == MODE_TIMER) {
+            g.FillRectangle(&iconBrush, icx - 6 * s, icy - 6 * s,
+                            12 * s, 12 * s);
+        } else if (running) {
+            g.FillRectangle(&iconBrush, icx - 6.5f * s, icy - 7.5f * s,
+                            4.5f * s, 15 * s);
+            g.FillRectangle(&iconBrush, icx + 2 * s, icy - 7.5f * s,
+                            4.5f * s, 15 * s);
+        } else {
+            PointF tri[3] = {PointF(icx - 4.5f * s, icy - 8 * s),
+                             PointF(icx - 4.5f * s, icy + 8 * s),
+                             PointF(icx + 8 * s, icy)};
+            g.FillPolygon(&iconBrush, tri, 3);
+        }
+    }
+
+    {
+        bool hov = g_hoverBtn == BTN_MINI_CLOSE;
+        if (hov) FillRound(g, L.miniCloseBtn, 7 * s,
+                           Color(255, 232, 17, 35));
+        float cx = L.miniCloseBtn.X + L.miniCloseBtn.Width / 2;
+        float cy = L.miniCloseBtn.Y + L.miniCloseBtn.Height / 2;
+        Pen pen(hov ? Color(255, 255, 255, 255) : pal.secondary,
+                1.6f * s);
+        StyleIconPen(pen);
+        g.DrawLine(&pen, cx - 5 * s, cy - 5 * s, cx + 5 * s,
+                   cy + 5 * s);
+        g.DrawLine(&pen, cx + 5 * s, cy - 5 * s, cx - 5 * s,
+                   cy + 5 * s);
+    }
+    {
+        bool hov = g_hoverBtn == BTN_MINI_EXIT;
+        if (hov) FillRound(g, L.miniExitBtn, 7 * s, pal.hoverBg);
+        DrawMiniIcon(g, L.miniExitBtn.X + L.miniExitBtn.Width / 2,
+                     L.miniExitBtn.Y + L.miniExitBtn.Height / 2, s,
+                     hov ? pal.text : pal.secondary, true);
+    }
+
+    if (g_alarmRinging && g_flashPhase) {
+        Pen flashPen(pal.red, 3.0f);
+        g.DrawRectangle(&flashPen, 1.5f, 1.5f, w - 3.0f, h - 3.0f);
+    } else {
+        Pen borderPen(pal.border, 1.0f);
+        g.DrawRectangle(&borderPen, 0.5f, 0.5f, w - 1.0f, h - 1.0f);
+    }
+}
 static void Paint(HWND hwnd) {
 
     RECT rc;
@@ -3297,7 +3483,19 @@ static void Paint(HWND hwnd) {
     long long displayMs = (g_mode == MODE_TIMER) ? timerLeft
                           : (g_mode == MODE_POMODORO) ? pomoLeft : elapsed;
 
-    {
+    if (g_mini) {
+        Graphics g(g_memDC);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+        g.SetClip(RectF((float)upd.left, (float)upd.top,
+                        (float)(upd.right - upd.left),
+                        (float)(upd.bottom - upd.top)));
+        SolidBrush bgBrush(pal.bg);
+        g.FillRectangle(&bgBrush, (float)upd.left, (float)upd.top,
+                        (float)(upd.right - upd.left),
+                        (float)(upd.bottom - upd.top));
+        PaintMini(g, L, pal, s, (float)w, (float)h, displayMs);
+    } else {
         Graphics g(g_memDC);
         g.SetSmoothingMode(SmoothingModeAntiAlias);
         g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
@@ -3342,7 +3540,11 @@ static void Paint(HWND hwnd) {
             FillRound(g, RectF(cx - 3.5f * s, ty - 10.5f * s, 7 * s, 3 * s), 1.5f * s, pal.text);
             float titleW = std::min(
                 160 * s, std::max(0.0f, L.langBtn.X - tx - 32 * s));
-            DrawTextIn(g, L"Study Timer", fHeader, pal.text,
+            Font* fTitle = fHeader;
+            float titleTextW = Measure(g, L"Study Timer", fTitle).Width;
+            if (titleTextW > titleW && titleW > 0)
+                fTitle = MakeFont(14 * titleW / titleTextW, true);
+            DrawTextIn(g, L"Study Timer", fTitle, pal.text,
                        RectF(tx + 24 * s, 0, titleW, L.titleH),
                        StringAlignmentNear);
         }
@@ -3381,6 +3583,14 @@ static void Paint(HWND hwnd) {
             float cy = L.themeBtn.Y + L.themeBtn.Height / 2;
             if (g_dark) DrawSun(g, cx, cy, 8 * s, pal.text);
             else DrawMoon(g, cx, cy, 8 * s, pal.text, hov ? pal.hoverBg : pal.surface);
+        }
+
+        {
+            bool hov = g_hoverBtn == BTN_MINI;
+            if (hov) FillRound(g, L.miniBtn, 7 * s, pal.hoverBg);
+            DrawMiniIcon(g, L.miniBtn.X + L.miniBtn.Width / 2,
+                         L.miniBtn.Y + L.miniBtn.Height / 2, s,
+                         hov ? pal.text : pal.secondary, false);
         }
 
         {
@@ -4016,10 +4226,11 @@ static void Paint(HWND hwnd) {
                 }, 4},
                 {T(L"GENERAL", L"GERAL"), {
                     {L"T", T(L"Light / dark theme", L"Tema claro / escuro")},
+                    {L"M", T(L"Mini mode (always on top)", L"Modo mini (sempre no topo)")},
                     {L"F11", T(L"Fullscreen", L"Tela cheia")},
                     {L"Esc", T(L"Exit fullscreen / close help", L"Sair da tela cheia / fechar a ajuda")},
                     {T(L"Double click", L"Duplo clique"), T(L"Fullscreen (clock or bar)", L"Tela cheia (relógio ou barra)")},
-                }, 4},
+                }, 5},
             };
             const float rowH = 30 * hs, headH = 36 * hs, secGap = 20 * hs;
             auto secH = [&](const HelpSection& sec) {
@@ -4974,6 +5185,10 @@ static void ExportSessionsCsv() {
 }
 static void UpdateEffectiveScale(int w, int h) {
     if (g_baseScale <= 0 || w <= 0 || h <= 0) return;
+    if (g_mini) {
+        g_scale = g_baseScale;
+        return;
+    }
 
     float logicalW = w / g_baseScale, logicalH = h / g_baseScale;
     float factor = std::min(logicalW / 460.0f, logicalH / 700.0f);
@@ -4981,6 +5196,7 @@ static void UpdateEffectiveScale(int w, int h) {
     g_scale = g_baseScale * factor;
 }
 static void ToggleFullscreen() {
+    if (g_mini) return;
     if (!g_fullscreen) {
         GetWindowRect(g_hwnd, &g_preFullRect);
         g_preFullMaximized = IsZoomed(g_hwnd) != FALSE;
@@ -5012,10 +5228,115 @@ static void ToggleFullscreen() {
     InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 static void ToggleMaximize() {
+    if (g_mini) return;
     if (g_fullscreen) { ToggleFullscreen(); return; }
     ShowWindow(g_hwnd, IsZoomed(g_hwnd) ? SW_RESTORE : SW_MAXIMIZE);
     SaveState();
     InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+static void EnterMini() {
+    if (g_mini || !g_hwnd || g_helpOpen || g_soundOpen ||
+        g_pomoInfoOpen || g_langOpen || g_sessUi != SESS_NONE)
+        return;
+    RECT cur = {0, 0, 0, 0};
+    GetWindowRect(g_hwnd, &cur);
+    g_preMiniFullscreen = g_fullscreen;
+    if (g_fullscreen) {
+        g_preMiniNormalRect = g_preFullNormalRect;
+        g_preMiniMaximized = g_preFullMaximized;
+        g_fullscreen = false;
+    } else {
+        g_preMiniMaximized = IsZoomed(g_hwnd) != FALSE;
+        WINDOWPLACEMENT wp = {};
+        wp.length = sizeof(wp);
+        if (GetWindowPlacement(g_hwnd, &wp))
+            g_preMiniNormalRect = wp.rcNormalPosition;
+        else
+            g_preMiniNormalRect = cur;
+    }
+    TransCleanup();
+    if (IsZoomed(g_hwnd)) ShowWindow(g_hwnd, SW_RESTORE);
+    int miniW = (int)(320 * g_baseScale + 0.5f);
+    int miniH = (int)(180 * g_baseScale + 0.5f);
+    int x = g_hasMiniPos ? g_miniSavedX : cur.left;
+    int y = g_hasMiniPos ? g_miniSavedY : cur.top;
+    RECT virt = {GetSystemMetrics(SM_XVIRTUALSCREEN),
+                 GetSystemMetrics(SM_YVIRTUALSCREEN),
+                 GetSystemMetrics(SM_XVIRTUALSCREEN) +
+                     GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                 GetSystemMetrics(SM_YVIRTUALSCREEN) +
+                     GetSystemMetrics(SM_CYVIRTUALSCREEN)};
+    x = std::max((int)virt.left,
+                 std::min(x, (int)virt.right - miniW));
+    y = std::max((int)virt.top,
+                 std::min(y, (int)virt.bottom - miniH));
+    g_mini = true;
+    g_hoverBtn = BTN_NONE;
+    g_pressedBtn = BTN_NONE;
+    g_markerCopyHover = g_markerCopyPressed = -1;
+    UpdateEffectiveScale(miniW, miniH);
+    SetWindowPos(g_hwnd, HWND_TOPMOST, x, y, miniW, miniH,
+                 SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    SaveState();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+static void ExitMini() {
+    if (!g_mini || !g_hwnd) return;
+    RECT cur = {0, 0, 0, 0};
+    if (GetWindowRect(g_hwnd, &cur)) {
+        g_miniSavedX = cur.left;
+        g_miniSavedY = cur.top;
+        g_hasMiniPos = true;
+    }
+    g_mini = false;
+    g_hoverBtn = BTN_NONE;
+    g_pressedBtn = BTN_NONE;
+    if (g_preMiniFullscreen) {
+        g_fullscreen = true;
+        g_preFullNormalRect = g_preMiniNormalRect;
+        g_preFullMaximized = g_preMiniMaximized;
+        HMONITOR mon = MonitorFromRect(&g_preMiniNormalRect,
+                                       MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi = {};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(mon, &mi)) {
+            UpdateEffectiveScale(mi.rcMonitor.right - mi.rcMonitor.left,
+                                 mi.rcMonitor.bottom - mi.rcMonitor.top);
+            SetWindowPos(g_hwnd, HWND_TOPMOST, mi.rcMonitor.left,
+                         mi.rcMonitor.top,
+                         mi.rcMonitor.right - mi.rcMonitor.left,
+                         mi.rcMonitor.bottom - mi.rcMonitor.top,
+                         SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        } else {
+            g_fullscreen = false;
+            SetWindowPos(g_hwnd, HWND_NOTOPMOST,
+                         g_preMiniNormalRect.left,
+                         g_preMiniNormalRect.top,
+                         g_preMiniNormalRect.right -
+                             g_preMiniNormalRect.left,
+                         g_preMiniNormalRect.bottom -
+                             g_preMiniNormalRect.top,
+                         SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+            if (g_preMiniMaximized) ShowWindow(g_hwnd, SW_MAXIMIZE);
+        }
+    } else {
+        UpdateEffectiveScale(g_preMiniNormalRect.right -
+                                 g_preMiniNormalRect.left,
+                             g_preMiniNormalRect.bottom -
+                                 g_preMiniNormalRect.top);
+        SetWindowPos(g_hwnd, HWND_NOTOPMOST, g_preMiniNormalRect.left,
+                     g_preMiniNormalRect.top,
+                     g_preMiniNormalRect.right - g_preMiniNormalRect.left,
+                     g_preMiniNormalRect.bottom - g_preMiniNormalRect.top,
+                     SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        if (g_preMiniMaximized) ShowWindow(g_hwnd, SW_MAXIMIZE);
+    }
+    SaveState();
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+static void ToggleMini() {
+    if (g_mini) ExitMini();
+    else EnterMini();
 }
 static void SelectLanguage(int idx) {
     if (idx < 0 || idx >= UI_LANG_COUNT) return;
@@ -5125,6 +5446,12 @@ static void DoButton(int id) {
             InvalidateRect(g_hwnd, nullptr, FALSE);
             break;
         case BTN_MAX: ToggleMaximize(); break;
+        case BTN_MINI: ToggleMini(); break;
+        case BTN_MINI_EXIT: ExitMini(); break;
+        case BTN_MINI_PLAY: ToggleStartPause(); break;
+        case BTN_MINI_CLOSE:
+            PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
+            break;
         case BTN_GITHUB:
             ShellExecuteW(g_hwnd, L"open", L"https://github.com/Felpscripter",
                           nullptr, nullptr, SW_SHOWNORMAL);
@@ -5176,6 +5503,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     }
                 }
 
+                if (g_mini) {
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
                 RECT rc; GetClientRect(hwnd, &rc);
                 Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
                 RectF row = L.lapBtn;
@@ -5206,7 +5537,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 bool currentRunning = g_mode == MODE_TIMER ? g_timerRunning
                                       : g_mode == MODE_POMODORO ? g_pomoRunning
                                                                : g_running;
-                if (currentRunning) {
+                if (currentRunning && g_mini) {
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else if (currentRunning) {
 
                     RECT rc; GetClientRect(hwnd, &rc);
                     Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
@@ -5441,6 +5774,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_LBUTTONDBLCLK: {
+            if (g_mini) {
+                float x = (float)GET_X_LPARAM(lp),
+                      y = (float)GET_Y_LPARAM(lp);
+                RECT rc; GetClientRect(hwnd, &rc);
+                Layout L = ComputeLayout((float)rc.right,
+                                         (float)rc.bottom);
+                if (HitButton(L, x, y) == BTN_NONE) ExitMini();
+                return 0;
+            }
             if (g_sessUi != SESS_NONE || g_soundOpen || g_helpOpen ||
                 g_pomoInfoOpen)
                 return 0;
@@ -5460,6 +5802,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_MOUSEWHEEL: {
+            if (g_mini) return 0;
             if (g_langOpen) {
                 g_langOpen = false;
                 g_langHover = -1;
@@ -5676,8 +6019,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case 'L': if (g_mode == MODE_STOPWATCH) AddLap(); break;
                 case 'R': Restart(); break;
                 case 'T': DoButton(BTN_THEME); break;
+                case 'M': if (!ctrl) ToggleMini(); break;
                 case VK_F11: ToggleFullscreen(); break;
-                case VK_ESCAPE: if (g_fullscreen) ToggleFullscreen(); break;
+                case VK_ESCAPE:
+                    if (g_mini) ExitMini();
+                    else if (g_fullscreen) ToggleFullscreen();
+                    break;
                 case VK_DELETE:
                     if (g_mode != MODE_STOPWATCH || ElapsedMs() >= 10)
                         ResetAll();
@@ -5708,6 +6055,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             ScreenToClient(hwnd, &pt);
             RECT rc; GetClientRect(hwnd, &rc);
+            if (g_mini) {
+                Layout L = ComputeLayout((float)rc.right,
+                                         (float)rc.bottom);
+                if (HitButton(L, (float)pt.x, (float)pt.y) != BTN_NONE)
+                    return HTCLIENT;
+                return HTCAPTION;
+            }
 
             if (pt.y < 48 * g_scale) {
                 Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
@@ -5733,10 +6087,23 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return HTCLIENT;
         }
         case WM_NCLBUTTONDBLCLK:
-            ToggleFullscreen();
+            if (g_mini) ExitMini();
+            else ToggleFullscreen();
             return 0;
+        case WM_SYSCOMMAND:
+            if (g_mini && ((wp & 0xFFF0) == SC_MAXIMIZE ||
+                           (wp & 0xFFF0) == SC_SIZE))
+                return 0;
+            break;
         case WM_GETMINMAXINFO: {
             MINMAXINFO* mmi = (MINMAXINFO*)lp;
+            if (g_mini) {
+                mmi->ptMinTrackSize.x = (LONG)(320 * g_baseScale + 0.5f);
+                mmi->ptMinTrackSize.y = (LONG)(180 * g_baseScale + 0.5f);
+                mmi->ptMaxTrackSize.x = mmi->ptMinTrackSize.x;
+                mmi->ptMaxTrackSize.y = mmi->ptMinTrackSize.y;
+                return 0;
+            }
             mmi->ptMinTrackSize.x = (LONG)(380 * g_baseScale);
             mmi->ptMinTrackSize.y = (LONG)(560 * g_baseScale);
             return 0;
@@ -5752,12 +6119,22 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_DPICHANGED: {
             g_baseScale = HIWORD(wp) / 96.0f;
             RECT* suggested = (RECT*)lp;
-            UpdateEffectiveScale(suggested->right - suggested->left,
-                                 suggested->bottom - suggested->top);
-            SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
-                         suggested->right - suggested->left,
-                         suggested->bottom - suggested->top,
-                         SWP_NOZORDER | SWP_NOACTIVATE);
+            if (g_mini) {
+                int miniW = (int)(320 * g_baseScale + 0.5f);
+                int miniH = (int)(180 * g_baseScale + 0.5f);
+                UpdateEffectiveScale(miniW, miniH);
+                SetWindowPos(hwnd, nullptr, suggested->left,
+                             suggested->top, miniW, miniH,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+            } else {
+                UpdateEffectiveScale(suggested->right - suggested->left,
+                                     suggested->bottom - suggested->top);
+                SetWindowPos(hwnd, nullptr, suggested->left,
+                             suggested->top,
+                             suggested->right - suggested->left,
+                             suggested->bottom - suggested->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+            }
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }

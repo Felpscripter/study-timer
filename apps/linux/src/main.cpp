@@ -29,6 +29,7 @@
 #include <QTimer>
 #include <QUrl>
 #include <QWheelEvent>
+#include <QWindow>
 #include <QWidget>
 #include <algorithm>
 #include <array>
@@ -153,7 +154,8 @@ enum BtnId {
     BTN_SOUND_PLAY0, BTN_SOUND_PLAY1, BTN_SOUND_PLAY2, BTN_SOUND_PLAY3,
     BTN_SOUND_PLAY4, BTN_SESSION_INFO,
     BTN_LANG_ROW0, BTN_LANG_ROW1, BTN_LANG_ROW2, BTN_LANG_ROW3,
-    BTN_LANG_ROW4, BTN_LANG_ROW5
+    BTN_LANG_ROW4, BTN_LANG_ROW5, BTN_MINI, BTN_MINI_PLAY,
+    BTN_MINI_EXIT, BTN_MINI_CLOSE
 };
 enum AppMode { MODE_STOPWATCH = 0, MODE_TIMER = 1, MODE_POMODORO = 2 };
 enum PomoPhase { PHASE_FOCUS = 0, PHASE_BREAK = 1, PHASE_LONG_BREAK = 2 };
@@ -171,6 +173,7 @@ struct Layout {
     qreal pad, titleH;
     QRectF sessionPill, sessionInfoBtn, rankingBtn;
     QRectF themeBtn, minBtn, maxBtn, closeBtn, helpBtn, langBtn, githubLink;
+    QRectF miniBtn, miniPlayBtn, miniExitBtn, miniCloseBtn;
     QRectF modeSeg, modeSwBtn, modeTimerBtn, modePomoBtn, ring;
     QRectF lapBtn, resetBtn, mainBtn, restartBtn, skipBtn;
     QRectF chipA, chipB;
@@ -294,6 +297,11 @@ public:
         connect(m_tick, &QTimer::timeout, this, [this] { onTick(); });
         refreshTimer();
 
+        m_miniSaveTimer = new QTimer(this);
+        m_miniSaveTimer->setSingleShot(true);
+        connect(m_miniSaveTimer, &QTimer::timeout, this,
+                [this] { saveState(); });
+
         m_copiedTimer = new QTimer(this);
         m_copiedTimer->setSingleShot(true);
         connect(m_copiedTimer, &QTimer::timeout, this, [this] {
@@ -386,6 +394,7 @@ public:
         update();
     }
     void setDemoHelp() { m_helpOpen = true; update(); }
+    void setDemoMini() { enterMini(); }
     void setDemoSound() {
         m_mode = MODE_TIMER; m_soundOpen = true; update();
     }
@@ -782,6 +791,14 @@ protected:
         if (!m_demo) saveState();
         QWidget::closeEvent(e);
     }
+    void moveEvent(QMoveEvent* e) override {
+        QWidget::moveEvent(e);
+        if (m_mini && !m_miniTransition && !m_demo) {
+            m_miniPos = pos();
+            m_hasMiniPos = true;
+            if (m_miniSaveTimer) m_miniSaveTimer->start(400);
+        }
+    }
     void resizeEvent(QResizeEvent* e) override {
         QWidget::resizeEvent(e);
         if (m_chartTipBucket >= 0) {
@@ -805,7 +822,11 @@ protected:
         L.closeBtn = QRectF(w - 12 * s - 32 * s, btnY, 32 * s, btnH);
         L.maxBtn  = QRectF(L.closeBtn.x() - 4 * s - 32 * s, btnY, 32 * s, btnH);
         L.minBtn   = QRectF(L.maxBtn.x() - 4 * s - 32 * s, btnY, 32 * s, btnH);
-        L.themeBtn = QRectF(L.minBtn.x() - 8 * s - 44 * s, btnY, 44 * s, btnH);
+        L.miniBtn  = QRectF(L.minBtn.x() - 4 * s - 32 * s, btnY, 32 * s, btnH);
+        L.themeBtn = QRectF(L.miniBtn.x() - 8 * s - 44 * s, btnY, 44 * s, btnH);
+        L.miniCloseBtn = QRectF(w - 40, 8, 32, 28);
+        L.miniExitBtn = QRectF(w - 76, 8, 32, 28);
+        L.miniPlayBtn = QRectF((w - 150) / 2, h - 52, 150, 38);
         L.helpBtn  = QRectF(L.themeBtn.x() - 4 * s - 54 * s, btnY, 54 * s, btnH);
 
         L.langBtn  = QRectF(L.helpBtn.x() - 4 * s - 58 * s, btnY, 58 * s, btnH);
@@ -958,6 +979,12 @@ protected:
 
     int hitButton(const Layout& L, const QPointF& p) const {
         auto in = [&](const QRectF& r) { return r.contains(p); };
+        if (m_mini) {
+            if (in(L.miniPlayBtn)) return BTN_MINI_PLAY;
+            if (in(L.miniExitBtn)) return BTN_MINI_EXIT;
+            if (in(L.miniCloseBtn)) return BTN_MINI_CLOSE;
+            return BTN_NONE;
+        }
         if (m_sessUi != SESS_NONE) {
 
             if (in(L.closeBtn)) return BTN_CLOSE;
@@ -997,6 +1024,7 @@ protected:
         if (in(L.closeBtn)) return BTN_CLOSE;
         if (in(L.maxBtn)) return BTN_MAX;
         if (in(L.minBtn)) return BTN_MIN;
+        if (in(L.miniBtn)) return BTN_MINI;
         if (in(L.themeBtn)) return BTN_THEME;
         if (in(L.sessionPill)) return BTN_SESSION_PILL;
         if (in(L.sessionInfoBtn)) return BTN_SESSION_INFO;
@@ -1046,6 +1074,7 @@ protected:
             case BTN_POMO_FIELD_FOCUS: case BTN_POMO_FIELD_BREAK:
                 return !m_pomoRunning;
             case BTN_MAIN:
+            case BTN_MINI_PLAY:
                 return m_mode == MODE_TIMER
                            ? (m_alarmRinging || m_timerDurationMs > 0) : true;
             default: return true;
@@ -1096,6 +1125,7 @@ protected:
         {"Export", {"Exportar", "Exporter", "Exportieren", "Esporta"}},
         {"FOCUS", {"ENFOQUE", "CONCENTRATION", "FOKUS", "CONCENTRAZIONE"}},
         {"Free", {"Libre", "Libre", "Frei", "Libero"}},
+        {"Exit mini mode", {"Salir del modo mini", "Quitter le mode mini", "Mini-Modus verlassen", "Esci dalla modalità mini"}},
         {"Fullscreen", {"Pantalla completa", "Plein écran", "Vollbild", "Schermo intero"}},
         {"Fullscreen (clock or bar)", {"Pantalla completa (reloj o barra)", "Plein écran (horloge ou barre)", "Vollbild (Uhr oder Leiste)", "Schermo intero (orologio o barra)"}},
         {"GENERAL", {"GENERAL", "GÉNÉRAL", "ALLGEMEIN", "GENERALE"}},
@@ -1116,6 +1146,8 @@ protected:
         {"MARKERS", {"MARCADORES", "MARQUEURS", "MARKER", "MARCATORI"}},
         {"Mark", {"Marcar", "Marquer", "Markieren", "Segna"}},
         {"Mark a marker", {"Poner un marcador", "Placer un marqueur", "Marker setzen", "Metti un marcatore"}},
+        {"Mini mode", {"Modo mini", "Mode mini", "Mini-Modus", "Modalità mini"}},
+        {"Mini mode (always on top)", {"Modo mini (siempre visible)", "Mode mini (toujours au premier plan)", "Mini-Modus (immer im Vordergrund)", "Modalità mini (sempre in primo piano)"}},
         {"New session", {"Nueva sesión", "Nouvelle session", "Neue Sitzung", "Nuova sessione"}},
         {"No file chosen yet", {"Ningún archivo elegido", "Aucun fichier choisi", "Noch keine Datei gewählt", "Nessun file scelto"}},
         {"No markers recorded yet.", {"Aún no hay marcadores.", "Aucun marqueur pour le moment.", "Noch keine Marker.", "Nessun marcatore ancora."}},
@@ -1431,6 +1463,27 @@ protected:
         g.drawLine(QPointF(1.6, -0.5), QPointF(1.3, 3.8));
         g.restore();
     }
+    static void drawMiniIcon(QPainter& g, const QPointF& c, qreal s,
+                             bool expand, const QColor& fg) {
+        g.setPen(QPen(fg, 1.6 * s, Qt::SolidLine, Qt::RoundCap,
+                      Qt::RoundJoin));
+        g.setBrush(Qt::NoBrush);
+        for (int sx = -1; sx <= 1; sx += 2) {
+            for (int sy = -1; sy <= 1; sy += 2) {
+                QPointF corner = expand
+                    ? c + QPointF(6.5 * sx, 6.5 * sy) * s
+                    : c + QPointF(2 * sx, 2 * sy) * s;
+                QPointF armX = expand
+                    ? c + QPointF(2 * sx, 6.5 * sy) * s
+                    : c + QPointF(6.5 * sx, 2 * sy) * s;
+                QPointF armY = expand
+                    ? c + QPointF(6.5 * sx, 2 * sy) * s
+                    : c + QPointF(2 * sx, 6.5 * sy) * s;
+                g.drawLine(armX, corner);
+                g.drawLine(corner, armY);
+            }
+        }
+    }
     static void drawChevronDown(QPainter& g, const QPointF& c, qreal s,
                                 const QColor& fg) {
         g.setPen(QPen(fg, 1.6 * s, Qt::SolidLine, Qt::RoundCap,
@@ -1550,7 +1603,8 @@ protected:
         if (m_transFrom >= 0 && !m_transOld.isNull() &&
             !m_transNew.isNull() && m_transOld.size() == size() &&
             m_transNew.size() == size() && !m_helpOpen && !m_pomoInfoOpen &&
-            !m_soundOpen && !m_langMenu && m_sessUi == SESS_NONE) {
+            !m_soundOpen && !m_langMenu && m_sessUi == SESS_NONE &&
+            !m_mini) {
             QPainter g(this);
             g.setRenderHint(QPainter::Antialiasing);
             g.setRenderHint(QPainter::TextAntialiasing);
@@ -1605,6 +1659,10 @@ protected:
         qint64 displayMs = m_mode == MODE_TIMER ? timerLeft
                            : m_mode == MODE_POMODORO ? pomoLeft : elapsed;
 
+        if (m_mini) {
+            paintMini(g, e, L, pal);
+            return;
+        }
         g.fillRect(e->rect(), pal.bg);
         drawWatermark(g, pal, s, w, h);
 
@@ -1705,6 +1763,10 @@ protected:
                 }
             }
         };
+        if (m_hover == BTN_MINI)
+            fillRound(g, L.miniBtn, 7 * s, pal.hoverBg);
+        drawMiniIcon(g, L.miniBtn.center(), s, false,
+                     m_hover == BTN_MINI ? pal.text : pal.secondary);
         iconBtn(L.minBtn, BTN_MIN);
         iconBtn(L.maxBtn, BTN_MAX);
         iconBtn(L.closeBtn, BTN_CLOSE);
@@ -2214,6 +2276,146 @@ protected:
         }
     }
 
+    void paintMini(QPainter& g, QPaintEvent* e, const Layout& L,
+                   const Palette& pal) {
+        qreal w = width(), h = height();
+        g.fillRect(e->rect(), pal.bg);
+        qint64 displayMs = m_mode == MODE_TIMER ? timerRemainingMs()
+                           : m_mode == MODE_POMODORO ? pomoRemainingMs()
+                                                     : elapsedMs();
+        bool running = m_mode == MODE_TIMER ? m_timerRunning
+                       : m_mode == MODE_POMODORO ? m_pomoRunning : m_running;
+        bool timeUp = m_mode == MODE_TIMER &&
+                      (m_alarmRinging || m_timerFinished);
+
+        QColor dot = timeUp ? pal.red
+                     : running ? pal.green : pal.tertiary;
+        g.setPen(Qt::NoPen);
+        g.setBrush(dot);
+        g.drawEllipse(QPointF(20, 22), 3.5, 3.5);
+        QString line;
+        QColor lineColor = pal.secondary;
+        if (timeUp) {
+            line = T("TIME IS UP", "TEMPO ESGOTADO");
+            lineColor = pal.red;
+        } else {
+            line = activeSessionName();
+            if (m_mode == MODE_POMODORO) {
+                line += QStringLiteral(" \u00b7 ") +
+                        (m_pomoPhase == PHASE_FOCUS ? T("FOCUS", "FOCO")
+                         : m_pomoPhase == PHASE_BREAK ? T("BREAK", "PAUSA")
+                         : T("LONG BREAK", "PAUSA LONGA"));
+            }
+        }
+        QFont fLine = font(12, true);
+        QString shown = QFontMetricsF(fLine, g.device()).elidedText(
+            line, Qt::ElideRight, int(w - 118));
+        textIn(g, shown, fLine, lineColor,
+               QRectF(30, 8, w - 118, 28), Qt::AlignLeft);
+
+        auto iconBtn = [&](const QRectF& r, int id) {
+            if (m_hover == id)
+                fillRound(g, r, 7,
+                          id == BTN_MINI_CLOSE ? QColor(232, 17, 35)
+                                               : pal.hoverBg);
+            QColor fg = (id == BTN_MINI_CLOSE && m_hover == id)
+                            ? QColor(255, 255, 255)
+                            : m_hover == id ? pal.text : pal.secondary;
+            if (id == BTN_MINI_EXIT) {
+                drawMiniIcon(g, r.center(), 1, true, fg);
+            } else {
+                QPointF c = r.center();
+                g.setPen(QPen(fg, 1.6, Qt::SolidLine, Qt::RoundCap));
+                g.drawLine(c + QPointF(-5.5, -5.5), c + QPointF(5.5, 5.5));
+                g.drawLine(c + QPointF(5.5, -5.5), c + QPointF(-5.5, 5.5));
+            }
+        };
+        iconBtn(L.miniExitBtn, BTN_MINI_EXIT);
+        iconBtn(L.miniCloseBtn, BTN_MINI_CLOSE);
+
+        QString main = FormatMain(displayMs);
+        QString centis = FormatCentis(displayMs);
+        QFont fT = font(46, true), fC = font(22, false);
+        qreal mainW = textWidth(g, main, fT);
+        qreal centisW = textWidth(g, centis, fC);
+        qreal maxW = w - 32, fit = 1;
+        if (mainW + centisW > maxW) {
+            fit = maxW / (mainW + centisW);
+            fT = font(46 * fit, true);
+            fC = font(22 * fit, false);
+            mainW = textWidth(g, main, fT);
+            centisW = textWidth(g, centis, fC);
+        }
+        qreal tx = (w - (mainW + centisW)) / 2;
+        qreal ty = 42;
+        textIn(g, main, fT, timeUp ? pal.red : pal.text,
+               QRectF(tx, ty, mainW + 2, 62 * fit), Qt::AlignLeft);
+        textIn(g, centis, fC, pal.tertiary,
+               QRectF(tx + mainW, ty + 24 * fit, centisW + 2, 34 * fit),
+               Qt::AlignLeft);
+
+        QString label;
+        if (m_mode == MODE_POMODORO) {
+            label = m_pomoRunning ? T("Pause", "Pausar")
+                    : pomoRemainingMs() == pomoPhaseDurationMs()
+                        ? T("Start", "Iniciar") : T("Resume", "Continuar");
+        } else if (m_mode == MODE_TIMER) {
+            label = m_alarmRinging ? T("Stop alarm", "Parar alarme")
+                    : m_timerRunning ? T("Pause", "Pausar")
+                    : m_timerFinished ? T("Again", "De novo")
+                    : timerRemainingMs() != m_timerDurationMs
+                        ? T("Resume", "Continuar") : T("Start", "Iniciar");
+        } else {
+            label = m_running ? T("Pause", "Pausar")
+                    : displayMs > 0 ? T("Resume", "Continuar")
+                                    : T("Start", "Iniciar");
+        }
+        bool enabled = buttonEnabled(BTN_MINI_PLAY);
+        bool hov = m_hover == BTN_MINI_PLAY && enabled;
+        QRectF r = L.miniPlayBtn;
+        if (m_pressed == BTN_MINI_PLAY && enabled) r.translate(0, 1);
+        QColor fill = m_alarmRinging && m_mode == MODE_TIMER
+                          ? pal.red
+                          : hov ? pal.primaryHover : pal.primaryBg;
+        QColor fg = m_alarmRinging && m_mode == MODE_TIMER
+                        ? QColor(255, 255, 255) : pal.primaryText;
+        if (!enabled) fg.setAlpha(110);
+        fillRound(g, r, 10, fill);
+        QFont fBtn = font(14, true);
+        qreal labelW = textWidth(g, label, fBtn);
+        qreal labelAvail = r.width() - 22 - 12;
+        if (labelW > labelAvail && labelW > 0) {
+            fBtn = font(std::max(qreal(9), 14 * labelAvail / labelW), true);
+            labelW = textWidth(g, label, fBtn);
+        }
+        qreal gx = r.x() + (r.width() - 22 - labelW) / 2;
+        QPointF ic(gx + 7, r.center().y());
+        g.setPen(Qt::NoPen);
+        g.setBrush(fg);
+        if (m_alarmRinging && m_mode == MODE_TIMER) {
+            g.drawRect(QRectF(ic.x() - 5.5, ic.y() - 5.5, 11, 11));
+        } else if (running) {
+            g.drawRect(QRectF(ic.x() - 5, ic.y() - 6, 3.6, 12));
+            g.drawRect(QRectF(ic.x() + 1.4, ic.y() - 6, 3.6, 12));
+        } else {
+            QPolygonF tri;
+            tri << ic + QPointF(-4, -6.5) << ic + QPointF(-4, 6.5)
+                << ic + QPointF(7, 0);
+            g.drawPolygon(tri);
+        }
+        textIn(g, label, fBtn, fg,
+               QRectF(gx + 22, r.y(), labelW + 4, r.height()),
+               Qt::AlignLeft);
+
+        if (m_alarmRinging && m_flashPhase) {
+            g.setPen(QPen(pal.red, 3));
+            g.setBrush(Qt::NoBrush);
+            g.drawRect(QRectF(1.5, 1.5, w - 3, h - 3));
+        } else {
+            strokeRound(g, QRectF(0, 0, w, h), 0, pal.border);
+        }
+    }
+
     void paintHelp(QPainter& g, const Layout& L, const Palette& pal, qreal s,
                    const QFont& fRow, const QFont& fRowSemi) {
         (void)fRow; (void)fRowSemi;
@@ -2291,6 +2493,8 @@ protected:
             }},
             {T("GENERAL", "GERAL"), {
                 {"T", T("Light / dark theme", "Tema claro / escuro")},
+                {"M", T("Mini mode (always on top)",
+                          "Modo mini (sempre no topo)")},
                 {"F11", T("Fullscreen", "Tela cheia")},
                 {"Esc", T("Exit fullscreen / close help",
                           "Sair da tela cheia / fechar a ajuda")},
@@ -4212,6 +4416,10 @@ protected:
     }
     void saveState() {
         if (m_demo) return;
+        if (m_mini) {
+            m_miniPos = pos();
+            m_hasMiniPos = true;
+        }
         sessSync();
         m_lastSaveMs = EpochMs();
         QSaveFile f(stateDir() + "/state.txt");
@@ -4223,8 +4431,15 @@ protected:
         out += QString("running=%1\n").arg(m_running ? 1 : 0);
         out += QString("elapsed=%1\n").arg(elapsedMs());
         out += QString("savedAt=%1\n").arg(EpochMs());
-        QSize sz = isFullScreen() ? m_preFullSize : normalGeometry().size();
+        QSize sz = m_mini ? m_preMiniGeometry.size()
+                   : isFullScreen() ? m_preFullSize
+                                    : normalGeometry().size();
+        if (!sz.isValid() || sz.isEmpty()) sz = m_savedSize;
         out += QString("win=%1,%2\n").arg(sz.width()).arg(sz.height());
+        if (m_hasMiniPos) {
+            out += QString("miniX=%1\n").arg(m_miniPos.x());
+            out += QString("miniY=%1\n").arg(m_miniPos.y());
+        }
         out += QString("mode=%1\n").arg(m_mode);
         out += QString("timerDuration=%1\n").arg(m_timerDurationMs);
         out += QString("timerRemaining=%1\n").arg(timerRemainingMs());
@@ -4299,6 +4514,14 @@ protected:
                 if (lang >= 0) m_lang = lang;
             }
             else if (key == "top") {   }
+            else if (key == "miniX") {
+                m_miniPos.setX(val.toInt());
+                m_hasMiniPos = true;
+            }
+            else if (key == "miniY") {
+                m_miniPos.setY(val.toInt());
+                m_hasMiniPos = true;
+            }
             else if (key == "running") wasRunning = val.toInt() != 0;
             else if (key == "elapsed") elapsed = val.toLongLong();
             else if (key == "savedAt") savedAt = val.toLongLong();
@@ -4665,6 +4888,15 @@ protected:
         } else m_tick->stop();
     }
     void onTick() {
+        if (m_mini && !m_alarmRinging &&
+            !(m_pomoRunning && pomoRemainingMs() <= 0) &&
+            !(m_timerRunning && timerRemainingMs() <= 0)) {
+            if ((m_running || m_timerRunning || m_pomoRunning) &&
+                EpochMs() - m_lastSaveMs > 1000)
+                saveState();
+            update();
+            return;
+        }
         if (m_pomoRunning && pomoRemainingMs() <= 0) { pomoPhaseEnded(); return; }
         if (m_timerRunning && timerRemainingMs() <= 0) { finishTimer(); return; }
         if (m_alarmRinging && EpochMs() - m_lastFlashMs > 500) {
@@ -4925,7 +5157,96 @@ protected:
         f.write("\xEF\xBB\xBF");
         f.write(sessSessionsCsv().toUtf8());
     }
+    void enterMini() {
+        if (m_mini) return;
+        m_langMenu = false;
+        m_helpOpen = false;
+        m_pomoInfoOpen = false;
+        if (m_soundOpen) closeSoundModal();
+        m_preMiniFullScreen = isFullScreen();
+        m_preMiniMaximized = isMaximized();
+        m_preMiniGeometry = (m_preMiniFullScreen || m_preMiniMaximized)
+                                ? normalGeometry() : geometry();
+        if (!m_preMiniGeometry.isValid() ||
+            m_preMiniGeometry.isEmpty())
+            m_preMiniGeometry = QRect(pos(), size());
+        QScreen* scr = QGuiApplication::screenAt(
+            m_preMiniGeometry.center());
+        if (!scr) scr = QGuiApplication::primaryScreen();
+        QRect avail = scr ? scr->availableGeometry()
+                          : QRect(0, 0, 1280, 800);
+        QPoint target = m_hasMiniPos
+            ? QPoint(std::clamp(m_miniPos.x(), avail.left(),
+                                std::max(avail.left(),
+                                         avail.right() - 319)),
+                     std::clamp(m_miniPos.y(), avail.top(),
+                                std::max(avail.top(),
+                                         avail.bottom() - 179)))
+            : QPoint(avail.right() - 320 - 24,
+                     avail.bottom() - 180 - 24);
+        m_mini = true;
+        m_miniTransition = true;
+        m_hover = BTN_NONE;
+        m_pressed = BTN_NONE;
+        m_copyHoverIdx = -1;
+        setWindowFlags(windowFlags() | Qt::FramelessWindowHint |
+                       Qt::WindowStaysOnTopHint);
+        setWindowState(windowState() &
+                       ~(Qt::WindowMaximized | Qt::WindowFullScreen));
+        setMinimumSize(320, 180);
+        setMaximumSize(320, 180);
+        resize(320, 180);
+        move(target);
+        show();
+        move(target);
+        m_miniTransition = false;
+        QTimer::singleShot(50, this, [this, target] {
+            if (m_mini && !m_miniDragging &&
+                (pos() - target).manhattanLength() <= 16)
+                move(target);
+        });
+        raise();
+        activateWindow();
+        setFocus();
+        saveState();
+        update();
+    }
+    void exitMini() {
+        if (!m_mini) return;
+        m_miniPos = pos();
+        m_hasMiniPos = true;
+        m_mini = false;
+        m_miniTransition = true;
+        m_miniDragging = false;
+        m_hover = BTN_NONE;
+        m_pressed = BTN_NONE;
+        setWindowFlags(windowFlags() & ~Qt::FramelessWindowHint &
+                       ~Qt::WindowStaysOnTopHint);
+        setMinimumSize(380, 560);
+        setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+        if (m_preMiniGeometry.isValid() && !m_preMiniGeometry.isEmpty())
+            setGeometry(m_preMiniGeometry);
+        else
+            resize(460, 700);
+        show();
+        if (m_preMiniFullScreen) showFullScreen();
+        else if (m_preMiniMaximized) showMaximized();
+        else if (m_preMiniGeometry.isValid() &&
+                 !m_preMiniGeometry.isEmpty())
+            setGeometry(m_preMiniGeometry);
+        m_miniTransition = false;
+        raise();
+        activateWindow();
+        setFocus();
+        saveState();
+        update();
+    }
+    void toggleMini() {
+        if (m_mini) exitMini();
+        else enterMini();
+    }
     void toggleFullscreen() {
+        if (m_mini) return;
         if (isFullScreen()) {
             if (m_preFullMaximized) showMaximized();
             else {
@@ -4941,6 +5262,7 @@ protected:
         update();
     }
     void toggleMaximize() {
+        if (m_mini) return;
         if (isFullScreen()) { toggleFullscreen(); return; }
         if (isMaximized()) showNormal();
         else showMaximized();
@@ -5024,6 +5346,10 @@ protected:
                 m_langMenu = false;
                 saveState(); update(); break;
             case BTN_THEME: m_dark = !m_dark; saveState(); update(); break;
+            case BTN_MINI: toggleMini(); break;
+            case BTN_MINI_EXIT: exitMini(); break;
+            case BTN_MINI_PLAY: toggleStartPause(); break;
+            case BTN_MINI_CLOSE: close(); break;
             case BTN_MIN: showMinimized(); break;
             case BTN_MAX: toggleMaximize(); break;
             case BTN_CLOSE: close(); break;
@@ -5036,7 +5362,11 @@ protected:
     }
 
     void mouseMoveEvent(QMouseEvent* e) override {
-        if (m_sessUi != SESS_NONE) {
+        if (m_miniDragging && (e->buttons() & Qt::LeftButton)) {
+            move(e->globalPosition().toPoint() - m_miniDragOffset);
+            return;
+        }
+        if (m_sessUi != SESS_NONE && !m_mini) {
             int kind, idx;
             sessHit(computeLayout(), scale(), e->position(), kind, idx);
             bool changed = kind != m_sessHoverKind ||
@@ -5081,8 +5411,8 @@ protected:
         }
         Layout L = computeLayout();
         int hit = hitButton(L, e->position());
-        int copyHit = (m_helpOpen || m_soundOpen || m_pomoInfoOpen ||
-                       m_langMenu)
+        int copyHit = (m_mini || m_helpOpen || m_soundOpen ||
+                       m_pomoInfoOpen || m_langMenu)
                           ? -1 : markerCopyHit(L, scale(), e->position());
         if (copyHit != m_copyHoverIdx) {
             m_copyHoverIdx = copyHit;
@@ -5095,7 +5425,17 @@ protected:
         }
         setCursor(copyHit >= 0 ||
                           (hit != BTN_NONE && buttonEnabled(hit))
-                      ? Qt::PointingHandCursor : Qt::ArrowCursor);
+                      ? Qt::PointingHandCursor
+                      : m_mini ? Qt::OpenHandCursor : Qt::ArrowCursor);
+        QString tip = hit == BTN_MINI
+                          ? T("Mini mode", "Modo mini") +
+                                QStringLiteral(" (M)")
+                          : hit == BTN_MINI_EXIT
+                                ? T("Exit mini mode",
+                                    "Sair do modo mini") +
+                                      QStringLiteral(" (M)")
+                                : QString();
+        if (toolTip() != tip) setToolTip(tip);
     }
     void leaveEvent(QEvent*) override {
         if (m_chartTipBucket >= 0 && !m_chartTipPinned) {
@@ -5112,6 +5452,24 @@ protected:
     void mousePressEvent(QMouseEvent* e) override {
         if (e->button() != Qt::LeftButton) return;
         Layout L = computeLayout();
+        if (m_mini) {
+            int hit = hitButton(L, e->position());
+            if (hit != BTN_NONE && buttonEnabled(hit)) {
+                m_pressed = hit;
+                update();
+            } else if (hit == BTN_NONE) {
+                bool moved = windowHandle() &&
+                             windowHandle()->startSystemMove();
+                if (!moved) {
+                    m_miniDragging = true;
+                    m_miniDragOffset =
+                        e->globalPosition().toPoint() - pos();
+                    setCursor(Qt::ClosedHandCursor);
+                }
+            }
+            setFocus();
+            return;
+        }
         if (m_langMenu && m_sessUi == SESS_NONE && !m_helpOpen &&
             !m_soundOpen && !m_pomoInfoOpen) {
             int hit = hitButton(L, e->position());
@@ -5204,6 +5562,12 @@ protected:
     }
     void mouseReleaseEvent(QMouseEvent* e) override {
         if (e->button() != Qt::LeftButton) return;
+        if (m_miniDragging) {
+            m_miniDragging = false;
+            setCursor(Qt::OpenHandCursor);
+            if (!m_demo) saveState();
+            return;
+        }
         if (m_pressedCopyIdx >= 0) {
             int pressedCopy = m_pressedCopyIdx;
             m_pressedCopyIdx = -1;
@@ -5223,14 +5587,14 @@ protected:
             doButton(pressed);
     }
     void mouseDoubleClickEvent(QMouseEvent* e) override {
-        if (m_sessUi != SESS_NONE || m_soundOpen) return;
+        if (m_mini || m_sessUi != SESS_NONE || m_soundOpen) return;
         Layout L = computeLayout();
         if (L.ring.contains(e->position()) ||
             e->position().y() < L.titleH)
             toggleFullscreen();
     }
     void wheelEvent(QWheelEvent* e) override {
-        if (m_langMenu) return;
+        if (m_mini || m_langMenu) return;
         if (m_helpOpen) {
             int d = e->angleDelta().y();
             if (d != 0) {
@@ -5390,6 +5754,7 @@ protected:
             case Qt::Key_L: if (m_mode == MODE_STOPWATCH) addLap(); break;
             case Qt::Key_R: restart(); break;
             case Qt::Key_T: doButton(BTN_THEME); break;
+            case Qt::Key_M: if (!ctrl) toggleMini(); break;
             case Qt::Key_F11: toggleFullscreen(); break;
             case Qt::Key_Escape: if (isFullScreen()) toggleFullscreen(); break;
             case Qt::Key_Delete:
@@ -5462,6 +5827,15 @@ private:
     bool m_chartTipPinned = false;
     QSize m_savedSize, m_preFullSize;
     bool m_preFullMaximized = false;
+    bool m_mini = false;
+    QRect m_preMiniGeometry;
+    bool m_preMiniMaximized = false, m_preMiniFullScreen = false;
+    QPoint m_miniPos;
+    bool m_hasMiniPos = false;
+    bool m_miniDragging = false;
+    bool m_miniTransition = false;
+    QPoint m_miniDragOffset;
+    QTimer* m_miniSaveTimer = nullptr;
     bool m_demoMaximized = false;
     bool m_hasSavedSize = false;
     QPixmap m_bgCache;
@@ -5586,6 +5960,15 @@ int main(int argc, char* argv[]) {
             w.setDemoLangMenu();
         } else if (args[shotIdx + 1].startsWith(QStringLiteral("help"))) {
             w.setDemoHelp();
+        } else if (args[shotIdx + 1].startsWith(QStringLiteral("mini"))) {
+            if (args[shotIdx + 1].contains(QStringLiteral("timer")))
+                w.setDemoMode(MODE_TIMER);
+            else if (args[shotIdx + 1].contains(
+                         QStringLiteral("pomodoro")))
+                w.setDemoMode(MODE_POMODORO);
+            if (args[shotIdx + 1].contains(QStringLiteral("-light")))
+                w.setDemoLight();
+            w.setDemoMini();
         } else {
             w.setDemoMode(args[shotIdx + 1].startsWith("timer") ? MODE_TIMER
                           : args[shotIdx + 1].startsWith("pomodoro")
