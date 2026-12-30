@@ -1,8 +1,3 @@
-// Cronometro - aplicativo nativo para Windows (Win32 + GDI+)
-// Design minimalista monocromatico inspirado na linguagem visual da Vercel.
-// Sem dependencias externas: um unico .exe leve, com estado salvo em disco
-// para nunca perder o tempo, as voltas ou o tema ao fechar o programa.
-
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0A00
@@ -31,23 +26,17 @@
 #include <string>
 #include <vector>
 
-
 using namespace Gdiplus;
 using Clock = std::chrono::steady_clock;
 
-// ---------------------------------------------------------------- estado ---
 static HWND g_hwnd = nullptr;
 static bool g_dark = true;
-// Interface language: 0=en 1=pt 2=es 3=fr 4=de 5=it. Every UI
-// string goes through T(english, portugues); for es/fr/de/it the
-// English text is the lookup key into kTrans below (131 entries,
-// alphabetical by key, binary searched), falling back to English
-// for anything untranslated.
+
 enum UiLang { UI_EN = 0, UI_PT, UI_ES, UI_FR, UI_DE, UI_IT,
               UI_LANG_COUNT };
 static int g_lang = UI_EN;
-static bool g_langOpen = false; // header language dropdown
-static int g_langHover = -1;    // highlighted menu row, -1 = none
+static bool g_langOpen = false;
+static int g_langHover = -1;
 static int LangIdx() {
     return std::max(0, std::min(g_lang, (int)UI_LANG_COUNT - 1));
 }
@@ -60,7 +49,7 @@ static const wchar_t* const kLangStateValues[UI_LANG_COUNT] = {
     L"en", L"pt", L"es", L"fr", L"de", L"it"};
 struct TransEntry {
     const wchar_t* en;
-    const wchar_t* tr[4]; // es, fr, de, it
+    const wchar_t* tr[4];
 };
 static const TransEntry kTrans[] = {
     {L"%1 starts", {L"%1 inicios", L"%1 démarrages", L"%1 Starts", L"%1 avvii"}},
@@ -208,9 +197,9 @@ static const wchar_t* T(const wchar_t* en, const wchar_t* pt) {
         if (cmp < 0) hi = mid - 1;
         else lo = mid + 1;
     }
-    return en; // untranslated: English fallback
+    return en;
 }
-// First run (no saved lang= yet): follow the Windows UI language.
+
 static int DetectSystemLang() {
     switch (PRIMARYLANGID(GetUserDefaultUILanguage())) {
         case LANG_PORTUGUESE: return UI_PT;
@@ -221,8 +210,7 @@ static int DetectSystemLang() {
         default: return UI_EN;
     }
 }
-// Saved lang= value; old files only ever wrote en|pt. Unknown
-// values keep the system-detected default instead of forcing en.
+
 static int ParseLangValue(const std::wstring& raw, int fallback) {
     std::wstring val = raw;
     while (!val.empty() &&
@@ -234,54 +222,51 @@ static int ParseLangValue(const std::wstring& raw, int fallback) {
     return fallback;
 }
 static bool g_running = false;
-static long long g_accumMs = 0;                 // tempo acumulado (pausado)
-static Clock::time_point g_steadyStart;         // inicio do trecho atual
-static std::vector<long long> g_laps;           // tempos totais de cada volta
-// sessao ativa em cada marcador (paralelo a g_laps): nome,
-// L"*" = Livre, vazio = marcador antigo, sem sessao gravada
+static long long g_accumMs = 0;
+static Clock::time_point g_steadyStart;
+static std::vector<long long> g_laps;
+
 static std::vector<std::wstring> g_lapSessions;
-static int g_markerCopyHover = -1;   // marker index under its copy icon
-static int g_markerCopyPressed = -1; // marker index pressed on its copy icon
-static int g_markerCopiedIdx = -1;   // check-flash feedback after copying
+static int g_markerCopyHover = -1;
+static int g_markerCopyPressed = -1;
+static int g_markerCopiedIdx = -1;
 static long long g_markerCopiedUntilMs = 0;
-static bool g_rankingExportOpen = false; // Export select in ranking modal
-static int g_chartPeriod = 0; // ranking chart: 0=7d 1=30d 2=3mo 3=1y
-static bool g_chartPeriodOpen = false; // period select in ranking modal
-// Chart segment tooltip: bar/session under the mouse (or pinned by
-// a click, so a tap shows it too), following the mouse position.
+static bool g_rankingExportOpen = false;
+static int g_chartPeriod = 0;
+static bool g_chartPeriodOpen = false;
+
 static int g_chartTipBar = -1, g_chartTipSess = -1;
 static float g_chartTipX = 0, g_chartTipY = 0;
 static bool g_chartTipPinned = false;
-static void SessChartTipClear(); // fwd, defined with the chart
-static float g_scale = 1.0f;                    // escala efetiva da interface
-static float g_baseScale = 1.0f;                // escala DPI do monitor
+static void SessChartTipClear();
+static float g_scale = 1.0f;
+static float g_baseScale = 1.0f;
 static bool g_fullscreen = false;
-static RECT g_preFullRect = {0, 0, 0, 0};       // janela antes da tela cheia
-static RECT g_preFullNormalRect = {0, 0, 0, 0}; // restore rect pre-fullscreen
+static RECT g_preFullRect = {0, 0, 0, 0};
+static RECT g_preFullNormalRect = {0, 0, 0, 0};
 static bool g_preFullMaximized = false;
-static float g_scrollPx = 0.0f;                 // rolagem da lista de voltas
+static float g_scrollPx = 0.0f;
 static RECT g_savedRect = {0, 0, 0, 0};
 static bool g_hasSavedRect = false;
 static long long g_lastSaveMs = 0;
 
-// modo temporizador (contagem regressiva) e pomodoro
 enum AppMode { MODE_STOPWATCH = 0, MODE_TIMER = 1, MODE_POMODORO = 2 };
 enum PomoPhase { PHASE_FOCUS = 0, PHASE_BREAK = 1, PHASE_LONG_BREAK = 2 };
 static int g_mode = MODE_STOPWATCH;
-static long long g_timerDurationMs = 25LL * 60 * 1000;  // padrao: 25 min
-static long long g_timerRemainingMs = 25LL * 60 * 1000; // restante (pausado)
+static long long g_timerDurationMs = 25LL * 60 * 1000;
+static long long g_timerRemainingMs = 25LL * 60 * 1000;
 static bool g_timerRunning = false;
 static Clock::time_point g_timerSteadyStart;
 static bool g_timerFinished = false;
 static bool g_alarmOn = true;
-static int g_alarmSound = 0; // 0..3 built-in melodies, 4 = custom file
-static std::wstring g_alarmCustomFile; // original chosen file name
-static bool g_soundOpen = false; // alarm sound picker modal
+static int g_alarmSound = 0;
+static std::wstring g_alarmCustomFile;
+static bool g_soundOpen = false;
 static bool g_alarmRinging = false;
 static bool g_flashPhase = false;
 static long long g_lastFlashMs = 0;
-static int g_selectedField = 1;   // 0=horas 1=minutos 2=segundos
-static bool g_fieldFresh = true;  // proximo digito substitui o valor
+static int g_selectedField = 1;
+static bool g_fieldFresh = true;
 static int g_pomoFocusMin = 25, g_pomoBreakMin = 5;
 static int g_pomoPhase = PHASE_FOCUS, g_pomoCycle = 1;
 static long long g_pomoRemainingMs = 25LL * 60 * 1000;
@@ -292,32 +277,29 @@ static bool g_pomoFieldFresh = true;
 static bool g_pomoInfoOpen = false;
 static std::atomic<bool> g_alarmStop{false};
 static std::atomic<bool> g_alarmPlaying{false};
-static std::atomic<int> g_alarmGen{0}; // newest playback wins
-static std::atomic<bool> g_alarmPreview{false}; // modal test, not alarm
+static std::atomic<int> g_alarmGen{0};
+static std::atomic<bool> g_alarmPreview{false};
 static std::atomic<bool> g_alarmCustomInvalid{false};
 
-// backbuffer reutilizado (sem alocacao por frame)
 static long long EpochMs();
-// transicao entre modos (pilula desliza + conteudo crossfade/sobe)
+
 static int g_transFromMode = -1;
 static long long g_transStartMs = 0;
 static HBITMAP g_transOldBmp = nullptr;
 static HDC g_transOldDC = nullptr;
-static HBITMAP g_transNewBmp = nullptr; // pre-rendered new frame
+static HBITMAP g_transNewBmp = nullptr;
 static HDC g_transNewDC = nullptr;
 static bool g_transNewReady = false;
 static int g_transOldW = 0, g_transOldH = 0;
 static bool g_transTimerRes = false, g_hoverTimerRes = false;
-static void TransCleanup(); // fwd
+static void TransCleanup();
 static bool g_poppinsLoaded = false;
-static bool g_chakraLoaded = false; // Chakra Petch ONLY for titles
-// Embedded families via PrivateFontCollection: AddFontMemResourceEx
-// fonts are not reliably visible to GDI+ FontFamily lookup, which
-// made the whole UI fall back to a different font on Windows.
+static bool g_chakraLoaded = false;
+
 static PrivateFontCollection* g_privateFonts = nullptr;
 static FontFamily *g_famPoppins = nullptr, *g_famPoppinsSemi = nullptr,
                   *g_famPoppinsMedium = nullptr, *g_famChakra = nullptr;
-static float TransEase() { // 0..1 ease-out cubico, 220 ms
+static float TransEase() {
     if (g_transFromMode < 0) return 1.0f;
     float p = (float)(EpochMs() - g_transStartMs) / 220.0f;
     p = std::max(0.0f, std::min(p, 1.0f));
@@ -346,10 +328,9 @@ enum BtnId {
     BTN_LANG_ITEM4, BTN_LANG_ITEM5
 };
 static bool g_helpOpen = false;
-static float g_helpScroll = 0; // px, help modal (small windows)
+static float g_helpScroll = 0;
 static int g_hoverBtn = BTN_NONE;
-// crescimento suave dos botoes principais no hover (0 = normal,
-// 1 = +5%, -0.4 = pressionado 0.98x); vizinhos nao se movem
+
 static float g_btnAmt[64] = {};
 static long long g_hoverLastMs = 0;
 static void KickHoverAnim() {
@@ -360,7 +341,6 @@ static void KickHoverAnim() {
 static int g_pressedBtn = BTN_NONE;
 static bool g_trackingMouse = false;
 
-// ------------------------------------------------------------------ tema ---
 struct Palette {
     Color bg, surface, border, text, secondary, tertiary;
     Color primaryBg, primaryText, primaryHover, track, dot, hoverBg;
@@ -402,7 +382,6 @@ static Palette GetPalette() {
     return p;
 }
 
-// ----------------------------------------------------------------- tempo ---
 static long long EpochMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::system_clock::now().time_since_epoch()).count();
@@ -415,7 +394,7 @@ static long long ElapsedMs() {
     }
     return total < 0 ? 0 : total;
 }
-// "01:23:45" + ".67"
+
 static void FormatParts(long long ms, std::wstring& main, std::wstring& centis) {
     long long cs = (ms / 10) % 100;
     long long s = (ms / 1000) % 60;
@@ -450,7 +429,7 @@ static bool CopyTextToClipboard(const std::wstring& text) {
     CloseClipboard();
     return ok;
 }
-// Copies one marker's own duration (not the total) as HH:MM:SS.cs.
+
 static void CopyMarkerTime(int idx) {
     if (idx < 0 || idx >= (int)g_laps.size()) return;
     long long lapMs = g_laps[idx] - (idx ? g_laps[idx - 1] : 0);
@@ -458,7 +437,7 @@ static void CopyMarkerTime(int idx) {
     g_markerCopiedIdx = idx;
     g_markerCopiedUntilMs = EpochMs() + 1000;
     if (g_hwnd) {
-        SetTimer(g_hwnd, 4, 1000, nullptr); // clears the check flash
+        SetTimer(g_hwnd, 4, 1000, nullptr);
         InvalidateRect(g_hwnd, nullptr, FALSE);
     }
 }
@@ -496,26 +475,18 @@ static void PomoAdvancePhase() {
     g_pomoRemainingMs = PomoPhaseDurationMs();
 }
 
-
-// ------------------------------------------------------------- sessoes -----
-// Sessoes personalizadas acumulam TODO o tempo de estudo (cronometro +
-// temporizador + foco do Pomodoro; pausas nao contam). Livre nao conta
-// nada. Credito por relogio de parede: enquanto algo conta, o tempo
-// real decorrido vai para a sessao ativa (uniao, nunca em dobro).
 struct Session {
     std::wstring name;
     long long totalMs = 0;
-    long long starts = 0; // quantas vezes apertou Iniciar/Continuar nela
-    // "yyyy-MM-dd" -> ms; guardado para sempre, nunca podado/zerado
-    // (so excluir a sessao apaga o tempo registrado dela)
+    long long starts = 0;
+
     std::map<std::string, long long> days;
 };
 enum SessUi { SESS_NONE = 0, SESS_DROPDOWN, SESS_EDIT,
               SESS_DELETE, SESS_INFO, SESS_RANKING };
 static std::vector<Session> g_sessions;
-static int g_activeSession = -1; // -1 = Livre (nao conta nada)
-// Legacy state key (sessionAsk): parsed and written back only for
-// back-compat; the app no longer asks for a session on startup.
+static int g_activeSession = -1;
+
 static bool g_sessionAsk = true;
 static long long g_sessLastMs = 0;
 static bool g_sessCounting = false;
@@ -528,8 +499,8 @@ static int g_sessScroll = 0;
 static int g_rankScroll = 0;
 static int g_sessHoverKind = 0, g_sessHoverIdx = -2;
 static float g_layoutW = 460, g_layoutH = 700;
-static void SaveState(); // fwd
-static void ExportSessionsCsv(); // fwd
+static void SaveState();
+static void ExportSessionsCsv();
 static void SessInvalidate() {
     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 }
@@ -587,7 +558,7 @@ static long long SessTodayMs(const Session& se) {
     auto it = se.days.find(SessDayKey(EpochMs()));
     return it == se.days.end() ? 0 : it->second;
 }
-static bool SessIsCounting(); // fwd (defined below)
+static bool SessIsCounting();
 static long long SessLiveExtraMs(int idx) {
     if (idx < 0 || idx != g_activeSession || !g_sessCounting ||
         g_sessLastMs <= 0)
@@ -600,7 +571,7 @@ static long long SessDisplayTotalMs(int idx) {
 static long long SessDisplayTodayMs(int idx) {
     return SessTodayMs(g_sessions[idx]) + SessLiveExtraMs(idx);
 }
-// tempo de sessao sempre com horas, minutos E segundos: "5h 00m 00s"
+
 static std::wstring SessFormatMs(long long ms) {
     if (ms < 0) ms = 0;
     wchar_t buf[48];
@@ -629,7 +600,7 @@ static void SessCreditInterval(long long startMs, long long endMs, int idx) {
     if (idx < 0 || idx >= (int)g_sessions.size() || endMs <= startMs) return;
     Session& se = g_sessions[idx];
     long long cur = startMs;
-    while (cur < endMs) { // divide na meia-noite local (totais por dia)
+    while (cur < endMs) {
         std::time_t t = (std::time_t)(cur / 1000);
         std::tm tmv = *std::localtime(&t);
         tmv.tm_hour = 0; tmv.tm_min = 0; tmv.tm_sec = 0;
@@ -642,8 +613,7 @@ static void SessCreditInterval(long long startMs, long long endMs, int idx) {
         cur = segEnd;
     }
 }
-// credita o tempo decorrido e atualiza o estado; chamar antes de
-// qualquer mudanca de running, ao trocar de sessao e ao salvar
+
 static void SessSync() {
     long long now = EpochMs();
     if (g_sessLastMs > 0 && g_sessCounting && g_activeSession >= 0)
@@ -659,10 +629,7 @@ static void SelectSession(int idx) {
     SaveState();
     SessInvalidate();
 }
-// conta 1 inicio na sessao ativa (Livre nao conta). Chamado so quando
-// o usuario aperta Iniciar/Continuar e a contagem comeca a partir de
-// parado/pausado; troca automatica de fase do Pomodoro, Reiniciar e
-// Pular nao passam por aqui.
+
 static void SessNoteStart() {
     if (g_activeSession >= 0 &&
         g_activeSession < (int)g_sessions.size())
@@ -678,16 +645,16 @@ static std::wstring ActiveSessionName() {
     return g_activeSession >= 0 ? g_sessions[g_activeSession].name
                                 : T(L"Free", L"Livre");
 }
-// Session recorded when marker i was made (empty for old markers).
+
 static std::wstring MarkerSessionLabel(int i) {
     if (i < 0 || i >= (int)g_lapSessions.size()) return L"";
     const std::wstring& v = g_lapSessions[(size_t)i];
     if (v == L"*") return T(L"Free", L"Livre");
     return v;
 }
-static int SessListCount() { return (int)g_sessions.size() + 1; } // +Livre
+static int SessListCount() { return (int)g_sessions.size() + 1; }
 static RectF SessPanelRect(const RectF& pill, float s) {
-    int rows = std::min(SessListCount() + 1, 7); // + "Nova sessao"
+    int rows = std::min(SessListCount() + 1, 7);
     float pw = std::min(392 * s, g_layoutW - 32 * s);
     float ph = rows * 44 * s + 16 * s;
     float y = pill.GetBottom() + 6 * s;
@@ -695,7 +662,7 @@ static RectF SessPanelRect(const RectF& pill, float s) {
     return RectF((g_layoutW - pw) / 2, y, pw, ph);
 }
 static RectF SessRowRect(const RectF& panel, int row, float s) {
-    // row 0 = Livre, 1..n = sessoes, n+1 = Nova sessao
+
     return RectF(panel.X + 8 * s,
                  panel.Y + 8 * s + (row - g_sessScroll) * 44 * s,
                  panel.Width - 16 * s, 40 * s);
@@ -705,9 +672,7 @@ static RectF SessCardRect(float wMax, float hgt, float s) {
     float ch = std::min(hgt * s, g_layoutH - 40 * s);
     return RectF((g_layoutW - cw) / 2, (g_layoutH - ch) / 2, cw, ch);
 }
-// escala dos modais de sessao: acompanha a janela, mas com teto perto
-// da escala DPI base, para o modal nao ficar gigante maximizado /
-// em tela cheia
+
 static float SessModalScale(float s) {
     return std::min(s, g_baseScale * 1.15f);
 }
@@ -716,7 +681,7 @@ static RectF SessCardRectScaled(float wMax, float hgt, float ms, float s) {
     float ch = std::min(hgt * ms, g_layoutH - 32 * s);
     return RectF((g_layoutW - cw) / 2, (g_layoutH - ch) / 2, cw, ch);
 }
-// ranking: todas as sessoes (sem Livre), maior tempo total primeiro
+
 static std::vector<int> SessRankingOrder() {
     std::vector<int> order;
     for (int i = 0; i < (int)g_sessions.size(); ++i) order.push_back(i);
@@ -731,19 +696,7 @@ static std::vector<int> SessRankingOrder() {
     });
     return order;
 }
-// Wide, comfortable ranking card (all sizes in modal-scale units):
-// width min(920, 90% of the window), 24 padding, an 84 header
-// (title + subtitle), then either two columns -- sessions + Total
-// on the left, chart + Export on the right, split by a vertical
-// divider -- when the card is at least 720 wide, or one stacked
-// column (list, Total, chart, Export) in a narrower window.
-// Rows are 56 tall on a 62 pitch; up to 7 show in two columns
-// (6 stacked), fewer when the window is short, and the rest
-// scroll. The plot is ~220 tall in two columns (stretching toward
-// a tall list, capped at 320) and ~150 stacked, shrinking first
-// when height is tight. While the Export menu is open the card
-// grows just enough for the downward menu to stay inside it; in a
-// tight window the plot, then a list row, trades for that space.
+
 static float SessRankingCardWidth(float s) {
     return std::min(920.0f * SessModalScale(s), g_layoutW * 0.90f);
 }
@@ -753,12 +706,11 @@ static bool SessRankingTwoColWidth(float width, float s) {
 static bool SessRankingTwoCol(const RectF& card, float s) {
     return SessRankingTwoColWidth(card.Width, s);
 }
-// Left column content: visible rows + 10 gap + 56 Total row, or
-// the roomy empty-state block when there are no sessions.
+
 static float SessRankingLeftContentH(int vis) {
     return vis > 0 ? vis * 62.0f + 60.0f : 132.0f;
 }
-// Right column content: 42 title row + plot + 16 gap + 40 Export.
+
 static float SessRankingHeightWithPlot(float s, int vis, float plotH) {
     bool two = SessRankingTwoColWidth(SessRankingCardWidth(s), s);
     float leftH = SessRankingLeftContentH(vis);
@@ -767,8 +719,7 @@ static float SessRankingHeightWithPlot(float s, int vis, float plotH) {
                  (two ? std::max(leftH, rightH) : leftH + 18.0f + rightH) +
                  24.0f;
     if (vis > 0 && g_rankingExportOpen) {
-        // downward menu (6 gap + 46) plus 18 bottom padding must
-        // fit inside the card; grow only by what is missing
+
         float sectionY = two ? 84.0f : 84.0f + leftH + 18.0f;
         float exportBottom = sectionY + 42.0f + plotH + 16.0f + 40.0f;
         base = std::max(base, exportBottom + 6.0f + 46.0f + 18.0f);
@@ -813,8 +764,7 @@ static RectF SessRankingCloseRect(const RectF& card, float s) {
     return RectF(card.GetRight() - 24 * ms - 32 * ms, card.Y + 18 * ms,
                  32 * ms, 32 * ms);
 }
-// Sessions column: full inner width stacked, 52% of it (leaving a
-// 32 divider gap) in two columns.
+
 static RectF SessRankingLeftRect(const RectF& card, float s) {
     float ms = SessModalScale(s);
     float innerW = card.Width - 48 * ms;
@@ -835,7 +785,7 @@ static float SessRankingPlotHeight(const RectF& card, float s) {
     (void)card;
     return SessRankingPlotHeightFor(s, SessRankingVisible(s));
 }
-// Chart column: beside the list in two columns, below it stacked.
+
 static RectF SessRankingRightRect(const RectF& card, float s) {
     float ms = SessModalScale(s);
     float sectionY = SessRankingSectionY(card, s);
@@ -858,8 +808,7 @@ static RectF SessRankingRow(const RectF& card, int row, float s) {
     return RectF(left.X, left.Y + (row - g_rankScroll) * 62 * ms,
                  left.Width, 56 * ms);
 }
-// Pinned below the visible rows (never scrolls away): the sum of
-// every session, even the ones below the scroll fold.
+
 static RectF SessRankingTotalRect(const RectF& card, float s) {
     float ms = SessModalScale(s);
     RectF left = SessRankingLeftRect(card, s);
@@ -876,8 +825,7 @@ static RectF SessRankingExportRect(const RectF& card, float s) {
                      (42.0f + SessRankingPlotHeight(card, s) + 16.0f) * ms,
                  bw, 40 * ms);
 }
-// The select opens downward, below the button, inside the card
-// (see SessRankingHeightWithPlot for the growth that fits it).
+
 static RectF SessRankingExportMenuRect(const RectF& card, float s) {
     float ms = SessModalScale(s);
     RectF btn = SessRankingExportRect(card, s);
@@ -889,8 +837,7 @@ static RectF SessRankingExportItemRect(const RectF& card, float s) {
     return RectF(menu.X + 4 * ms, menu.Y + 4 * ms,
                  menu.Width - 8 * ms, menu.Height - 8 * ms);
 }
-// Period select: right end of the chart title row, menu below it
-// (over the plot, drawn last).
+
 static RectF SessRankingPeriodRect(const RectF& card, float s) {
     float ms = SessModalScale(s);
     RectF right = SessRankingRightRect(card, s);
@@ -917,8 +864,7 @@ static const wchar_t* SessChartPeriodLabel(int period) {
         default: return T(L"Last 7 days", L"Últimos 7 dias");
     }
 }
-// One stacked bar of the ranking chart: [session] ms, axis label,
-// and whether it is the current (today / this week / this month) bar.
+
 struct SessChartBar {
     std::vector<long long> segs;
     long long total = 0;
@@ -926,8 +872,7 @@ struct SessChartBar {
     bool showLabel = true;
     bool current = false;
 };
-// Days since 1970-01-01 for a civil date (no timezone/DST involved),
-// so a stored "yyyy-MM-dd" day maps to an exact days-ago count.
+
 static long long SessDaysFromCivil(int y, int m, int d) {
     y -= m <= 2;
     long long era = (y >= 0 ? y : y - 399) / 400;
@@ -937,13 +882,7 @@ static long long SessDaysFromCivil(int y, int m, int d) {
     unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     return era * 146097 + (long long)doe - 719468;
 }
-// Bars for the selected period, oldest first, current bar last:
-//   7d / 30d: one bar per day ending today (30d labels every 5 days)
-//   3 months: 13 weekly bars of 7 days ending today (91 days), the
-//             current week is the last 7 days; label = week start
-//   1 year:   12 calendar-month bars, current month last, month
-//             initial as label
-// The live stretch lands in the active session's current bar.
+
 static std::vector<SessChartBar> SessChartBars() {
     int n = g_chartPeriod == 1 ? 30 : g_chartPeriod == 2 ? 13
             : g_chartPeriod == 3 ? 12 : 7;
@@ -955,10 +894,10 @@ static std::vector<SessChartBar> SessChartBars() {
         std::tm tmv = today;
         tmv.tm_mday -= ago;
         tmv.tm_hour = 12; tmv.tm_min = 0; tmv.tm_sec = 0;
-        std::mktime(&tmv); // normalize across month/year bounds
+        std::mktime(&tmv);
         return tmv;
     };
-    // short weekday names (Sun..Sat) and month initials per language
+
     static const wchar_t* const kDay[UI_LANG_COUNT][7] = {
         {L"Sun", L"Mon", L"Tue", L"Wed", L"Thu", L"Fri", L"Sat"},
         {L"Dom", L"Seg", L"Ter", L"Qua", L"Qui", L"Sex", L"S\u00e1b"},
@@ -970,17 +909,17 @@ static std::vector<SessChartBar> SessChartBars() {
     };
     static const wchar_t* const kMon[UI_LANG_COUNT][12] = {
         {L"J", L"F", L"M", L"A", L"M", L"J", L"J", L"A", L"S", L"O",
-         L"N", L"D"}, // Jan..Dec
+         L"N", L"D"},
         {L"J", L"F", L"M", L"A", L"M", L"J", L"J", L"A", L"S", L"O",
-         L"N", L"D"}, // jan..dez
+         L"N", L"D"},
         {L"E", L"F", L"M", L"A", L"M", L"J", L"J", L"A", L"S", L"O",
-         L"N", L"D"}, // ene..dic
+         L"N", L"D"},
         {L"J", L"F", L"M", L"A", L"M", L"J", L"J", L"A", L"S", L"O",
-         L"N", L"D"}, // janv..d\u00e9c
+         L"N", L"D"},
         {L"J", L"F", L"M", L"A", L"M", L"J", L"J", L"A", L"S", L"O",
-         L"N", L"D"}, // Jan..Dez
+         L"N", L"D"},
         {L"G", L"F", L"M", L"A", L"M", L"G", L"L", L"A", L"S", L"O",
-         L"N", L"D"}, // gen..dic
+         L"N", L"D"},
     };
     for (int i = 0; i < n; ++i) {
         SessChartBar& b = bars[(size_t)i];
@@ -994,7 +933,7 @@ static std::vector<SessChartBar> SessChartBars() {
             swprintf(buf, 16, L"%02d/%02d", start.tm_mday,
                      start.tm_mon + 1);
             b.label = buf;
-            b.showLabel = i % 2 == 0; // includes the current week
+            b.showLabel = i % 2 == 0;
         } else {
             int ago = n - 1 - i;
             std::tm day = dateDaysAgo(ago);
@@ -1004,7 +943,7 @@ static std::vector<SessChartBar> SessChartBars() {
                 swprintf(buf, 16, L"%02d/%02d", day.tm_mday,
                          day.tm_mon + 1);
                 b.label = buf;
-                b.showLabel = ago % 5 == 0; // today, then every 5 days
+                b.showLabel = ago % 5 == 0;
             }
         }
     }
@@ -1043,7 +982,7 @@ static std::vector<SessChartBar> SessChartBars() {
         for (long long v : b.segs) b.total += v;
     return bars;
 }
-static std::wstring SessChartFormatMs(long long ms) { // compact h/m
+static std::wstring SessChartFormatMs(long long ms) {
     long long mins = ms / 60000;
     wchar_t buf[32];
     if (mins < 60) swprintf(buf, 32, L"%lldm", mins);
@@ -1061,8 +1000,7 @@ static std::string SessCsvField(const std::wstring& v) {
     }
     return "\"" + esc + "\"";
 }
-// Daily rows (date, then session) + blank line + total rows.
-// Starts are a lifetime count: total rows only, daily cells blank.
+
 static std::string SessSessionsCsv() {
     if (g_sessions.empty()) return "";
     static const char* const kCsvHeader[UI_LANG_COUNT] = {
@@ -1162,7 +1100,7 @@ static void SessConfirmDelete() {
     SessSync();
     bool wasActive = g_deleteIdx == g_activeSession;
     g_sessions.erase(g_sessions.begin() + g_deleteIdx);
-    if (wasActive) g_activeSession = -1; // volta para Livre
+    if (wasActive) g_activeSession = -1;
     else if (g_deleteIdx < g_activeSession) --g_activeSession;
     g_sessLastMs = EpochMs();
     g_sessCounting = SessIsCounting();
@@ -1180,7 +1118,7 @@ static void SessHandleClick(int kind, int idx) {
             else if (kind == 5) SessOpenEdit(-1, SESS_DROPDOWN);
             else if (kind == 13) { g_rankScroll = 0; g_rankingExportOpen = false; g_chartPeriodOpen = false; SessChartTipClear(); g_sessUi = SESS_RANKING; }
             else if (kind == 8) { g_sessReturnUi = SESS_DROPDOWN; g_sessUi = SESS_INFO; }
-            else g_sessUi = SESS_NONE; // clique fora fecha
+            else g_sessUi = SESS_NONE;
             break;
         case SESS_EDIT:
             if (kind == 6) SessConfirmEdit();
@@ -1194,11 +1132,11 @@ static void SessHandleClick(int kind, int idx) {
             if (kind == 12) g_sessUi = g_sessReturnUi;
             break;
         case SESS_RANKING:
-            if (kind == 15) { // CSV option of the Export select
+            if (kind == 15) {
                 g_rankingExportOpen = false;
                 SessChartTipClear();
                 ExportSessionsCsv();
-            } else if (kind == 17) { // period option (idx = period)
+            } else if (kind == 17) {
                 g_chartPeriod = idx;
                 g_chartPeriodOpen = false;
                 SessChartTipClear();
@@ -1212,19 +1150,16 @@ static void SessHandleClick(int kind, int idx) {
                 g_rankingExportOpen = false;
                 SessChartTipClear();
             } else if (g_rankingExportOpen || g_chartPeriodOpen) {
-                // click outside closes the open select only; a
-                // segment click there pins its tooltip instead
-                // (set by the mouse handler before this runs)
+
                 g_rankingExportOpen = false;
                 g_chartPeriodOpen = false;
-            } else if (kind == 12) { g_sessUi = SESS_NONE; g_rankingExportOpen = false; g_chartPeriodOpen = false; SessChartTipClear(); } // X ou clique fora
+            } else if (kind == 12) { g_sessUi = SESS_NONE; g_rankingExportOpen = false; g_chartPeriodOpen = false; SessChartTipClear(); }
             break;
         default: break;
     }
     SessInvalidate();
 }
 
-// ------------------------------------------------------------ persistencia -
 static std::wstring StateDir() {
     wchar_t path[MAX_PATH] = {0};
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, path))) {
@@ -1234,9 +1169,7 @@ static std::wstring StateDir() {
     }
     return L".";
 }
-// Custom alarm audio lives beside the state file as
-// %APPDATA%\StudyTimer\custom-alarm.<ext>; only the original file
-// name is persisted (alarmCustomFile), its extension picks the copy.
+
 static std::wstring AlarmCustomExt(const std::wstring& name) {
     size_t dot = name.find_last_of(L'.');
     if (dot == std::wstring::npos || dot + 1 >= name.size()) return L"";
@@ -1268,7 +1201,7 @@ static bool SoundNoteVisible() {
            (!AlarmCustomExists() || g_alarmCustomInvalid.load());
 }
 static void SaveState() {
-    SessSync(); // credita o tempo de estudo antes de escrever
+    SessSync();
     g_lastSaveMs = EpochMs();
     std::wstring dir = StateDir();
     std::wstring tmp = dir + L"\\estado.tmp";
@@ -1278,7 +1211,7 @@ static void SaveState() {
     RECT rc = {0, 0, 0, 0};
     if (g_fullscreen) rc = g_preFullNormalRect;
     else if (g_hwnd) {
-        // store the RESTORE rect, never the maximized rect
+
         WINDOWPLACEMENT wp = {};
         wp.length = sizeof(wp);
         if (GetWindowPlacement(g_hwnd, &wp)) rc = wp.rcNormalPosition;
@@ -1286,7 +1219,7 @@ static void SaveState() {
     }
     f << L"dark=" << (g_dark ? 1 : 0) << L"\n";
     f << L"lang=" << kLangStateValues[LangIdx()] << L"\n";
-    f << L"top=0\n"; // legacy key, pin removed
+    f << L"top=0\n";
     f << L"running=" << (g_running ? 1 : 0) << L"\n";
     f << L"elapsed=" << ElapsedMs() << L"\n";
     f << L"savedAt=" << EpochMs() << L"\n";
@@ -1328,8 +1261,7 @@ static void SaveState() {
         f << g_laps[i];
     }
     f << L"\n";
-    // lapSessions=<name|*|,...> parallel to laps ("*" = Free,
-    // empty = marker recorded before sessions were stored)
+
     f << L"lapSessions=";
     for (size_t i = 0; i < g_laps.size(); ++i) {
         if (i) f << L",";
@@ -1340,7 +1272,7 @@ static void SaveState() {
     }
     f << L"\n";
     f.close();
-    // escrita atomica: nunca corrompe o estado se o PC desligar no meio
+
     MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 }
 static bool SystemPrefersDark() {
@@ -1354,10 +1286,10 @@ static bool SystemPrefersDark() {
 }
 static void LoadState() {
     g_dark = SystemPrefersDark();
-    g_lang = DetectSystemLang(); // saved lang= below wins
+    g_lang = DetectSystemLang();
     std::wstring path = StateDir() + L"\\estado.txt";
     if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        // migra o estado da pasta antiga (Cronometro) sem perder nada
+
         wchar_t appdata[MAX_PATH] = {0};
         if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, appdata))) {
             std::wstring old = std::wstring(appdata) + L"\\Cronometro\\estado.txt";
@@ -1381,7 +1313,7 @@ static void LoadState() {
         try {
             if (key == L"dark") g_dark = std::stoi(val) != 0;
             else if (key == L"lang") g_lang = ParseLangValue(val, g_lang);
-            else if (key == L"top") { /* legacy key, ignored */ }
+            else if (key == L"top") {   }
             else if (key == L"running") wasRunning = std::stoi(val) != 0;
             else if (key == L"elapsed") elapsed = std::stoll(val);
             else if (key == L"savedAt") savedAt = std::stoll(val);
@@ -1416,8 +1348,7 @@ static void LoadState() {
                     Session se;
                     se.name = SessDecode(parts[0]);
                     se.totalMs = std::stoll(parts[1]);
-                    // novo: nome|totalMs|starts|dia:ms,...  |  v1.7.0:
-                    // nome|totalMs|dia:ms,... (3o campo com ':' ou vazio)
+
                     size_t daysIdx = 2;
                     if (parts.size() >= 3 && !parts[2].empty() &&
                         parts[2].find(L':') == std::wstring::npos) {
@@ -1448,7 +1379,7 @@ static void LoadState() {
                 g_lapSessions.clear();
                 std::wstringstream ss(val);
                 std::wstring item;
-                // keep empty fields: they are old markers
+
                 while (std::getline(ss, item, L','))
                     g_lapSessions.push_back(
                         item == L"*" ? item : SessDecode(item));
@@ -1465,15 +1396,15 @@ static void LoadState() {
                     g_hasSavedRect = true;
                 }
             }
-        } catch (...) { /* linha invalida: ignora */ }
+        } catch (...) {   }
     }
     g_activeSession = activeName.empty() ? -1 : SessFind(activeName);
-    // snapshot do momento de salvar, para creditar o tempo fechado
+
     long long timerRemainSave = g_timerRemainingMs;
     int pomoPhaseSave = g_pomoPhase, pomoCycleSave = g_pomoCycle;
     long long pomoRemainSave = g_pomoRemainingMs;
     if (wasRunning && savedAt > 0) {
-        // continua contando o tempo em que o programa ficou fechado
+
         long long extra = EpochMs() - savedAt;
         if (extra > 0) elapsed += extra;
         g_running = true;
@@ -1500,11 +1431,11 @@ static void LoadState() {
     if (pomoWasRunning && savedAt > 0) {
         long long extra = std::max(0LL, EpochMs() - savedAt);
         g_pomoRunning = true;
-        // atravessa as fases que passaram com o programa fechado
+
         for (int guard = 0; guard < 10000 && extra >= g_pomoRemainingMs; ++guard) {
             extra -= g_pomoRemainingMs;
             PomoAdvancePhase();
-            if (extra == 0) { // terminou exato: pausa na fronteira
+            if (extra == 0) {
                 g_pomoRunning = false;
                 break;
             }
@@ -1514,8 +1445,7 @@ static void LoadState() {
             g_pomoSteadyStart = Clock::now();
         }
     }
-    // credita o tempo de estudo que passou com o app fechado
-    // (uniao cronometro / temporizador / foco do Pomodoro)
+
     if (savedAt > 0 && g_activeSession >= 0) {
         long long extra = EpochMs() - savedAt;
         if (extra > 0) {
@@ -1569,7 +1499,6 @@ static void LoadState() {
     g_sessCounting = SessIsCounting();
 }
 
-// ---------------------------------------------------------------- layout ---
 struct Layout {
     float w, h, pad, titleH;
     RectF sessionPill, sessionInfoBtn, rankingBtn;
@@ -1582,7 +1511,7 @@ struct Layout {
     RectF helpBtn, helpCard, helpCloseBtn, langBtn;
     RectF ring;
     RectF lapBtn, resetBtn, mainBtn, restartBtn, skipBtn;
-    RectF chipLink[2]; // timer/pomo only: Alarm/Sound chips
+    RectF chipLink[2];
     RectF lapsCard, clearLapsBtn;
     RectF soundCard, soundCloseBtn, soundAlarmBtn;
     RectF soundRow[5], soundPlay[5], soundChooseBtn;
@@ -1593,24 +1522,19 @@ static Layout ComputeLayout(float w, float h) {
     Layout L;
     L.w = w; L.h = h; L.pad = 24 * s; L.titleH = 48 * s;
     float btnY = 10 * s, btnH = 28 * s;
-    // ordem da direita: fechar, maximizar, minimizar
+
     L.closeBtn = RectF(w - 12 * s - 32 * s, btnY, 32 * s, btnH);
     L.maxBtn = RectF(L.closeBtn.X - 4 * s - 32 * s, btnY, 32 * s, btnH);
     L.minBtn = RectF(L.maxBtn.X - 4 * s - 32 * s, btnY, 32 * s, btnH);
     L.themeBtn = RectF(L.minBtn.X - 8 * s - 44 * s, btnY, 44 * s, btnH);
     L.helpBtn = RectF(L.themeBtn.X - 4 * s - 54 * s, btnY, 54 * s, btnH);
-    // code + chevron (EN v): wider than the old EN/PT toggle
+
     L.langBtn = RectF(L.helpBtn.X - 4 * s - 56 * s, btnY, 56 * s, btnH);
 
-    // taller than the design aspect: center the content group,
-    // the card below absorbs the other half of the extra height
     float extraY = std::max(0.0f, (h - 700 * s) / 2.0f);
-    // pilula de sessao + "?" (explicacao) + botao de ranking, o
-    // conjunto centralizado acima do seletor de modos; a pilula
-    // encolhe primeiro em janela estreita (nome longo vira "...")
+
     float rankW = 38 * s, infoW = 32 * s, rankGap = 8 * s;
-    // pill hugs icon chip + small label + divider + name + chevron
-    // zone; widths estimated per character (draw ellipsizes name)
+
     float estW = (118.0f +
                   6.4f * (float)wcslen(T(L"Study session:", L"Sessão de estudo:")) +
                   7.6f * (float)ActiveSessionName().size()) * s;
@@ -1648,11 +1572,9 @@ static Layout ComputeLayout(float w, float h) {
         L.mainBtn = RectF(x + sideW + gap, btnsY, mainW, bh);
         L.restartBtn = RectF(L.mainBtn.GetRight() + gap, btnsY, sideW, bh);
         L.skipBtn = RectF(L.restartBtn.GetRight() + gap, btnsY, sideW, bh);
-        L.resetBtn = RectF(0, 0, 0, 0); // lapBtn is Reset here
+        L.resetBtn = RectF(0, 0, 0, 0);
     } else if (g_mode == MODE_STOPWATCH) {
-        // Mark | Reset | Start | Restart in one row (Reset used to
-        // be a small chip below Start). Widths fit the 380px min
-        // window (scale 0.8) with PT labels (Reiniciar/Continuar).
+
         float markW = 78 * s, resetW = 78 * s, mainW = 132 * s,
               restartW = 92 * s, gap = 8 * s;
         float totalW = markW + resetW + mainW + restartW + gap * 3;
@@ -1670,13 +1592,13 @@ static Layout ComputeLayout(float w, float h) {
         L.mainBtn = RectF(x + sideW + gap, btnsY, mainW, bh);
         L.restartBtn = RectF(x + sideW + gap + mainW + gap, btnsY, sideW, bh);
         L.skipBtn = RectF(0, 0, 0, 0);
-        L.resetBtn = RectF(0, 0, 0, 0); // lapBtn is Reset here
+        L.resetBtn = RectF(0, 0, 0, 0);
     }
 
     float linksY = btnsY + bh + 8 * s, linkH = 28 * s, linkGap = 8 * s;
     if (g_mode == MODE_STOPWATCH) {
         L.chipLink[0] = L.chipLink[1] = RectF(0, 0, 0, 0);
-    } else { // Alarm (bell+label+state), Sound
+    } else {
         float linkW[2] = {108, 92};
         float linksTotal = (linkW[0] + linkW[1]) * s + linkGap;
         float lx = (w - linksTotal) / 2.0f;
@@ -1685,14 +1607,13 @@ static Layout ComputeLayout(float w, float h) {
                               linkW[1] * s, linkH);
     }
 
-    // no chip row on stopwatch: markers card moves up
     float cardTop = g_mode == MODE_STOPWATCH ? btnsY + bh + 10 * s
                                              : linksY + linkH + 10 * s;
     float cardBottom = h - 48 * s;
     float cardW = std::min(w - L.pad * 2, 612 * s);
     L.lapsCard = RectF((w - cardW) / 2.0f, cardTop, cardW,
                        std::max(cardBottom - cardTop, 60 * s));
-    // clear (trash), icon-only at the header's right end
+
     L.clearLapsBtn = RectF(L.lapsCard.GetRight() - 48 * s, cardTop + 6 * s,
                            32 * s, 28 * s);
     L.githubLink = RectF(w - L.pad - 112 * s, h - 34 * s, 112 * s, 24 * s);
@@ -1709,8 +1630,7 @@ static Layout ComputeLayout(float w, float h) {
             L.pomoFieldRect[i] = RectF(pfx + i * (fieldW + 28 * s), fy - 14 * s,
                                        fieldW, fieldH);
         }
-        // compact "?" chip (same style as the session "?"), centered
-        // under the fields; opens the Pomodoro explanation modal
+
         L.pomoInfoLink = RectF((w - 30 * s) / 2.0f,
                                L.pomoFieldRect[0].GetBottom() + 32 * s,
                                30 * s, 30 * s);
@@ -1719,16 +1639,14 @@ static Layout ComputeLayout(float w, float h) {
         L.pomoInfoCard = RectF((w - infoW) / 2.0f, (h - infoH) / 2.0f, infoW, infoH);
         L.pomoInfoCloseBtn = RectF(L.pomoInfoCard.GetRight() - 44 * s,
                                    L.pomoInfoCard.Y + 10 * s, 34 * s, 30 * s);
-        // Help is a wide modal (the app lives windowed/fullscreen):
-        // up to ~880 logical px, two columns when it fits.
+
         float hs = std::min(s, g_baseScale * 1.25f);
         float helpW = std::min(880 * hs, w * 0.90f);
         float helpH = std::min(680 * hs, h * 0.92f);
         L.helpCard = RectF((w - helpW) / 2.0f, (h - helpH) / 2.0f, helpW, helpH);
         L.helpCloseBtn = RectF(L.helpCard.GetRight() - 44 * s, L.helpCard.Y + 10 * s,
                                34 * s, 30 * s);
-        // sound picker: compact like the session modals (capped scale
-        // so it stays small maximized / fullscreen)
+
         float ms = SessModalScale(s);
         float soundH = 372.0f + (SoundNoteVisible() ? 24.0f : 0.0f);
         L.soundCard = SessCardRectScaled(380, soundH, ms, s);
@@ -1754,9 +1672,7 @@ static Layout ComputeLayout(float w, float h) {
 static bool Inside(const RectF& r, float x, float y) {
     return x >= r.X && x <= r.GetRight() && y >= r.Y && y <= r.GetBottom();
 }
-// Language dropdown under the header button, same shape as the
-// ranking period/export menus: 6 rows of 32 + 4 padding top/bottom.
-// Left-aligned with the button, clamped inside the window.
+
 static RectF LangMenuRect(const Layout& L, float s) {
     float mw = 184 * s, mh = (UI_LANG_COUNT * 32 + 8) * s;
     float x = std::min(std::max(L.langBtn.X, 8 * s),
@@ -1776,8 +1692,7 @@ static int LangMenuHit(const Layout& L, float s, float x, float y) {
         if (Inside(LangMenuItemRect(L, s, i), x, y)) return i;
     return -1;
 }
-// Markers panel geometry, shared by painting and hit-testing so the
-// per-row copy icon always matches what is on screen (scroll included).
+
 static float MarkerHeaderH(float s) { return 40 * s; }
 static float MarkerRowH(float s) { return 38 * s; }
 static RectF MarkerCopyRect(const Layout& L, float rowY) {
@@ -1791,7 +1706,7 @@ static int MarkerCopyHit(const Layout& L, float x, float y) {
     float rowsTop = L.lapsCard.Y + MarkerHeaderH(s);
     float rowsH = L.lapsCard.Height - MarkerHeaderH(s);
     float rowH = MarkerRowH(s);
-    // only the visible (clipped) part of a row can be clicked
+
     if (y < rowsTop || y > rowsTop + rowsH - 6 * s ||
         x < L.lapsCard.X + 1 || x > L.lapsCard.GetRight() - 1)
         return -1;
@@ -1799,7 +1714,7 @@ static int MarkerCopyHit(const Layout& L, float x, float y) {
     float maxScroll = std::max(0.0f, contentH - rowsH);
     float scroll = std::max(0.0f, std::min(g_scrollPx, maxScroll));
     for (int display = 0; display < (int)g_laps.size(); ++display) {
-        int i = (int)g_laps.size() - 1 - display; // newest first
+        int i = (int)g_laps.size() - 1 - display;
         float rowY = rowsTop + display * rowH - scroll;
         if (rowY + rowH < rowsTop || rowY > rowsTop + rowsH) continue;
         if (Inside(MarkerCopyRect(L, rowY), x, y)) return i;
@@ -1808,7 +1723,7 @@ static int MarkerCopyHit(const Layout& L, float x, float y) {
 }
 static int HitButton(const Layout& L, float x, float y) {
     if (g_sessUi != SESS_NONE) {
-        // UI de sessoes trata os proprios cliques; janela continua
+
         if (Inside(L.closeBtn, x, y)) return BTN_CLOSE;
         if (Inside(L.maxBtn, x, y)) return BTN_MAX;
         if (Inside(L.minBtn, x, y)) return BTN_MIN;
@@ -1840,7 +1755,7 @@ static int HitButton(const Layout& L, float x, float y) {
         if (Inside(L.closeBtn, x, y)) return BTN_CLOSE;
         if (Inside(L.maxBtn, x, y)) return BTN_MAX;
         if (Inside(L.minBtn, x, y)) return BTN_MIN;
-        return BTN_NONE; // menu is modal over the content below it
+        return BTN_NONE;
     }
     if (Inside(L.closeBtn, x, y)) return BTN_CLOSE;
     if (Inside(L.helpBtn, x, y)) return BTN_HELP;
@@ -1879,7 +1794,7 @@ static int HitButton(const Layout& L, float x, float y) {
 }
 static bool ButtonEnabled(int id) {
     switch (id) {
-        case BTN_LAP: return ElapsedMs() > 0; // marking while paused too
+        case BTN_LAP: return ElapsedMs() > 0;
         case BTN_RESET:
             if (g_mode == MODE_POMODORO)
                 return g_pomoRunning || g_pomoPhase != PHASE_FOCUS ||
@@ -1888,7 +1803,7 @@ static bool ButtonEnabled(int id) {
             if (g_mode == MODE_TIMER)
                 return g_alarmRinging || g_timerFinished ||
                        TimerRemainingMs() != g_timerDurationMs;
-            // stopwatch Reset only from 0.01s up (running or paused)
+
             return ElapsedMs() >= 10;
         case BTN_CLEAR_LAPS: return !g_laps.empty();
         case BTN_MARKER_COPY: return true;
@@ -1904,7 +1819,6 @@ static bool ButtonEnabled(int id) {
     }
 }
 
-// -------------------------------------------------------------- desenho ----
 static void RoundRectPath(GraphicsPath& path, const RectF& r, float radius) {
     float d = radius * 2;
     path.Reset();
@@ -1926,10 +1840,7 @@ static void StrokeRound(Graphics& g, const RectF& r, float radius, const Color& 
     Pen pen(c, width);
     g.DrawPath(&pen, &path);
 }
-// Poppins (everything) + Chakra Petch (titles ONLY), embedded in
-// the .exe (resources 201-204, OFL licenses in licenses/).
-// Loaded into a PrivateFontCollection so GDI+ resolves the exact
-// families; without them the UI falls back to Segoe UI.
+
 static void LoadEmbeddedFonts() {
     HMODULE mod = GetModuleHandleW(nullptr);
     g_privateFonts = new PrivateFontCollection();
@@ -1964,8 +1875,7 @@ static void LoadEmbeddedFonts() {
 static Font* MakeFont(float size, bool semibold, bool title = false,
                       bool medium = false, bool italic = false) {
     float px = size * g_scale;
-    // cache: creating 9 GDI+ fonts per frame was pure overhead.
-    // px rounded to 0.5 so hover-grow sizes share entries.
+
     struct FontEntry { float px; bool semi; bool title; bool medium;
                        bool italic; Font* font; };
     static FontEntry cache[96];
@@ -1986,8 +1896,7 @@ static Font* MakeFont(float size, bool semibold, bool title = false,
         return made;
     };
     px = keyPx;
-    // Chakra Petch is opt-in for TITLES only (title=true call sites);
-    // every other text in the app is Poppins, exactly as v1.7.1.
+
     if (title && g_chakraLoaded) {
         made = new Font(g_famChakra, px, FontStyleBold, UnitPixel);
         return finish();
@@ -2035,7 +1944,7 @@ static void DrawTextIn(Graphics& g, const std::wstring& text, Font* font,
     fmt.SetAlignment(horiz);
     fmt.SetLineAlignment(vert);
     fmt.SetTrimming(StringTrimmingEllipsisCharacter);
-    if (singleLine) // never wrap: overflow ends in an ellipsis
+    if (singleLine)
         fmt.SetFormatFlags(StringFormatFlagsNoWrap);
     SolidBrush brush(color);
     g.DrawString(text.c_str(), -1, font, rect, &fmt, &brush);
@@ -2074,8 +1983,7 @@ static void DrawMoon(Graphics& g, float cx, float cy, float r, const Color& c, c
     SolidBrush cut(bg);
     g.FillEllipse(&cut, cx - r * 0.25f, cy - r * 1.05f, r * 1.5f, r * 1.5f);
 }
-// line icons shared by the chips, the laps panel and the sound modal;
-// s is the caller's scale (window scale, or modal scale inside it)
+
 static void StyleIconPen(Pen& pen) {
     pen.SetStartCap(LineCapRound);
     pen.SetEndCap(LineCapRound);
@@ -2101,7 +2009,7 @@ static void DrawSpeakerIcon(Graphics& g, float cx, float cy, float s,
     g.DrawPolygon(&pen, sp, 6);
     g.DrawArc(&pen, cx + 1 * s, cy - 4.5f * s, 7 * s, 9 * s, -55.0f, 110.0f);
 }
-// alarm state with no words: green check = on, red x = off
+
 static void DrawAlarmStateIcon(Graphics& g, float cx, float cy, float s,
                                const Palette& pal) {
     Pen pen(g_alarmOn ? pal.green : pal.red, 2.0f * s); StyleIconPen(pen);
@@ -2149,9 +2057,7 @@ static void DrawTrashIcon(Graphics& g, float cx, float cy, float s,
     PointF bin[4] = {P(-4.5f, -4), P(-3.5f, 7), P(3.5f, 7), P(4.5f, -4)};
     g.DrawPolygon(&pen, bin, 4);
 }
-// pencil (rename): diagonal body, sharpened tip at bottom-left,
-// ferrule line near the eraser end; same 1.4 line weight as the
-// trash/copy icons beside it
+
 static void DrawPencilIcon(Graphics& g, float cx, float cy, float s,
                            const Color& c) {
     Pen pen(c, 1.4f * s); StyleIconPen(pen);
@@ -2159,8 +2065,8 @@ static void DrawPencilIcon(Graphics& g, float cx, float cy, float s,
     PointF body[5] = {P(-7, 7), P(-2.7f, 6.4f), P(4, -0.4f),
                       P(0.4f, -4), P(-6.4f, 2.7f)};
     g.DrawPolygon(&pen, body, 5);
-    g.DrawLine(&pen, P(-6.4f, 2.7f), P(-2.7f, 6.4f)); // tip shoulder
-    g.DrawLine(&pen, P(-1.4f, -2.3f), P(2.3f, 1.4f)); // ferrule
+    g.DrawLine(&pen, P(-6.4f, 2.7f), P(-2.7f, 6.4f));
+    g.DrawLine(&pen, P(-1.4f, -2.3f), P(2.3f, 1.4f));
 }
 static void DrawPlayIcon(Graphics& g, float cx, float cy, float s,
                          const Color& c) {
@@ -2171,12 +2077,6 @@ static void DrawPlayIcon(Graphics& g, float cx, float cy, float s,
     g.FillPolygon(&brush, tri, 3);
 }
 
-// pencil/book/notebook watermark, cached per size/theme/scale
-// (rebuilt only when one of those changes). Icons are small but
-// clearly visible as texture, never competing with the UI. Supersampled
-// 2x only on smaller windows; large/maximized windows render at 1x
-// device resolution and blit bilinear (bicubic full-screen every
-// repaint was a real cost while the timer ticked).
 static Bitmap* g_bgBmp = nullptr;
 static int g_bgW = 0, g_bgH = 0;
 static bool g_bgDark = true;
@@ -2185,7 +2085,7 @@ static int g_bgSS = 1;
 static void DrawWatermark(Graphics& g, float s, float w, float h) {
     int iw = (int)w, ih = (int)h;
     if (iw <= 0 || ih <= 0) return;
-    int ss = iw <= 1280 ? 2 : 1; // 2x so em janela menor
+    int ss = iw <= 1280 ? 2 : 1;
     ss = g_bgBmp && g_bgW == iw && g_bgH == ih ? g_bgSS : ss;
     if (!g_bgBmp || g_bgW != iw || g_bgH != ih || g_bgDark != g_dark ||
         fabsf(g_bgScale - s) > 0.001f) {
@@ -2213,15 +2113,15 @@ static void DrawWatermark(Graphics& g, float s, float w, float h) {
                 bg.ScaleTransform((float)ss, (float)ss);
                 bg.TranslateTransform(x, y);
                 bg.RotateTransform(rot);
-                bg.ScaleTransform(s * 0.72f, s * 0.72f); // icone menor, disfarca
-                if (kind == 0) {  // pencil
+                bg.ScaleTransform(s * 0.72f, s * 0.72f);
+                if (kind == 0) {
                     bg.DrawLine(&pen, -4.0f, -11.0f, 4.0f, -11.0f);
                     bg.DrawLine(&pen, -4.0f, -11.0f, -4.0f, 6.0f);
                     bg.DrawLine(&pen, 4.0f, -11.0f, 4.0f, 6.0f);
                     bg.DrawLine(&pen, -4.0f, 6.0f, 0.0f, 13.0f);
                     bg.DrawLine(&pen, 4.0f, 6.0f, 0.0f, 13.0f);
                     bg.DrawLine(&pen, -4.0f, -6.0f, 4.0f, -6.0f);
-                } else if (kind == 1) {  // open book
+                } else if (kind == 1) {
                     GraphicsPath book;
                     book.AddBezier(0.0f, -8.0f, -5.0f, -11.0f, -10.0f, -11.0f, -14.0f, -9.0f);
                     book.AddLine(-14.0f, -9.0f, -14.0f, 9.0f);
@@ -2235,7 +2135,7 @@ static void DrawWatermark(Graphics& g, float s, float w, float h) {
                     bg.DrawLine(&pen, -10.0f, 1.0f, -4.0f, 1.0f);
                     bg.DrawLine(&pen, 4.0f, -4.0f, 10.0f, -4.0f);
                     bg.DrawLine(&pen, 4.0f, 1.0f, 10.0f, 1.0f);
-                } else {  // notebook
+                } else {
                     RectF nb(-9, -12, 18, 24);
                     GraphicsPath path;
                     RoundRectPath(path, nb, 2.0f);
@@ -2254,7 +2154,7 @@ static void DrawWatermark(Graphics& g, float s, float w, float h) {
         bg.ResetTransform();
         g_bgW = iw; g_bgH = ih; g_bgDark = g_dark; g_bgScale = s; g_bgSS = ss;
     }
-    // blit only the dirty clip region, bilinear: cheap every repaint
+
     GraphicsState st = g.Save();
     g.SetInterpolationMode(InterpolationModeBilinear);
     g.SetPixelOffsetMode(PixelOffsetModeHalf);
@@ -2267,9 +2167,6 @@ static void DrawWatermark(Graphics& g, float s, float w, float h) {
     g.Restore(st);
 }
 
-// ---- mode transition: pre-rendered frames, alpha blits only per frame ----
-// (before: full GDI+ scene + bitmap alloc + 2 ColorMatrix composites
-// every 16 ms frame - that was the 3 fps lag)
 typedef BOOL(WINAPI* AlphaBlendFn)(HDC, int, int, int, int, HDC, int, int,
                                    int, int, BLENDFUNCTION);
 static AlphaBlendFn GetAlphaBlend() {
@@ -2302,8 +2199,7 @@ static void CaptureFrame(HBITMAP& bmp, HDC& dc, int w, int h) {
     SelectObject(dc, bmp);
     BitBlt(dc, 0, 0, w, h, g_memDC, 0, 0, SRCCOPY);
 }
-// Compose one transition frame into g_memDC: old frame blit + new
-// content AlphaBlend + cheap segment redraw. No scene re-render.
+
 static void ComposeTransitionFrame(int w, int h) {
     float s = g_scale;
     Palette pal = GetPalette();
@@ -2319,7 +2215,7 @@ static void ComposeTransitionFrame(int w, int h) {
         alphaBlend(g_memDC, 0, topI + dy, w, h - topI - dy,
                    g_transNewDC, 0, topI, w, h - topI - dy, bf);
     }
-    // segment band: pill slides, labels relight (small GDI+ redraw)
+
     Graphics g(g_memDC);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
@@ -2350,7 +2246,6 @@ static void ComposeTransitionFrame(int w, int h) {
     segBtn(L.modePomoBtn, L"Pomodoro", g_mode == MODE_POMODORO);
 }
 
-// ---- desenho da UI de sessoes (pilula, dropdown, modais) ----
 static void DrawBookIcon(Graphics& g, float cx, float cy, float s,
                          const Color& fg) {
     Pen pen(fg, 1.4f * s);
@@ -2374,13 +2269,12 @@ static void DrawSessionPill(Graphics& g, const Layout& L, const Palette& pal,
     FillRound(g, r, r.Height / 2, hov ? pal.hoverBg : pal.surface);
     StrokeRound(g, r, r.Height / 2, pal.border);
     float cy = r.Y + r.Height / 2;
-    // book icon in its own chip, clearly apart from the text
+
     RectF chip(r.X + 4 * s, cy - 12 * s, 24 * s, 24 * s);
     FillRound(g, chip, 12 * s, hov ? pal.surface : pal.hoverBg);
     StrokeRound(g, chip, 12 * s, pal.border);
     DrawBookIcon(g, chip.X + chip.Width / 2, cy, s * 0.72f, pal.secondary);
-    // small muted uppercase label, divider, then the session name
-    // strong: three distinct pieces instead of one sentence
+
     std::wstring label = T(L"Study session:", L"Sessão de estudo:");
     while (!label.empty() && (label.back() == L':' || label.back() == L' '))
         label.pop_back();
@@ -2392,7 +2286,7 @@ static void DrawSessionPill(Graphics& g, const Layout& L, const Palette& pal,
     float avail = r.Width - 38 * s - chevZone - 6 * s;
     float labelW = Measure(g, label, fLabel).Width + 6 * s;
     float divGap = 10 * s;
-    if (labelW + divGap + 40 * s > avail) { // squeeze: label yields
+    if (labelW + divGap + 40 * s > avail) {
         labelW = std::max(0.0f, avail - divGap - 40 * s);
         DrawTextIn(g, label, fLabel, pal.tertiary,
                    RectF(textX, r.Y, labelW, r.Height),
@@ -2410,7 +2304,7 @@ static void DrawSessionPill(Graphics& g, const Layout& L, const Palette& pal,
                RectF(nameX, r.Y, r.GetRight() - chevZone - 4 * s - nameX,
                      r.Height),
                StringAlignmentNear, StringAlignmentCenter, true);
-    // chevron in its own zone behind a divider
+
     float chevDivX = r.GetRight() - chevZone;
     g.DrawLine(&divPen, chevDivX, cy - 8 * s, chevDivX, cy + 8 * s);
     float cx = r.GetRight() - 17 * s;
@@ -2420,10 +2314,7 @@ static void DrawSessionPill(Graphics& g, const Layout& L, const Palette& pal,
     g.DrawLine(&pen, cx - 5 * s, cy - 2.5f * s, cx, cy + 2.5f * s);
     g.DrawLine(&pen, cx, cy + 2.5f * s, cx + 5 * s, cy - 2.5f * s);
 }
-// botao "?" entre a pilula e o trofeu: abre a explicacao
-// "What are sessions?" (SESS_INFO). Mesmo chip da pilula (superficie
-// + borda, hover nos dois temas); com o dropdown aberto o hover vem
-// do SessHit (kind 8), pois o HitButton so trata a janela ali.
+
 static void DrawSessionInfoButton(Graphics& g, const Layout& L,
                                   const Palette& pal) {
     bool hov = g_hoverBtn == BTN_SESSION_INFO || g_sessHoverKind == 8 ||
@@ -2434,14 +2325,12 @@ static void DrawSessionInfoButton(Graphics& g, const Layout& L,
     DrawTextIn(g, L"?", MakeFont(14, true), hov ? pal.text : pal.secondary,
                r);
 }
-// botao de ranking (trofeu), chip da mesma altura da pilula, logo a
-// direita do "?" 
+
 static void DrawRankingButton(Graphics& g, const Layout& L,
                               const Palette& pal, float s) {
     bool hov = g_hoverBtn == BTN_RANKING || g_sessUi == SESS_RANKING;
     RectF r = L.rankingBtn;
-    // weak green tint only: white icon (black in light), subtle
-    // border, hover a touch stronger
+
     auto mix = [](const Color& a, const Color& b, float k) {
         return Color(255, (BYTE)(a.GetR() + (b.GetR() - a.GetR()) * k),
                      (BYTE)(a.GetG() + (b.GetG() - a.GetG()) * k),
@@ -2473,7 +2362,7 @@ static void DrawRankingButton(Graphics& g, const Layout& L,
     g.DrawLine(&pen, P(0, 4), P(0, 7.5f));
     g.DrawLine(&pen, P(-5, 9), P(5, 9));
 }
-// idx: -1 = Livre, >=0 sessao
+
 static void DrawSessionRow(Graphics& g, const RectF& r, int idx, bool selected,
                            bool hovered, bool showIcons, const Palette& pal,
                            float s, Font* fRowSemi, Font* fSmall) {
@@ -2568,9 +2457,7 @@ static Color SessChartSegColor(const Palette& pal, size_t i) {
                   (BYTE)(c.GetG() * 0.82f), (BYTE)(c.GetB() * 0.82f));
     return c;
 }
-// One stacked segment's exact on-screen rect, shared by painting
-// (fills + hover highlight) and hit-testing (tooltip), so the two
-// can never drift apart in any period or card size.
+
 struct SessChartSegRect {
     int bar = -1;
     int sess = -1;
@@ -2608,9 +2495,7 @@ static std::vector<SessChartSegRect> SessChartSegmentRects(
     }
     return out;
 }
-// Segment under a point, or false. Exact rect first; then a small
-// tolerance so a sliver segment (few minutes in a tall bar, thin
-// 30-day bars) is still hoverable.
+
 static bool SessChartSegmentAt(const RectF& card, float s, float x,
                                float y, int& bar, int& sess) {
     float ms = SessModalScale(s);
@@ -2628,13 +2513,7 @@ static bool SessChartSegmentAt(const RectF& card, float s, float x,
     }
     return false;
 }
-// Hover/click update for the segment tooltip. Returns true when
-// the visible tooltip changed (caller repaints). A click pins the
-// tooltip at the segment (tap-friendly); moving then follows any
-// segment hovered and keeps the last one when leaving the bars,
-// until a click elsewhere, a menu, scroll, Esc or close clears it.
-// Points over the period/Export controls or their open menus
-// never show a segment tooltip.
+
 static bool SessChartTipUpdate(float s, float x, float y, bool click) {
     RectF card = SessRankingCard(s);
     bool overControl =
@@ -2669,14 +2548,12 @@ static bool SessChartTipUpdate(float s, float x, float y, bool click) {
         g_chartTipY = y;
         return changed;
     }
-    if (g_chartTipPinned) return false; // sticky until dismissed
+    if (g_chartTipPinned) return false;
     bool had = g_chartTipBar >= 0;
     SessChartTipClear();
     return had;
 }
-// Opaque tooltip following the mouse: color dot, session name and
-// that segment's time (live for the active session). Drawn after
-// the chart, before the dropdown menus so they stay on top.
+
 static void DrawRankingChartTooltip(Graphics& g, const RectF& card,
                                     float s, const Palette& pal) {
     if (g_chartTipBar < 0 || g_chartTipSess < 0 ||
@@ -2693,14 +2570,14 @@ static void DrawRankingChartTooltip(Graphics& g, const RectF& card,
     std::wstring time = SessFormatMs(value);
     float nameW = Measure(g, name, fName).Width;
     float timeW = Measure(g, time, fTime).Width;
-    // dot + gaps + name + separator + time + padding
+
     float w = 12 * ms + 10 * ms + 8 * ms + nameW + 8 * ms + timeW +
               12 * ms;
     w = std::min(w, card.Width - 16 * ms);
     float h = 38 * ms;
     float x = g_chartTipX + 14 * ms;
-    float y = g_chartTipY - h - 12 * ms; // above the cursor
-    if (y < card.Y + 8 * ms) y = g_chartTipY + 16 * ms; // flip below
+    float y = g_chartTipY - h - 12 * ms;
+    if (y < card.Y + 8 * ms) y = g_chartTipY + 16 * ms;
     x = std::max(card.X + 8 * ms,
                  std::min(x, card.GetRight() - 8 * ms - w));
     y = std::max(card.Y + 8 * ms,
@@ -2725,8 +2602,6 @@ static void DrawRankingChartTooltip(Graphics& g, const RectF& card,
                StringAlignmentFar);
 }
 
-// Grafico do periodo selecionado (barras empilhadas por sessao),
-// select de periodo no titulo e select Exportar abaixo do ranking.
 static void DrawRankingChart(Graphics& g, const RectF& card, float s,
                              const Palette& pal) {
     float ms = SessModalScale(s), ratio = ms / s;
@@ -2736,7 +2611,7 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
     {
         Pen pen(pal.border, 1.0f * ms);
         if (SessRankingTwoCol(card, s)) {
-            // vertical divider between list and chart columns
+
             float dx = SessRankingLeftRect(card, s).GetRight() + 16 * ms;
             g.DrawLine(&pen, dx, card.Y + 92 * ms, dx,
                        card.GetBottom() - 24 * ms);
@@ -2745,8 +2620,7 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
                        sectionY - 10 * ms);
         }
     }
-    // title follows the selected period; the select sits at the
-    // right end of this row (drawn at the end of this function)
+
     RectF periodBtn = SessRankingPeriodRect(card, s);
     DrawTextIn(g, SessChartPeriodLabel(g_chartPeriod),
                MakeFont(15.5f * ratio, true, true), pal.text,
@@ -2757,8 +2631,8 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
     long long maxMs = 0;
     for (const auto& b : bars) maxMs = std::max(maxMs, b.total);
     RectF plot = SessRankingPlotRect(card, s);
-    float baseY = plot.GetBottom() - 24 * ms; // axis labels below
-    float topY = plot.Y + 20 * ms; // espaco p/ rotulos de valor
+    float baseY = plot.GetBottom() - 24 * ms;
+    float topY = plot.Y + 20 * ms;
     {
         Color grid = pal.border;
         grid = Color(g_dark ? 110 : 160, grid.GetR(), grid.GetG(),
@@ -2769,15 +2643,14 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
         Pen base(pal.border, 1.0f * ms);
         g.DrawLine(&base, plot.X, baseY, plot.GetRight(), baseY);
     }
-    // exact segment rects, shared with tooltip hit-testing
+
     auto segRects = SessChartSegmentRects(card, s, bars);
     size_t segIdx = 0;
     int tallest = 0;
     for (int d = 1; d < nb; ++d)
         if (bars[d].total > bars[tallest].total) tallest = d;
     float slotW = plot.Width / (float)nb;
-    // 30 daily bars come out thin on their own; wider periods cap
-    // at a comfortable bar width for the wide plot
+
     float barW = std::min(42 * ms, slotW * 0.58f);
     float barR = std::min(5 * ms, barW / 2);
     Font* fVal = MakeFont(12 * ratio, true);
@@ -2787,7 +2660,7 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
     for (int d = 0; d < nb; ++d) {
         float cx = plot.X + slotW * (d + 0.5f);
         float x = cx - barW / 2;
-        bool isToday = bars[d].current; // current day/week/month
+        bool isToday = bars[d].current;
         if (bars[d].total > 0 && maxMs > 0) {
             float totalH = (baseY - topY) * (float)bars[d].total /
                            (float)maxMs;
@@ -2806,7 +2679,7 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
                                 sg.rect.Width, sg.rect.Height + 1);
                 if (sg.bar == g_chartTipBar &&
                     sg.sess == g_chartTipSess) {
-                    // hovered/pinned segment: brighten + outline
+
                     Color glow = g_dark ? Color(80, 255, 255, 255)
                                         : Color(70, 0, 0, 0);
                     SolidBrush glowBrush(glow);
@@ -2821,7 +2694,7 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
                 }
             }
             g.Restore(st);
-            if (isToday) { // periodo atual destacado com contorno verde
+            if (isToday) {
                 GraphicsPath outline;
                 RoundRectPath(outline, bar, barR);
                 Pen pen(pal.green, 1.6f * ms);
@@ -2834,7 +2707,7 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
                            RectF(cx - vw / 2, bar.Y - 20 * ms, vw,
                                  18 * ms));
             }
-        } else { // dia zerado: marquinha na base
+        } else {
             Color tick = pal.tertiary;
             tick = Color(110, tick.GetR(), tick.GetG(), tick.GetB());
             FillRound(g, RectF(x, baseY - 2.5f * ms, barW, 2.5f * ms),
@@ -2847,7 +2720,7 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
                        RectF(cx - lw / 2, baseY + 5 * ms, lw, 18 * ms));
         }
     }
-    // select Exportar abaixo do grafico (abre para baixo, ver menu)
+
     RectF btn = SessRankingExportRect(card, s);
     bool enabled = !g_sessions.empty();
     bool hov = enabled && (g_sessHoverKind == 14 || g_rankingExportOpen);
@@ -2859,7 +2732,7 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
     std::wstring label = T(L"Export", L"Exportar");
     Font* fChip = MakeFont(13 * ratio, true);
     float lw = Measure(g, label, fChip).Width;
-    float groupW = 16 * ms + 7 * ms + lw + 7 * ms + 10 * ms; // + chevron
+    float groupW = 16 * ms + 7 * ms + lw + 7 * ms + 10 * ms;
     float gx = btn.X + (btn.Width - groupW) / 2;
     Color fg = !enabled ? Color(110, pal.tertiary.GetR(),
                                 pal.tertiary.GetG(), pal.tertiary.GetB())
@@ -2880,14 +2753,14 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
     DrawTextIn(g, label, fChip, fg,
                RectF(gx + 23 * ms, btn.Y, lw + 4, btn.Height),
                StringAlignmentNear);
-    // chevron always points down: the menu opens below the button
+
     float chx = gx + 23 * ms + lw + 12 * ms;
     float dir = 1.0f;
     g.DrawLine(&pen, chx - 4 * ms, icy - 2 * ms * dir, chx,
                icy + 2.5f * ms * dir);
     g.DrawLine(&pen, chx, icy + 2.5f * ms * dir, chx + 4 * ms,
                icy - 2 * ms * dir);
-    // period select (title row): label + chevron, menu opens below
+
     bool phov = g_sessHoverKind == 16 || g_chartPeriodOpen;
     FillRound(g, periodBtn, periodBtn.Height / 2,
               phov ? pal.hoverBg : pal.surface);
@@ -2909,8 +2782,7 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
     g.DrawLine(&ppen, pcx, pcy + 2.5f * ms * pdir, pcx + 4 * ms,
                pcy - 2 * ms * pdir);
 }
-// Period select dropdown (4 options), drawn over the chart, after
-// the Export menu so it wins where they overlap.
+
 static void DrawRankingPeriodMenu(Graphics& g, const RectF& card, float s,
                                   const Palette& pal) {
     if (!g_chartPeriodOpen) return;
@@ -2925,7 +2797,7 @@ static void DrawRankingPeriodMenu(Graphics& g, const RectF& card, float s,
         bool hov = g_sessHoverKind == 17 && g_sessHoverIdx == i;
         bool sel = i == g_chartPeriod;
         if (hov) FillRound(g, item, 8 * ms, pal.hoverBg);
-        if (sel) { // check mark on the active period
+        if (sel) {
             float cx = item.X + 15 * ms, cy = item.Y + item.Height / 2;
             Pen pen(pal.green, 1.8f * ms);
             pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
@@ -2943,8 +2815,7 @@ static void DrawRankingPeriodMenu(Graphics& g, const RectF& card, float s,
                    StringAlignmentNear);
     }
 }
-// Export select dropdown (single CSV option), below the button
-// inside the grown card.
+
 static void DrawRankingExportMenu(Graphics& g, const RectF& card, float s,
                                   const Palette& pal) {
     if (!g_rankingExportOpen || g_sessions.empty()) return;
@@ -2966,7 +2837,7 @@ static void DrawRankingExportMenu(Graphics& g, const RectF& card, float s,
 static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
                            float s, float w, float h, Font* fBtn,
                            Font* fSmall, Font* fRow, Font* fRowSemi) {
-    SessSync(); // segundos da sessao ativa ao vivo onde ela aparece
+    SessSync();
     if (g_sessUi == SESS_DROPDOWN) {
         RectF panel = SessPanelRect(L.sessionPill, s);
         FillRound(g, RectF(panel.X, panel.Y + 4 * s, panel.Width, panel.Height),
@@ -2980,7 +2851,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
         for (int row = 0; row < total; ++row) {
             RectF r = SessRowRect(panel, row, s);
             if (r.GetBottom() < panel.Y || r.Y > panel.GetBottom()) continue;
-            if (row == total - 1) { // Nova sessao
+            if (row == total - 1) {
                 bool hov = g_sessHoverKind == 5;
                 if (hov) FillRound(g, r, 10 * s, pal.hoverBg);
                 float cx = r.X + 20 * s, cy = r.Y + r.Height / 2;
@@ -3102,7 +2973,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
                        StringAlignmentNear);
         }
         g.Restore(st);
-        if ((int)order.size() > vis) { // indicador de rolagem
+        if ((int)order.size() > vis) {
             float trackY = left.Y;
             float trackH = (vis * 62.0f - 6.0f) * ms;
             float thumbH = trackH * vis / (float)order.size();
@@ -3115,8 +2986,8 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
                                thumbH),
                       2 * ms, pal.tertiary);
         }
-        { // Total: sum of all sessions (live while counting, via the
-          // display values + the ranking tick repaint)
+        {
+
             long long sumTotal = 0, sumToday = 0, sumStarts = 0;
             for (int i = 0; i < (int)g_sessions.size(); ++i) {
                 sumTotal += SessDisplayTotalMs(i);
@@ -3176,7 +3047,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
                    RectF(input.X + 14 * s, input.Y, input.Width - 28 * s,
                          input.Height),
                    StringAlignmentNear);
-        if (!g_editText.empty()) { // cursor
+        if (!g_editText.empty()) {
             float cx = input.X + 14 * s + Measure(g, g_editText, fRow).Width;
             if (cx < input.GetRight() - 10 * s) {
                 Pen pen(pal.text, 1.6f * s);
@@ -3284,10 +3155,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
         return;
     }
 }
-// kinds: 1 pill, 2 row(idx), 3 rename, 4 trash, 5 new, 6 confirm,
-// 8 question, 10 cancel, 11 delete, 12 close, 13 ranking,
-// 14 Export select toggle, 15 CSV option, 16 period select toggle,
-// 17 period option (idx = period)
+
 static void SessHit(const Layout& L, float s, float x, float y, int& kind,
                     int& idx) {
     kind = 0; idx = -2;
@@ -3330,7 +3198,7 @@ static void SessHit(const Layout& L, float s, float x, float y, int& kind,
             kind = 14;
         else if (Inside(SessRankingCloseRect(card, s), x, y) ||
                  !Inside(card, x, y))
-            kind = 12; // X ou clique fora fecha
+            kind = 12;
         return;
     }
     if (g_sessUi == SESS_EDIT || g_sessUi == SESS_DELETE) {
@@ -3352,9 +3220,7 @@ static void SessHit(const Layout& L, float s, float x, float y, int& kind,
         return;
     }
 }
-// Language dropdown, drawn last in Paint (above content and the
-// session UI), styled like the ranking period menu: opaque surface,
-// shadow, hover row, green check on the current language.
+
 static void DrawLangMenu(Graphics& g, const Layout& L, float s,
                          const Palette& pal) {
     if (!g_langOpen) return;
@@ -3368,7 +3234,7 @@ static void DrawLangMenu(Graphics& g, const Layout& L, float s,
         bool hov = g_langHover == i;
         bool sel = i == g_lang;
         if (hov) FillRound(g, item, 8 * s, pal.hoverBg);
-        if (sel) { // check mark on the active language
+        if (sel) {
             float cx = item.X + 15 * s, cy = item.Y + item.Height / 2;
             Pen pen(pal.green, 1.8f * s);
             pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
@@ -3406,7 +3272,6 @@ static void Paint(HWND hwnd) {
         g_memW = w; g_memH = h;
     }
 
-    // transition fast path: blits only, no scene re-render
     if (g_transFromMode >= 0 && g_transNewReady && g_transOldBmp &&
         g_transOldW == w && g_transOldH == h && !g_helpOpen &&
         !g_pomoInfoOpen && !g_soundOpen && !g_langOpen &&
@@ -3419,7 +3284,7 @@ static void Paint(HWND hwnd) {
         return;
     }
     if (g_transFromMode >= 0 && (g_transOldW != w || g_transOldH != h))
-        TransCleanup(); // resized mid-transition: cancel cleanly
+        TransCleanup();
     RECT upd = {0, 0, w, h};
     GetUpdateRect(hwnd, &upd, FALSE);
 
@@ -3436,8 +3301,7 @@ static void Paint(HWND hwnd) {
         Graphics g(g_memDC);
         g.SetSmoothingMode(SmoothingModeAntiAlias);
         g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-        // partial repaints (ring tick, hover row) rasterize only the
-        // dirty rect; the backbuffer keeps the rest of the frame
+
         g.SetClip(RectF((float)upd.left, (float)upd.top,
                         (float)(upd.right - upd.left),
                         (float)(upd.bottom - upd.top)));
@@ -3447,15 +3311,14 @@ static void Paint(HWND hwnd) {
                         (float)(upd.right - upd.left),
                         (float)(upd.bottom - upd.top));
 
-        // marca dagua sutil de lapis/livro ao fundo
         DrawWatermark(g, s, (float)w, (float)h);
-        // borda da janela
+
         {
             Pen borderPen(pal.border, 1.0f);
             g.DrawRectangle(&borderPen, 0.5f, 0.5f, w - 1.0f, h - 1.0f);
         }
 
-        Font* fHeader = MakeFont(14, true); // Poppins, not a title font
+        Font* fHeader = MakeFont(14, true);
         Font* fSmall = MakeFont(11, false);
         Font* fSmallSemi = MakeFont(11, true);
         Font* fBtn = MakeFont(14, true);
@@ -3465,9 +3328,8 @@ static void Paint(HWND hwnd) {
         Font* fRowSemi = MakeFont(13.5f, true);
         Font* fField = MakeFont(27, true);
 
-        // ----- barra de titulo -----
         {
-            // icone proprio: mini cronometro (anel + ponteiro)
+
             float tx = L.pad, ty = L.titleH / 2;
             float cx = tx + 8 * s, cy = ty + 1.5f * s, r = 7 * s;
             Pen iconPen(pal.text, 1.8f * s);
@@ -3484,7 +3346,7 @@ static void Paint(HWND hwnd) {
                        RectF(tx + 24 * s, 0, titleW, L.titleH),
                        StringAlignmentNear);
         }
-        // idioma: codigo + chevron, abre o menu de idiomas
+
         {
             bool hov = g_hoverBtn == BTN_LANG || g_langOpen;
             if (hov) FillRound(g, L.langBtn, 7 * s, pal.hoverBg);
@@ -3494,7 +3356,7 @@ static void Paint(HWND hwnd) {
                              L.langBtn.Width - 20 * s, L.langBtn.Height));
             float chx = L.langBtn.GetRight() - 13 * s;
             float chy = L.langBtn.Y + L.langBtn.Height / 2;
-            float dir = g_langOpen ? -1.0f : 1.0f; // flips when open
+            float dir = g_langOpen ? -1.0f : 1.0f;
             Pen pen(hov ? pal.text : pal.secondary, 1.4f * s);
             pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
             pen.SetLineJoin(LineJoinRound);
@@ -3503,14 +3365,14 @@ static void Paint(HWND hwnd) {
             g.DrawLine(&pen, chx, chy + 2.5f * s * dir, chx + 4 * s,
                        chy - 2 * s * dir);
         }
-        // aba Ajuda
+
         {
             bool hov = g_hoverBtn == BTN_HELP;
             if (hov || g_helpOpen) FillRound(g, L.helpBtn, 7 * s, pal.hoverBg);
             DrawTextIn(g, T(L"Help", L"Ajuda"), fBtn,
                        hov || g_helpOpen ? pal.text : pal.secondary, L.helpBtn);
         }
-        // botao de tema (pilula)
+
         {
             bool hov = g_hoverBtn == BTN_THEME;
             FillRound(g, L.themeBtn, L.themeBtn.Height / 2, hov ? pal.hoverBg : pal.surface);
@@ -3520,7 +3382,7 @@ static void Paint(HWND hwnd) {
             if (g_dark) DrawSun(g, cx, cy, 8 * s, pal.text);
             else DrawMoon(g, cx, cy, 8 * s, pal.text, hov ? pal.hoverBg : pal.surface);
         }
-        // minimizar / maximizar-restaurar / fechar
+
         {
             struct IconBtn { RectF r; int id; };
             IconBtn icons[3] = {{L.minBtn, BTN_MIN},
@@ -3534,7 +3396,7 @@ static void Paint(HWND hwnd) {
                 float cx = ib.r.X + ib.r.Width / 2, cy = ib.r.Y + ib.r.Height / 2;
                 Color fg = (hov && ib.id == BTN_CLOSE) ? Color(255, 255, 255, 255) : pal.secondary;
                 if (ib.id == BTN_MAX) {
-                    // maximizar: quadrado unico; restaurar: quadrados sobrepostos
+
                     Pen pen(fg, 1.6f * s);
                     pen.SetLineJoin(LineJoinRound);
                     if (g_fullscreen || IsZoomed(g_hwnd)) {
@@ -3564,11 +3426,10 @@ static void Paint(HWND hwnd) {
         DrawSessionInfoButton(g, L, pal);
         DrawRankingButton(g, L, pal, s);
 
-        // ----- seletor de modo -----
         {
             FillRound(g, L.modeSeg, L.modeSeg.Height / 2, pal.surface);
             StrokeRound(g, L.modeSeg, L.modeSeg.Height / 2, pal.border);
-            // pilula selecionada desliza entre os modos na transicao
+
             {
                 RectF btns[3] = {L.modeSwBtn, L.modeTimerBtn, L.modePomoBtn};
                 RectF pill = btns[g_mode];
@@ -3585,7 +3446,7 @@ static void Paint(HWND hwnd) {
                 bool lit = selected && TransEase() >= 0.5f;
                 Font* fSeg = fBtn;
                 float labelW = Measure(g, label, fSeg).Width;
-                if (labelW > r.Width - 12 * s) // e.g. Chronometre
+                if (labelW > r.Width - 12 * s)
                     fSeg = MakeFont(14 * (r.Width - 12 * s) / labelW,
                                     true);
                 DrawTextIn(g, label, fSeg,
@@ -3596,13 +3457,11 @@ static void Paint(HWND hwnd) {
             segBtn(L.modePomoBtn, BTN_MODE_POMO, L"Pomodoro", g_mode == MODE_POMODORO);
         }
 
-        // ----- anel de progresso -----
         {
             float penW = 6 * s;
             RectF ring = L.ring;
             ring.Inflate(-penW, -penW);
-            // solid clock face: watermark stays outside the ring,
-            // never crossing into the time/status area
+
             RectF disc = L.ring;
             disc.Inflate(-penW / 2, -penW / 2);
             SolidBrush discBrush(pal.bg);
@@ -3631,7 +3490,7 @@ static void Paint(HWND hwnd) {
                 arcPen.SetEndCap(LineCapRound);
                 g.DrawArc(&arcPen, ring, -90.0f, sweep);
             }
-            // marcadores dos quartos de minuto
+
             SolidBrush tickBrush(pal.tertiary);
             float cx = L.ring.X + L.ring.Width / 2, cy = L.ring.Y + L.ring.Height / 2;
             float rad = L.ring.Width / 2 - 16 * s;
@@ -3642,7 +3501,6 @@ static void Paint(HWND hwnd) {
             }
         }
 
-        // ----- status + tempo -----
         {
             float cx = L.ring.X + L.ring.Width / 2;
             float cy = L.ring.Y + L.ring.Height / 2;
@@ -3682,10 +3540,7 @@ static void Paint(HWND hwnd) {
 
             std::wstring mainPart, centisPart;
             FormatParts(displayMs, mainPart, centisPart);
-            // Auto-fit: Poppins HH:MM:SS.cs at 46px is wider than the
-            // ring; shrink both parts together so the whole unit fits
-            // in ~78% of the ring diameter, then center the measured
-            // unit exactly on the ring center at any window scale.
+
             Font* fT = fTime;
             Font* fC = fCentis;
             SizeF mainSize = Measure(g, mainPart, fT);
@@ -3756,8 +3611,7 @@ static void Paint(HWND hwnd) {
             }
         }
 
-        // ----- botoes principais -----
-        bool hoverPass = false; // hover por ultimo: cresce por cima
+        bool hoverPass = false;
         auto drawButton = [&](const RectF& r, int id, const std::wstring& label, bool primary) {
             if ((g_hoverBtn == id) != hoverPass) return;
             bool enabled = ButtonEnabled(id);
@@ -3767,7 +3621,7 @@ static void Paint(HWND hwnd) {
             float ss = s * k;
             RectF rr(r.X + r.Width * (1 - k) / 2, r.Y + r.Height * (1 - k) / 2,
                      r.Width * k, r.Height * k);
-            if (amt > 0.01f) { // sombra suave aprofunda com o crescimento
+            if (amt > 0.01f) {
                 FillRound(g, RectF(rr.X, rr.Y + 3 * s, rr.Width, rr.Height),
                           8 * ss, Color((BYTE)(70 * amt), 0, 0, 0));
             }
@@ -3790,8 +3644,7 @@ static void Paint(HWND hwnd) {
             Font* fUse = fBtnScaled ? fBtnScaled : fBtn;
             SizeF labelSize = Measure(g, label, fUse);
             if (iconSpace + labelSize.Width > rr.Width - 10 * ss) {
-                // long label in a narrow button (e.g. DE
-                // Zurucksetzen): shrink the font, never overflow
+
                 float fit = (rr.Width - 10 * ss - iconSpace) /
                             labelSize.Width;
                 fUse = MakeFont(14 * k * fit, true);
@@ -3818,7 +3671,7 @@ static void Paint(HWND hwnd) {
             DrawTextIn(g, label, fUse, fg,
                        RectF(gx + iconSpace, rr.Y, labelSize.Width + 4, rr.Height),
                        StringAlignmentNear);
-            // fBtnScaled: cached font, do not delete
+
         };
         for (int pass = 0; pass < 2; ++pass) {
         hoverPass = pass == 1;
@@ -3849,7 +3702,6 @@ static void Paint(HWND hwnd) {
         }
         }
 
-        // ----- acoes secundarias: chips sutis com icone -----
         auto drawLink = [&](const RectF& r0, int id, const std::wstring& label) {
             bool enabled = ButtonEnabled(id);
             bool hov = g_hoverBtn == id && enabled;
@@ -3862,14 +3714,14 @@ static void Paint(HWND hwnd) {
             if (!enabled) border = Color(120, border.GetR(), border.GetG(), border.GetB());
             StrokeRound(g, r, r.Height / 2, border);
             float lw = Measure(g, label, fSmall).Width;
-            // alarm chip carries the state icon after the label
+
             float stateW = id == BTN_ALARM_TOGGLE ? 18 * s : 0;
             float groupW = 15 * s + 6 * s + lw + stateW;
             float gx = r.X + (r.Width - groupW) / 2;
             float icx = gx + 7.5f * s, icy = r.Y + r.Height / 2;
             if (id == BTN_ALARM_TOGGLE) {
                 DrawBellIcon(g, icx, icy, s, fg);
-            } else {  // speaker (sound picker)
+            } else {
                 DrawSpeakerIcon(g, icx, icy, s, fg);
             }
             DrawTextIn(g, label, fSmall, fg,
@@ -3882,9 +3734,8 @@ static void Paint(HWND hwnd) {
         if (g_mode == MODE_TIMER || g_mode == MODE_POMODORO) {
             drawLink(L.chipLink[0], BTN_ALARM_TOGGLE, T(L"Alarm", L"Alarme"));
             drawLink(L.chipLink[1], BTN_SOUND, T(L"Sound", L"Som"));
-        } // stopwatch: no chip row, Reset is in the main row
+        }
 
-        // ----- cartao inferior -----
         if (g_mode == MODE_POMODORO) {
             FillRound(g, L.lapsCard, 12 * s, pal.surface);
             StrokeRound(g, L.lapsCard, 12 * s, pal.border);
@@ -3994,7 +3845,7 @@ static void Paint(HWND hwnd) {
                 GraphicsState state = g.Save();
                 RectF clip(L.lapsCard.X + 1, rowsTop, L.lapsCard.Width - 2, rowsH - 6 * s);
                 g.SetClip(clip);
-                // mais recente primeiro
+
                 for (int display = 0; display < (int)g_laps.size(); ++display) {
                     int i = (int)g_laps.size() - 1 - display;
                     float y = rowsTop + display * rowH - g_scrollPx;
@@ -4005,12 +3856,11 @@ static void Paint(HWND hwnd) {
                     DrawTextIn(g, num, fRow, pal.tertiary,
                                RectF(L.lapsCard.X + 16 * s, y, 52 * s, rowH),
                                StringAlignmentNear);
-                    // neutral color for every marker (no best/worst)
+
                     DrawTextIn(g, FormatFull(lapMs), fRowSemi, pal.text,
                                RectF(L.lapsCard.X + 70 * s, y, 130 * s, rowH),
                                StringAlignmentNear);
-                    // session active when this marker was made,
-                    // italic and muted, elided before the total
+
                     {
                         std::wstring sess = MarkerSessionLabel(i);
                         if (!sess.empty()) {
@@ -4029,9 +3879,7 @@ static void Paint(HWND hwnd) {
                                               54 * s - totalW - 18 * s;
                             float sessW = sessRight - sessX;
                             if (sessW > 24 * s) {
-                                // subtle divider between duration and
-                                // session name (only when a session
-                                // label is actually shown)
+
                                 Color barCol(150, pal.tertiary.GetR(),
                                              pal.tertiary.GetG(),
                                              pal.tertiary.GetB());
@@ -4051,7 +3899,7 @@ static void Paint(HWND hwnd) {
                                RectF(L.lapsCard.GetRight() - 164 * s, y,
                                      110 * s, rowH),
                                StringAlignmentFar);
-                    // this row's own copy icon at the right end
+
                     {
                         RectF cr = MarkerCopyRect(L, y);
                         bool hov = g_hoverBtn == BTN_MARKER_COPY &&
@@ -4076,7 +3924,7 @@ static void Paint(HWND hwnd) {
                     }
                 }
                 g.Restore(state);
-                // barra de rolagem fina
+
                 if (maxScroll > 0) {
                     float trackH = rowsH - 12 * s;
                     float thumbH = std::max(28 * s, trackH * rowsH / contentH);
@@ -4087,7 +3935,6 @@ static void Paint(HWND hwnd) {
             }
         }
 
-        // ----- rodape -----
         {
             bool hov = g_hoverBtn == BTN_GITHUB;
             DrawTextIn(g, L"@Felpscripter", fSmallSemi, hov ? pal.text : pal.secondary,
@@ -4107,7 +3954,7 @@ static void Paint(HWND hwnd) {
             FillRound(g, L.helpCard, 16 * s, pal.surface);
             StrokeRound(g, L.helpCard, 16 * s, pal.border);
             float hs = std::min(s, g_baseScale * 1.25f);
-            float k = hs / s; // MakeFont sizes are in g_scale units
+            float k = hs / s;
             float pad = 34 * hs;
             float hx = L.helpCard.X + pad;
             float hw = L.helpCard.Width - pad * 2;
@@ -4325,8 +4172,8 @@ static void Paint(HWND hwnd) {
 
         if (g_soundOpen) {
             float ms = SessModalScale(s), ratio = ms / s;
-            Font* fTitleM = MakeFont(16 * ratio, true, true); // Chakra
-            Font* fRowM = MakeFont(13.5f * ratio, false);     // Poppins
+            Font* fTitleM = MakeFont(16 * ratio, true, true);
+            Font* fRowM = MakeFont(13.5f * ratio, false);
             Font* fRowSemiM = MakeFont(13.5f * ratio, true);
             Font* fSmallM = MakeFont(11 * ratio, false);
             SolidBrush dim(Color(165, 0, 0, 0));
@@ -4352,7 +4199,7 @@ static void Paint(HWND hwnd) {
                 g.DrawLine(&pen, cx + 5 * ms, cy - 5 * ms, cx - 5 * ms,
                            cy + 5 * ms);
             }
-            // alarm on/off, same bell + green check / red x as the chip
+
             {
                 RectF r = L.soundAlarmBtn;
                 bool hov = g_hoverBtn == BTN_ALARM_TOGGLE;
@@ -4459,11 +4306,8 @@ static void Paint(HWND hwnd) {
             g.DrawRectangle(&flashPen, 1.5f, 1.5f, w - 3.0f, h - 3.0f);
         }
 
-        // fonts are cached (MakeFont), nothing to delete per frame
     }
 
-    // first transition frame: scene above rendered the new mode once;
-    // capture it, then compose by blits (later frames take fast path)
     if (g_transFromMode >= 0 && !g_transNewReady && g_transOldBmp &&
         g_transOldW == w && g_transOldH == h) {
         CaptureFrame(g_transNewBmp, g_transNewDC, w, h);
@@ -4473,7 +4317,7 @@ static void Paint(HWND hwnd) {
 
     PAINTSTRUCT ps;
     HDC dc = BeginPaint(hwnd, &ps);
-    // blit only the dirty rect, not the whole maximized window
+
     BitBlt(dc, ps.rcPaint.left, ps.rcPaint.top,
            ps.rcPaint.right - ps.rcPaint.left,
            ps.rcPaint.bottom - ps.rcPaint.top,
@@ -4481,11 +4325,6 @@ static void Paint(HWND hwnd) {
     EndPaint(hwnd, &ps);
 }
 
-// ------------------------------------------------------- som do alarme ---
-// Built-in melodies are original, synthesized on the spot (sines with
-// harmonics and a bell envelope, pause baked in after every note):
-// no audio files, no third-party sounds. A custom file chosen by the
-// user plays through MCI instead, with the same stop conditions.
 static std::vector<short> BuildAlarmMelody(int soundId) {
     struct Note { double freq; double seconds; };
     struct Melody {
@@ -4494,19 +4333,19 @@ static std::vector<short> BuildAlarmMelody(int soundId) {
         double gap, decay, harm2, harm3, amp, attack;
     };
     static const Melody kMelodies[4] = {
-        // 0 Classic: the original motif, rises, breathes, resolves
+
         {{{659.25, 0.16}, {783.99, 0.16}, {987.77, 0.34}, {880.00, 0.16},
           {783.99, 0.16}, {659.25, 0.46}, {587.33, 0.16}, {659.25, 0.72}},
          8, 0.045, 3.2, 0.45, 0.18, 0.52, 0.008},
-        // 1 Dawn: gentle ascending, softer harmonics, slower decay
+
         {{{523.25, 0.18}, {659.25, 0.18}, {783.99, 0.18}, {1046.50, 0.50},
           {783.99, 0.18}, {659.25, 0.18}, {1046.50, 0.65}, {0, 0}},
          7, 0.045, 1.8, 0.25, 0.06, 0.48, 0.020},
-        // 2 Playful: marimba-like, sharper decay
+
         {{{440.00, 0.12}, {523.25, 0.12}, {659.25, 0.12}, {880.00, 0.20},
           {783.99, 0.12}, {659.25, 0.12}, {587.33, 0.12}, {659.25, 0.38}},
          8, 0.030, 5.5, 0.30, 0.10, 0.55, 0.004},
-        // 3 Calm: low soft bell
+
         {{{329.63, 0.40}, {493.88, 0.40}, {659.25, 0.60}, {587.33, 0.40},
           {493.88, 0.85}, {0, 0}, {0, 0}, {0, 0}},
          5, 0.060, 2.0, 0.35, 0.08, 0.50, 0.015},
@@ -4531,7 +4370,7 @@ static std::vector<short> BuildAlarmMelody(int soundId) {
             samples.push_back((short)(value * 32767));
         }
         int gapCount = (int)(melody.gap * sampleRate);
-        samples.insert(samples.end(), gapCount, 0); // pause baked in
+        samples.insert(samples.end(), gapCount, 0);
     }
     return samples;
 }
@@ -4556,7 +4395,7 @@ static void PlayBuiltInAlarm(int soundId, int repeats, int gen) {
         MMSYSERR_NOERROR)
         return;
     long long startedAt = EpochMs();
-    int left = repeats; // repeats < 0: loop up to 5 min
+    int left = repeats;
     while (!AlarmShouldStop(gen)) {
         WAVEHDR header = {};
         header.lpData = (LPSTR)samples.data();
@@ -4571,7 +4410,7 @@ static void PlayBuiltInAlarm(int soundId, int repeats, int gen) {
         waveOutUnprepareHeader(waveOut, &header, sizeof(header));
         if (left > 0 && --left <= 0) break;
         if (left < 0 && EpochMs() - startedAt > 5LL * 60 * 1000) break;
-        AlarmSleep(600, gen); // pause between repeats
+        AlarmSleep(600, gen);
     }
     waveOutClose(waveOut);
 }
@@ -4585,12 +4424,11 @@ static std::wstring MciStatus(const std::wstring& alias,
     if (mciSendStringW(cmd.c_str(), buf, 128, nullptr) != 0) return L"";
     return buf;
 }
-// Custom file through MCI. Returns false when it cannot be opened or
-// played at all, so the caller can fall back to Classic.
+
 static bool PlayCustomAlarm(const std::wstring& path, int repeats,
                             int gen) {
     std::wstring alias = L"StudyTimerAlarm" + std::to_wstring(gen);
-    // path is our own copy (custom-alarm.<ext>), never contains quotes
+
     if (!Mci(L"open \"" + path + L"\" alias " + alias)) return false;
     bool ok = true;
     Mci(L"set " + alias + L" time format milliseconds");
@@ -4599,14 +4437,13 @@ static bool PlayCustomAlarm(const std::wstring& path, int repeats,
     if (!lenText.empty()) {
         try { lengthMs = std::stoll(lenText); } catch (...) { lengthMs = 0; }
     }
-    if (repeats < 0) { // timer loop, same 5-minute cap as built-in
+    if (repeats < 0) {
         long long startedAt = EpochMs();
         long long lastPlayAt = startedAt;
         bool repeatOk = Mci(L"play " + alias + L" repeat");
         while (repeatOk && !AlarmShouldStop(gen) &&
                EpochMs() - startedAt <= 5LL * 60 * 1000) {
-            // some drivers accept "repeat" but still stop at the end:
-            // replay then, so the loop holds either way
+
             if (EpochMs() - lastPlayAt > 300 &&
                 MciStatus(alias, L"mode") == L"stopped") {
                 AlarmSleep(600, gen);
@@ -4618,7 +4455,7 @@ static bool PlayCustomAlarm(const std::wstring& path, int repeats,
         }
         if (!repeatOk && !AlarmShouldStop(gen) &&
             EpochMs() - startedAt <= 5LL * 60 * 1000) {
-            // driver rejected "repeat": loop manually instead
+
             ok = false;
             while (!AlarmShouldStop(gen) &&
                    EpochMs() - startedAt <= 5LL * 60 * 1000) {
@@ -4653,12 +4490,12 @@ static bool PlayCustomAlarm(const std::wstring& path, int repeats,
                     break;
                 if (mode.empty() && lengthMs == 0 && rep == 0 &&
                     EpochMs() - startedAt > 1000) {
-                    ok = false; // no status at all: treat as invalid
+                    ok = false;
                     break;
                 }
                 if (lengthMs > 0 &&
                     EpochMs() - startedAt > lengthMs + 2000)
-                    break; // some drivers never report "stopped"
+                    break;
                 Sleep(50);
             }
             if (rep + 1 < repeats) AlarmSleep(600, gen);
@@ -4680,8 +4517,7 @@ static void AlarmThreadMain(int repeats, int soundId, int gen,
         if (played) {
             g_alarmCustomInvalid = false;
         } else if (!AlarmShouldStop(gen)) {
-            // missing/invalid custom file: gentle note in the modal,
-            // and Classic plays instead so the alarm is never silent
+
             g_alarmCustomInvalid = true;
             if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
             PlayBuiltInAlarm(0, repeats, gen);
@@ -4695,8 +4531,7 @@ static void AlarmThreadMain(int repeats, int soundId, int gen,
     }
 }
 static void StartAlarmSoundFor(int soundId, int repeats, bool preview) {
-    // newest start wins: an older thread sees the generation change
-    // and stops, so previews/alarms never overlap for long
+
     int gen = ++g_alarmGen;
     g_alarmStop = false;
     g_alarmPlaying = true;
@@ -4712,13 +4547,12 @@ static void StartAlarmSoundTimes(int times) {
     StartAlarmSoundFor(g_alarmSound, times, false);
 }
 static void TestAlarmSound(int soundId) {
-    // while the timer alarm is ringing, testing a sound switches the
-    // ringing loop to it instead of silencing the alarm after a preview
+
     if (g_alarmRinging) StartAlarmSoundFor(soundId, -1, false);
     else StartAlarmSoundFor(soundId, 1, true);
 }
 static void StopAlarmSound() {
-    g_alarmStop = true; // stops built-in and custom (both poll this)
+    g_alarmStop = true;
     g_alarmPreview = false;
 }
 static void CloseSoundPicker() {
@@ -4728,7 +4562,7 @@ static void CloseSoundPicker() {
 }
 static void SelectAlarmSound(int soundId, bool play) {
     if (!play && soundId != g_alarmSound && g_alarmPreview.load())
-        StopAlarmSound(); // selection changed: old preview no longer fits
+        StopAlarmSound();
     g_alarmSound = soundId;
     SaveState();
     if (play) TestAlarmSound(soundId);
@@ -4758,15 +4592,15 @@ static void ChooseCustomAlarmFile() {
     ofn.nMaxFile = 4096;
     ofn.lpstrTitle = T(L"Choose alarm sound", L"Escolher som do alarme");
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
-    if (!GetOpenFileNameW(&ofn)) return; // cancelled: nothing changes
+    if (!GetOpenFileNameW(&ofn)) return;
     std::wstring src = file;
     size_t slash = src.find_last_of(L"\\/");
     std::wstring base = slash == std::wstring::npos
                             ? src : src.substr(slash + 1);
     std::wstring ext = AlarmCustomExt(base);
     bool wasRinging = g_alarmRinging;
-    StopAlarmSound(); // release the old copy before replacing it
-    Sleep(150);       // playback threads poll every 40-50 ms
+    StopAlarmSound();
+    Sleep(150);
     bool copied = false;
     if (!ext.empty()) {
         std::wstring dir = StateDir();
@@ -4781,7 +4615,7 @@ static void ChooseCustomAlarmFile() {
                         MOVEFILE_REPLACE_EXISTING |
                             MOVEFILE_WRITE_THROUGH)) {
             copied = true;
-            // drop a previous copy with a different extension
+
             const wchar_t* exts[5] = {L"wav", L"mp3", L"ogg", L"wma",
                                       L"m4a"};
             for (const wchar_t* other : exts)
@@ -4793,9 +4627,9 @@ static void ChooseCustomAlarmFile() {
     }
     if (!copied) {
         g_alarmCustomInvalid = true;
-        g_alarmSound = 4; // note in the modal explains the fallback
+        g_alarmSound = 4;
         SaveState();
-        if (wasRinging) StartAlarmSound(true); // alarm keeps ringing
+        if (wasRinging) StartAlarmSound(true);
         if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
         return;
     }
@@ -4803,16 +4637,13 @@ static void ChooseCustomAlarmFile() {
     g_alarmSound = 4;
     g_alarmCustomInvalid = false;
     SaveState();
-    TestAlarmSound(4); // select it and test it right away
+    TestAlarmSound(4);
     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
-// ---------------------------------------------------------------- acoes ----
 static void RefreshTimer() {
     if (g_running || g_timerRunning || g_pomoRunning || g_alarmRinging) {
-        // stopwatch centiseconds at ~30 fps is plenty; timer/pomodoro
-        // at 10 fps; alarm flash slower still. 15 ms full ticks were
-        // burning CPU for no visible gain.
+
         UINT ms = g_alarmRinging ? 250
                   : g_mode == MODE_STOPWATCH && g_running ? 33 : 100;
         SetTimer(g_hwnd, 1, ms, nullptr);
@@ -4824,9 +4655,7 @@ static void UpdateWindowTitle() {
 static void SetMode(int mode) {
     if (mode != g_mode && g_hwnd && g_memDC && g_memBmp &&
         !IsIconic(g_hwnd)) {
-        // capture current frame; new frame is captured on the next
-        // paint (rendered once), then animation is blits only.
-        // Clicking another mode mid-animation restarts from screen.
+
         CaptureFrame(g_transOldBmp, g_transOldDC, g_memW, g_memH);
         if (g_transNewDC) { DeleteDC(g_transNewDC); g_transNewDC = nullptr; }
         if (g_transNewBmp) { DeleteObject(g_transNewBmp); g_transNewBmp = nullptr; }
@@ -4835,11 +4664,11 @@ static void SetMode(int mode) {
         g_transFromMode = g_mode;
         g_transStartMs = EpochMs();
         if (!g_transTimerRes) { timeBeginPeriod(1); g_transTimerRes = true; }
-        SetTimer(g_hwnd, 2, 16, nullptr); // ~60 fps so na transicao
+        SetTimer(g_hwnd, 2, 16, nullptr);
     }
     g_mode = mode;
     g_markerCopyHover = g_markerCopyPressed = -1;
-    RefreshTimer(); // tick rate follows the visible mode
+    RefreshTimer();
     UpdateWindowTitle();
     SaveState();
     InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -4871,10 +4700,10 @@ static void FinishTimer() {
     InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 static void PomoPhaseEnded() {
-    SessSync(); // credita a fase de foco que terminou
+    SessSync();
     PomoAdvancePhase();
     g_pomoSteadyStart = Clock::now();
-    g_pomoRunning = true; // proxima fase ja conta, sem precisar clicar
+    g_pomoRunning = true;
     if (g_alarmOn) StartAlarmSoundTimes(2);
     if (IsIconic(g_hwnd)) ShowWindow(g_hwnd, SW_RESTORE);
     RefreshTimer();
@@ -5028,8 +4857,8 @@ static void ToggleStartPause() {
 }
 static void AddLap() {
     long long elapsed = ElapsedMs();
-    if (elapsed <= 0) return; // paused marking allowed, even a duplicate
-    // pad old markers (no session stored) so indexes stay aligned
+    if (elapsed <= 0) return;
+
     while (g_lapSessions.size() < g_laps.size())
         g_lapSessions.push_back(L"");
     g_laps.push_back(elapsed);
@@ -5037,7 +4866,7 @@ static void AddLap() {
         g_activeSession >= 0 &&
                 g_activeSession < (int)g_sessions.size()
             ? g_sessions[g_activeSession].name
-            : std::wstring(L"*")); // Free
+            : std::wstring(L"*"));
     g_scrollPx = 0;
     SaveState();
     InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -5107,14 +4936,14 @@ static void ResetAll() {
     SaveState();
     InvalidateRect(g_hwnd, nullptr, FALSE);
 }
-static void CopyTime() { // Ctrl+C: current time of the visible mode
+static void CopyTime() {
     CopyTextToClipboard(FormatFull(
         g_mode == MODE_TIMER ? TimerRemainingMs()
         : g_mode == MODE_POMODORO ? PomoRemainingMs() : ElapsedMs()));
 }
 static void ExportSessionsCsv() {
     if (g_sessions.empty()) return;
-    SessSync(); // credita o trecho ao vivo antes de escrever
+    SessSync();
     static const wchar_t* const kCsvFileName[UI_LANG_COUNT] = {
         L"sessions.csv", L"sessoes.csv", L"sesiones.csv",
         L"sessions.csv", L"sitzungen.csv", L"sessioni.csv",
@@ -5140,13 +4969,12 @@ static void ExportSessionsCsv() {
     if (!GetSaveFileNameW(&ofn)) return;
     std::ofstream f(file, std::ios::binary | std::ios::trunc);
     if (!f) return;
-    f << "\xEF\xBB\xBF"; // BOM para o Excel abrir com acentos certos
+    f << "\xEF\xBB\xBF";
     f << SessSessionsCsv();
 }
 static void UpdateEffectiveScale(int w, int h) {
     if (g_baseScale <= 0 || w <= 0 || h <= 0) return;
-    // content follows the window size smoothly, up and down,
-    // in fullscreen and while dragging the window edges
+
     float logicalW = w / g_baseScale, logicalH = h / g_baseScale;
     float factor = std::min(logicalW / 460.0f, logicalH / 700.0f);
     factor = std::max(0.75f, std::min(factor, 2.0f));
@@ -5172,7 +5000,7 @@ static void ToggleFullscreen() {
                      mi.rcMonitor.bottom - mi.rcMonitor.top,
                      SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     } else {
-        g_fullscreen = false; // WM_SIZE recomputes the scale
+        g_fullscreen = false;
         SetWindowPos(g_hwnd, HWND_NOTOPMOST,
                      g_preFullNormalRect.left, g_preFullNormalRect.top,
                      g_preFullNormalRect.right - g_preFullNormalRect.left,
@@ -5194,8 +5022,8 @@ static void SelectLanguage(int idx) {
     g_lang = idx;
     g_langOpen = false;
     g_langHover = -1;
-    g_hoverBtn = BTN_NONE; // was a menu row id; next move re-hovers
-    SaveState(); // persists lang=en|pt|es|fr|de|it
+    g_hoverBtn = BTN_NONE;
+    SaveState();
     if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 static void DoButton(int id) {
@@ -5266,7 +5094,7 @@ static void DoButton(int id) {
         case BTN_SOUND_CHOOSE: ChooseCustomAlarmFile(); break;
         case BTN_SOUND_ROW0: case BTN_SOUND_ROW1: case BTN_SOUND_ROW2:
         case BTN_SOUND_ROW3: case BTN_SOUND_ROW4:
-            // custom row with no file yet goes straight to the picker
+
             if (id == BTN_SOUND_ROW4 && !AlarmCustomExists())
                 ChooseCustomAlarmFile();
             else
@@ -5274,7 +5102,7 @@ static void DoButton(int id) {
             break;
         case BTN_SOUND_PLAY0: case BTN_SOUND_PLAY1: case BTN_SOUND_PLAY2:
         case BTN_SOUND_PLAY3: case BTN_SOUND_PLAY4:
-            // play selects too: what you hear is what the alarm uses
+
             SelectAlarmSound(id - BTN_SOUND_PLAY0, true);
             break;
         case BTN_MAIN: ToggleStartPause(); break;
@@ -5309,7 +5137,6 @@ static void DoButton(int id) {
     }
 }
 
-// ------------------------------------------------------------- janela ------
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_ERASEBKGND:
@@ -5318,14 +5145,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             Paint(hwnd);
             return 0;
         case WM_TIMER:
-            if (wp == 4) { // marker copied check flash (~1 s)
+            if (wp == 4) {
                 KillTimer(hwnd, 4);
                 if (EpochMs() >= g_markerCopiedUntilMs)
                     g_markerCopiedIdx = -1;
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
-            if (wp == 3) { // crescimento dos botoes no hover (~150 ms)
+            if (wp == 3) {
                 long long now = EpochMs();
                 float dt = g_hoverLastMs ? (float)(now - g_hoverLastMs) : 16.0f;
                 g_hoverLastMs = now;
@@ -5348,7 +5175,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         timeEndPeriod(1); g_hoverTimerRes = false;
                     }
                 }
-                // repaint only the main button row, not the whole scene
+
                 RECT rc; GetClientRect(hwnd, &rc);
                 Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
                 RectF row = L.lapBtn;
@@ -5362,7 +5189,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 InvalidateRect(hwnd, &dirty, FALSE);
                 return 0;
             }
-            if (wp == 2) { // animacao de transicao entre modos
+            if (wp == 2) {
                 if (TransEase() >= 1.0f) TransCleanup();
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
@@ -5380,13 +5207,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                       : g_mode == MODE_POMODORO ? g_pomoRunning
                                                                : g_running;
                 if (currentRunning) {
-                    // redesenha so a area do anel/tempo: leve e sem vazamento
+
                     RECT rc; GetClientRect(hwnd, &rc);
                     Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
                     RECT dirty = {(LONG)L.ring.X - 4, (LONG)L.ring.Y - 4,
                                   (LONG)L.ring.GetRight() + 4, (LONG)L.ring.GetBottom() + 4};
                     InvalidateRect(hwnd, &dirty, FALSE);
-                    // Reset undims once the stopwatch passes 0.01s
+
                     if (g_mode == MODE_STOPWATCH && ElapsedMs() < 100) {
                         RECT rb = {(LONG)L.resetBtn.X - 4,
                                    (LONG)L.resetBtn.Y - 4,
@@ -5433,7 +5260,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 int kind, idx;
                 SessHit(L, g_scale, x, y, kind, idx);
                 int winHit = HitButton(L, x, y);
-                // chart segment tooltip follows the mouse
+
                 bool tipChanged = g_sessUi == SESS_RANKING &&
                                   SessChartTipUpdate(g_scale, x, y,
                                                      false);
@@ -5528,12 +5355,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 SessHit(L, g_scale, x, y, kind, idx);
                 if (g_sessUi == SESS_INFO && kind == 0 &&
                     !Inside(SessCardRect(400, 392, g_scale), x, y))
-                    kind = 12; // clique fora volta
+                    kind = 12;
                 if (g_sessUi == SESS_RANKING && kind == 0)
-                    // click also shows/pins the segment tooltip;
-                    // a click elsewhere in the card dismisses it.
-                    // Control clicks (kind != 0) clear it in
-                    // SessHandleClick.
+
                     SessChartTipUpdate(g_scale, x, y, true);
                 SessHandleClick(kind, idx);
                 SetFocus(hwnd);
@@ -5556,12 +5380,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_langOpen && !g_helpOpen && !g_pomoInfoOpen &&
                 !g_soundOpen) {
                 int item = LangMenuHit(L, g_scale, x, y);
-                if (item >= 0) { // select + persist + close
+                if (item >= 0) {
                     SelectLanguage(item);
                     SetFocus(hwnd);
                     return 0;
                 }
-                if (Inside(L.langBtn, x, y)) { // toggle closed
+                if (Inside(L.langBtn, x, y)) {
                     g_langOpen = false;
                     g_langHover = -1;
                     InvalidateRect(hwnd, nullptr, FALSE);
@@ -5569,12 +5393,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     return 0;
                 }
                 if (Inside(LangMenuRect(L, g_scale), x, y)) {
-                    SetFocus(hwnd); // menu padding: keep it open
+                    SetFocus(hwnd);
                     return 0;
                 }
-                // click outside closes; window controls still work,
-                // content clicks are swallowed (like the session
-                // dropdown) so dismissing never starts the timer
+
                 g_langOpen = false;
                 g_langHover = -1;
                 int winHit = HitButton(L, x, y);
@@ -5625,7 +5447,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             float x = (float)GET_X_LPARAM(lp), y = (float)GET_Y_LPARAM(lp);
             RECT rc; GetClientRect(hwnd, &rc);
             Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
-            if (g_langOpen) { // 2nd click of a double-click on EN v
+            if (g_langOpen) {
                 bool ring = Inside(L.ring, x, y) &&
                             !Inside(LangMenuRect(L, g_scale), x, y);
                 g_langOpen = false;
@@ -5705,7 +5527,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             g_scrollPx -= delta / 120.0f * 48.0f * g_scale;
             if (g_scrollPx < 0) g_scrollPx = 0;
-            g_markerCopyHover = -1; // rows moved under the cursor
+            g_markerCopyHover = -1;
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
@@ -5774,7 +5596,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     return 0;
                 }
             }
-            if (lp & (1 << 30)) return 0; // ignora repeticao da tecla
+            if (lp & (1 << 30)) return 0;
             if (g_soundOpen) {
                 if (wp == VK_ESCAPE) {
                     CloseSoundPicker();
@@ -5865,10 +5687,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_NCCALCSIZE:
-            // sem moldura: area cliente ocupa a janela inteira (o
-            // WS_THICKFRAME existe so para o loop de resize funcionar)
+
             if (wp) {
-                if (IsZoomed(hwnd)) { // maximizado respeita a area de trabalho
+                if (IsZoomed(hwnd)) {
                     NCCALCSIZE_PARAMS* p = (NCCALCSIZE_PARAMS*)lp;
                     int fx = GetSystemMetrics(SM_CXFRAME) +
                              GetSystemMetrics(SM_CXPADDEDBORDER);
@@ -5881,19 +5702,19 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             break;
         case WM_NCACTIVATE:
-            return TRUE; // nao redesenha moldura ao ativar/desativar
+            return TRUE;
         case WM_NCHITTEST: {
             if (g_fullscreen) return HTCLIENT;
             POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             ScreenToClient(hwnd, &pt);
             RECT rc; GetClientRect(hwnd, &rc);
-            // 1) botoes da barra primeiro (ficam perto da borda)
+
             if (pt.y < 48 * g_scale) {
                 Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
                 if (HitButton(L, (float)pt.x, (float)pt.y) != BTN_NONE)
                     return HTCLIENT;
             }
-            // 2) zonas de resize nas bordas/cantos (~10px)
+
             if (!IsZoomed(hwnd)) {
                 int edge = (int)(10 * g_baseScale);
                 bool left = pt.x < edge, right = pt.x >= rc.right - edge;
@@ -5907,12 +5728,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (top) return HTTOP;
                 if (bottom) return HTBOTTOM;
             }
-            // 3) arrasta pela barra de titulo
+
             if (pt.y < 48 * g_scale) return HTCAPTION;
             return HTCLIENT;
         }
         case WM_NCLBUTTONDBLCLK:
-            ToggleFullscreen(); // duplo clique na barra alterna tela cheia
+            ToggleFullscreen();
             return 0;
         case WM_GETMINMAXINFO: {
             MINMAXINFO* mmi = (MINMAXINFO*)lp;
@@ -5922,7 +5743,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_SIZE:
             UpdateEffectiveScale(LOWORD(lp), HIWORD(lp));
-            SessChartTipClear(); // segment geometry moved
+            SessChartTipClear();
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         case WM_EXITSIZEMOVE:
@@ -5962,7 +5783,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
-    // instancia unica: abrir de novo so traz a janela para frente
+
     HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\StudyTimerFelipeMutex");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         HWND existing = FindWindowW(L"StudyTimerFelipeClass", nullptr);
@@ -5973,8 +5794,6 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
         return 0;
     }
 
-    // Opens directly: LoadState already restored the last session
-    // silently (g_activeSession); no session modal on startup.
     LoadState();
 
     GdiplusStartupInput gdiInput;
@@ -5991,7 +5810,6 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
     wc.lpszClassName = L"StudyTimerFelipeClass";
     RegisterClassW(&wc);
 
-    // DPI inicial (monitor principal)
     {
         HDC dc = GetDC(nullptr);
         g_scale = GetDeviceCaps(dc, LOGPIXELSX) / 96.0f;
@@ -6004,9 +5822,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
                  GetSystemMetrics(SM_CYSCREEN)};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     int workW = work.right - work.left, workH = work.bottom - work.top;
-    // Windowed by default, like Steam/Discord/Spotify: large horizontal
-    // margin (75% of work width, capped at 1100 logical px for ultrawide)
-    // and medium vertical margin (85% of work height, capped at 920).
+
     int winW = std::min((int)(workW * 0.75f), (int)(1100 * g_scale));
     int winH = std::min((int)(workH * 0.85f), (int)(920 * g_scale));
     winW = std::max(winW, std::min((int)(380 * g_scale), workW));
@@ -6035,15 +5851,12 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
                              nullptr, nullptr, hInst, nullptr);
     if (!g_hwnd) return 1;
 
-    // cantos arredondados no Windows 11 (ignorado em versoes antigas)
     {
-        int corner = 2; // DWMWCP_ROUND
-        DwmSetWindowAttribute(g_hwnd, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/,
+        int corner = 2;
+        DwmSetWindowAttribute(g_hwnd, 33  ,
                               &corner, sizeof(corner));
     }
 
-    // Opens windowed (saved rect if any, else the centered default
-    // above); never auto-maximizes. Maximize/restore/fullscreen unchanged.
     ShowWindow(g_hwnd, SW_SHOWNORMAL);
     UpdateWindow(g_hwnd);
     SetFocus(g_hwnd);

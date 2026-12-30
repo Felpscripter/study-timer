@@ -1,8 +1,3 @@
-// Study Timer - cross-platform (Qt 6 Widgets), version 1.9.1
-// Stopwatch + countdown timer + Pomodoro by Luiz Felipe Ribeiro (@Felpscripter).
-// Minimalist monochrome design, light/dark themes, six languages
-// (English, Portuguese, Spanish, French, German, Italian).
-// State is saved on disk so closing the app never loses time, laps or theme.
 #include <QApplication>
 #include <QClipboard>
 #include <QDateTime>
@@ -83,9 +78,6 @@ static Palette GetPalette(bool dark) {
     return p;
 }
 
-// Original alarm melodies, synthesized in code (sine harmonics + bell
-// envelope). No audio files, no third-party sounds: 100% original.
-// soundId: 0 Classic, 1 Dawn, 2 Playful, 3 Calm (4 = custom file).
 static QByteArray BuildAlarmWav(int soundId) {
     struct Note { double freq; double seconds; };
     struct Melody {
@@ -96,15 +88,15 @@ static QByteArray BuildAlarmWav(int soundId) {
         {659.25, 0.16}, {783.99, 0.16}, {987.77, 0.34}, {880.00, 0.16},
         {783.99, 0.16}, {659.25, 0.46}, {587.33, 0.16}, {659.25, 0.72},
     };
-    static const Note dawn[] = { // softer, slower decay
+    static const Note dawn[] = {
         {523.25, 0.18}, {659.25, 0.18}, {783.99, 0.18}, {1046.50, 0.50},
         {783.99, 0.18}, {659.25, 0.18}, {1046.50, 0.65},
     };
-    static const Note playful[] = { // marimba-like, sharper decay
+    static const Note playful[] = {
         {440.00, 0.12}, {523.25, 0.12}, {659.25, 0.12}, {880.00, 0.20},
         {783.99, 0.12}, {659.25, 0.12}, {587.33, 0.12}, {659.25, 0.38},
     };
-    static const Note calm[] = { // soft and slow
+    static const Note calm[] = {
         {329.63, 0.40}, {493.88, 0.40}, {659.25, 0.60}, {587.33, 0.40},
         {493.88, 0.85},
     };
@@ -133,7 +125,7 @@ static QByteArray BuildAlarmWav(int soundId) {
         }
         samples.insert(samples.end(), int(mel.gap * sampleRate), 0);
     }
-    // short pause baked in, so looping repeats with breathing room
+
     samples.insert(samples.end(), int(mel.tail * sampleRate), 0);
 
     QByteArray wav;
@@ -169,8 +161,8 @@ enum PomoPhase { PHASE_FOCUS = 0, PHASE_BREAK = 1, PHASE_LONG_BREAK = 2 };
 struct Session {
     QString name;
     qint64 totalMs = 0;
-    qint64 starts = 0; // user Start presses while this session was active
-    QMap<QString, qint64> days; // "yyyy-MM-dd" -> ms, kept forever
+    qint64 starts = 0;
+    QMap<QString, qint64> days;
 };
 enum SessUi { SESS_NONE = 0, SESS_DROPDOWN, SESS_EDIT,
               SESS_DELETE, SESS_INFO, SESS_RANKING };
@@ -181,7 +173,7 @@ struct Layout {
     QRectF themeBtn, minBtn, maxBtn, closeBtn, helpBtn, langBtn, githubLink;
     QRectF modeSeg, modeSwBtn, modeTimerBtn, modePomoBtn, ring;
     QRectF lapBtn, resetBtn, mainBtn, restartBtn, skipBtn;
-    QRectF chipA, chipB; // Alarm/Sound chips (timer/pomodoro only)
+    QRectF chipA, chipB;
     QRectF lapsCard, clearLapsBtn, fieldRect[3], pomoFieldRect[2];
     QRectF soundCard, soundCloseBtn, soundAlarmRow, soundChooseBtn;
     QRectF soundRow[5], soundPlay[5], soundNoteRect;
@@ -204,8 +196,7 @@ public:
 #else
         m_dark = QGuiApplication::palette().color(QPalette::Window).lightness() < 128;
 #endif
-        // system language: pt/es/fr/de/it, anything else English;
-        // a saved lang= choice (loadState) overrides this
+
         switch (QLocale::system().language()) {
             case QLocale::Portuguese: m_lang = 1; break;
             case QLocale::Spanish: m_lang = 2; break;
@@ -220,11 +211,9 @@ public:
                               ? QGuiApplication::primaryScreen()->availableGeometry()
                               : QRect(0, 0, 1280, 800);
             if (m_hasSavedSize) {
-                resize(m_savedSize); // respect the user's own size
+                resize(m_savedSize);
             } else {
-                // Windowed by default, like Steam/Discord/Spotify: large
-                // horizontal margin (75% of work width, capped 1100 for
-                // ultrawide), medium vertical (85%, capped 920).
+
                 int w = qMin(qRound(avail.width() * 0.75), 1100);
                 int h = qMin(qRound(avail.height() * 0.85), 920);
                 w = qBound(qMin(380, avail.width()), w, avail.width());
@@ -233,7 +222,7 @@ public:
             }
             move(avail.center() - QPoint(width() / 2, height() / 2));
         }
-        if (demo) {  // screenshot mode: dark, English, populated
+        if (demo) {
             m_dark = true; m_lang = 0; m_helpOpen = false;
             m_accumMs = 754321; m_running = false;
             m_laps = {61230, 121450, 179980, 243210};
@@ -246,7 +235,7 @@ public:
             m_pomoPhase = PHASE_FOCUS; m_pomoCycle = 2;
             m_pomoRemainingMs = (18LL * 60 + 24) * 1000;
             m_pomoRunning = false;
-            // demo sessions for screenshots: 5h Matemática, 0h Biologia
+
             m_sessions.clear();
             Session math; math.name = QString::fromUtf8("Matemática");
             math.totalMs = 5LL * 3600 * 1000;
@@ -262,11 +251,9 @@ public:
             m_alarmCustomFile.clear(); m_alarmCustomName.clear();
             m_soundOpen = false; m_soundNote.clear();
         }
-        // No startup modal: the app opens directly with the last
-        // session restored by loadState() (Free if none was active).
 
         m_transTimer = new QTimer(this);
-        m_transTimer->setInterval(16); // ~60 fps, transition only
+        m_transTimer->setInterval(16);
         connect(m_transTimer, &QTimer::timeout, this, [this] {
             if (transEase() >= 1) {
                 m_transTimer->stop();
@@ -278,12 +265,12 @@ public:
         });
 
         m_hoverTimer = new QTimer(this);
-        m_hoverTimer->setInterval(16); // ~60 fps while animating
+        m_hoverTimer->setInterval(16);
         connect(m_hoverTimer, &QTimer::timeout, this, [this] {
             qint64 now = EpochMs();
             qreal dt = m_hoverLastMs ? qreal(now - m_hoverLastMs) : 16;
             m_hoverLastMs = now;
-            qreal rate = 1 - std::exp(-dt / 45.0); // ~150 ms ease-out
+            qreal rate = 1 - std::exp(-dt / 45.0);
             bool busy = false;
             for (int id : {BTN_LAP, BTN_MAIN, BTN_RESTART, BTN_SKIP,
                            BTN_RESET}) {
@@ -317,7 +304,7 @@ public:
         m_alarmLimit = new QTimer(this);
         m_alarmLimit->setSingleShot(true);
         connect(m_alarmLimit, &QTimer::timeout, this, [this] {
-            stopAlarmSound();  // looping alarm stops after 5 min
+            stopAlarmSound();
         });
 
         if (m_timerExpiredWhileClosed && !demo)
@@ -325,21 +312,21 @@ public:
     }
 
     void setDemoMode(int mode) { m_mode = mode; update(); }
-    void setDemoHover() { // frozen full hover-grow for checks
+    void setDemoHover() {
         m_hover = BTN_MAIN;
         m_btnAmt[BTN_MAIN] = 1;
         update();
     }
-    void setDemoTransition() { // frozen mid-transition frame for checks
+    void setDemoTransition() {
         m_transOld = grab();
         m_mode = MODE_TIMER;
         m_transFrom = -1;
-        m_transNew = grab(); // plain new frame, no crossfade baked in
+        m_transNew = grab();
         m_transFrom = MODE_STOPWATCH;
         m_transFrozen = 0.5;
         update();
     }
-    double benchPaint() { // dev check: ms per ring-tick repaint, large
+    double benchPaint() {
         resize(1600, 1000);
         show();
         QCoreApplication::processEvents();
@@ -357,7 +344,7 @@ public:
               ringMs, fullMs);
         return ringMs;
     }
-    double benchTransition() { // dev check: ms per transition frame
+    double benchTransition() {
         setDemoTransition();
         const int frames = 60;
         QElapsedTimer t;
@@ -379,12 +366,12 @@ public:
         m_sessReturnUi = SESS_NONE; m_sessUi = SESS_INFO; update();
     }
     void setDemoPt() { m_lang = 1; update(); }
-    // screenshot checks: 0=en 1=pt 2=es 3=fr 4=de 5=it
+
     void setDemoLang(int lang) {
         m_lang = std::clamp(lang, 0, 5); update();
     }
     void setDemoLangMenu() { m_langMenu = true; update(); }
-    void setDemoLongSession() { // long PT name: pill must ellipsize
+    void setDemoLongSession() {
         m_lang = 1;
         if (m_sessions.empty()) m_sessions.push_back(Session());
         m_sessions[0].name =
@@ -393,7 +380,7 @@ public:
         m_sessUi = SESS_NONE;
         update();
     }
-    void setDemoRankingExport() { // ranking Export dropdown open
+    void setDemoRankingExport() {
         setDemoRanking();
         m_exportMenu = true;
         update();
@@ -403,7 +390,7 @@ public:
         m_mode = MODE_TIMER; m_soundOpen = true; update();
     }
     void setDemoRanking() {
-        // 3 ranked sessions + a seeded week for the chart screenshot.
+
         auto day = [](int ago) {
             return QDate::currentDate().addDays(-ago).toString(Qt::ISODate);
         };
@@ -434,14 +421,13 @@ public:
         update();
     }
     void setDemoRankingPeriod(int period) {
-        // ranking screenshot in a longer period: seed a deterministic
-        // year of history behind the seeded week (demo only)
+
         setDemoRanking();
         m_chartPeriod = std::clamp(period, 0, 3);
         for (size_t i = 0; i < m_sessions.size(); ++i) {
             Session& se = m_sessions[i];
             for (int ago = 7; ago < 365; ++ago) {
-                if ((ago + int(i) * 3) % 5 == 0) continue; // rest days
+                if ((ago + int(i) * 3) % 5 == 0) continue;
                 int v = (ago * 37 + int(i) * 53) % 90;
                 double recent = double(365 - ago) / 365.0;
                 qint64 minutes = qint64((25 + v) * (0.35 + 0.65 * recent))
@@ -455,15 +441,15 @@ public:
         }
         update();
     }
-    void setDemoRankingTip() { // ranking + chart tooltip forced
+    void setDemoRankingTip() {
         setDemoRanking();
-        m_chartTipBucket = 6;  // today (rightmost bar)
-        m_chartTipSession = 2; // Português (purple top segment)
-        m_chartTipPos = QPointF(-1, -1); // anchor to the segment
+        m_chartTipBucket = 6;
+        m_chartTipSession = 2;
+        m_chartTipPos = QPointF(-1, -1);
         m_chartTipPinned = true;
         update();
     }
-    void setDemoRankingMany() { // 10 sessions: scroll + wide list
+    void setDemoRankingMany() {
         static const char* kNames[] = {
             "Matemática", "Biologia", "Português", "História",
             "Geografia", "Física", "Química", "Inglês",
@@ -496,7 +482,7 @@ public:
         m_sessUi = SESS_RANKING;
         update();
     }
-    // dev check (--test-sessions): sessions + active + legacy ask flag
+
     void printSessions() const {
         for (const Session& se : m_sessions)
             qInfo("session %s total=%lld today=%lld starts=%lld "
@@ -511,15 +497,14 @@ public:
                   (long long)m_laps[i],
                   qPrintable(markerSessionLabel(int(i))));
     }
-    // dev check: counting / switching / free / pomodoro-break logic,
-    // starts counter, h/m/s formatting, no day pruning, old-format parse
+
     void testSessionsSetup() {
         int failures = 0;
         auto check = [&failures](bool ok, const char* what) {
             qInfo("check %s: %s", what, ok ? "PASS" : "FAIL");
             if (!ok) ++failures;
         };
-        // h/m/s formatting always shows all three units
+
         check(sessFormatMs(0) == QStringLiteral("0h 00m 00s"),
               "format zero");
         check(sessFormatMs(5LL * 3600 * 1000) ==
@@ -528,7 +513,7 @@ public:
         check(sessFormatMs((12LL * 60 + 34) * 1000) ==
                   QStringLiteral("0h 12m 34s"),
               "format 12m34s");
-        // old v1.7.0 line (no starts field) parses with starts = 0
+
         Session oldSe;
         check(sessParseLine(
                   QStringLiteral("Biologia|123000|2020-01-02:60000,"
@@ -542,7 +527,7 @@ public:
         check(sessParseLine(QStringLiteral("Biologia|0|"), oldEmpty) &&
                   oldEmpty.starts == 0 && oldEmpty.days.isEmpty(),
               "old-format empty days parses");
-        // new line round-trips starts
+
         Session newSe;
         check(sessParseLine(
                   QStringLiteral("Matem%C3%A1tica|18000000|7|"
@@ -551,7 +536,7 @@ public:
                   newSe.starts == 7 && newSe.totalMs == 18000000 &&
                   newSe.days.size() == 1,
               "new-format line parses");
-        // no pruning: 500 seeded old days all survive a credit
+
         {
             Session many;
             many.name = QStringLiteral("ManyDays");
@@ -566,8 +551,7 @@ public:
                           QStringLiteral("2020-01-01")),
                   "no pruning of old days");
         }
-        // weekly chart aggregation: last 7 days only, today rightmost,
-        // stacked segments per session; CSV daily rows + totals.
+
         {
             Session wa; wa.name = QString::fromUtf8("Matemática; avançada");
             wa.starts = 3; wa.totalMs = (3LL * 3600 + 30 * 60) * 1000;
@@ -580,7 +564,7 @@ public:
             wa.days[key(0)] = 2LL * 3600 * 1000;
             wa.days[key(1)] = 3600LL * 1000;
             wa.days[key(6)] = 30LL * 60 * 1000;
-            wa.days[key(7)] = 9LL * 3600 * 1000; // outside chart window
+            wa.days[key(7)] = 9LL * 3600 * 1000;
             wb.days[key(0)] = 30LL * 60 * 1000;
             wb.days[key(3)] = 45LL * 60 * 1000;
             m_sessions = {wa, wb};
@@ -631,8 +615,7 @@ public:
                           QStringLiteral("\nGesamt;Biologia;")),
                   "sessions CSV header DE");
             m_lang = 1;
-            // chart period aggregation: 30d daily, 3m weekly (13),
-            // 1y monthly (12); a 400-day-old entry is outside all
+
             m_sessions[1].days[key(400)] = 5LL * 3600 * 1000;
             auto bucketTotal = [](const std::vector<qint64>& segs) {
                 qint64 t = 0;
@@ -702,84 +685,84 @@ public:
         m_sessions = {a, b};
         selectSession(0);
         m_running = true; sessSync();
-        m_sessLastMs -= 5LL * 3600 * 1000; sessSync(); // 5h stopwatch
+        m_sessLastMs -= 5LL * 3600 * 1000; sessSync();
         m_running = false; sessSync();
         selectSession(1);
         m_timerRunning = true; sessSync();
-        m_sessLastMs -= 30LL * 60 * 1000; sessSync(); // 30m timer -> Bio
+        m_sessLastMs -= 30LL * 60 * 1000; sessSync();
         m_timerRunning = false; sessSync();
-        selectSession(-1); // Free counts nothing
+        selectSession(-1);
         m_running = true; sessSync();
         m_sessLastMs -= 3600LL * 1000; sessSync();
         m_running = false; sessSync();
         selectSession(0);
         m_pomoPhase = PHASE_FOCUS; m_pomoRunning = true; sessSync();
-        m_sessLastMs -= 25LL * 60 * 1000; sessSync(); // focus counts
+        m_sessLastMs -= 25LL * 60 * 1000; sessSync();
         m_pomoPhase = PHASE_BREAK; sessSync();
-        m_sessLastMs -= 5LL * 60 * 1000; sessSync(); // break does not
+        m_sessLastMs -= 5LL * 60 * 1000; sessSync();
         m_pomoRunning = false; sessSync();
         check(m_sessions[0].starts == 0 && m_sessions[1].starts == 0,
               "manual counting does not count as user start");
-        // user Start presses increment only the active session
+
         m_mode = MODE_STOPWATCH;
         m_pomoPhase = PHASE_FOCUS;
-        toggleStartPause(); // start
+        toggleStartPause();
         check(m_sessions[0].starts == 1, "stopwatch start increments");
-        toggleStartPause(); // pause: no increment
+        toggleStartPause();
         check(m_sessions[0].starts == 1, "pause does not increment");
-        toggleStartPause(); // resume: increments
+        toggleStartPause();
         check(m_sessions[0].starts == 2, "resume increments");
-        toggleStartPause(); // pause
+        toggleStartPause();
         m_mode = MODE_TIMER;
         m_timerDurationMs = m_timerRemainingMs = 25LL * 60 * 1000;
         m_timerFinished = false;
-        toggleStartPause(); // timer start
+        toggleStartPause();
         check(m_sessions[0].starts == 3, "timer start increments");
-        toggleStartPause(); // pause
+        toggleStartPause();
         m_mode = MODE_POMODORO;
         m_pomoRemainingMs = pomoPhaseDurationMs();
-        toggleStartPause(); // pomodoro start
+        toggleStartPause();
         check(m_sessions[0].starts == 4, "pomodoro start increments");
-        pomoSkip(); // user skip while running: no increment
+        pomoSkip();
         check(m_sessions[0].starts == 4, "skip does not increment");
-        // auto phase change path does not go through toggleStartPause
+
         pomoAdvancePhase();
         check(m_sessions[0].starts == 4,
               "auto phase change does not increment");
         m_pomoRunning = false; sessSync();
-        // Free mode starts count nowhere
+
         selectSession(-1);
         m_mode = MODE_STOPWATCH;
         toggleStartPause();
         toggleStartPause();
         check(m_sessions[0].starts == 4 && m_sessions[1].starts == 0,
               "free start counts nowhere");
-        // restart / reset / lap / clear laps never touch session time
+
         selectSession(0);
         qint64 startsBefore = m_sessions[0].starts;
-        restart(); // starts the clock, but is not a Start press
+        restart();
         check(m_sessions[0].starts == startsBefore,
               "restart does not increment starts");
         addLap();
-        m_laps.clear(); m_lapSessions.clear(); // clear laps
+        m_laps.clear(); m_lapSessions.clear();
         m_running = false; sessSync();
         qint64 totalBefore = m_sessions[0].totalMs;
         resetAll();
         check(m_sessions[0].totalMs == totalBefore &&
                   m_sessions[0].starts == startsBefore,
               "reset/lap/clear never clear session time");
-        // markers record the session active at mark time
+
         m_laps.clear(); m_lapSessions.clear();
         m_running = false; m_accumMs = 60000;
-        selectSession(1); addLap();          // Biologia
-        selectSession(0); m_accumMs = 120000; addLap(); // Matemática
-        selectSession(-1); m_accumMs = 180000; addLap(); // Free
+        selectSession(1); addLap();
+        selectSession(0); m_accumMs = 120000; addLap();
+        selectSession(-1); m_accumMs = 180000; addLap();
         check(markerSessionLabel(0) == QStringLiteral("Biologia") &&
                   markerSessionLabel(1) ==
                       QString::fromUtf8("Matemática") &&
                   markerSessionLabel(2) == QStringLiteral("Free"),
               "marker records session at mark time");
-        // old markers (no stored session) stay blank, indexes align
+
         m_laps = {1000}; m_lapSessions.clear();
         selectSession(0); m_accumMs = 2000; addLap();
         check(markerSessionLabel(0).isEmpty() &&
@@ -808,9 +791,8 @@ protected:
         update();
     }
 
-    // ------------------------------------------------------------- layout --
     qreal scale() const {
-        // content follows the window size smoothly, up and down
+
         qreal f = std::min(width() / 460.0, height() / 700.0);
         return std::max(0.75, std::min(f, 2.0));
     }
@@ -819,21 +801,17 @@ protected:
         Layout L;
         L.pad = 24 * s; L.titleH = 48 * s;
         qreal btnY = 10 * s, btnH = 28 * s;
-        // order from the right: close, maximize, minimize
+
         L.closeBtn = QRectF(w - 12 * s - 32 * s, btnY, 32 * s, btnH);
         L.maxBtn  = QRectF(L.closeBtn.x() - 4 * s - 32 * s, btnY, 32 * s, btnH);
         L.minBtn   = QRectF(L.maxBtn.x() - 4 * s - 32 * s, btnY, 32 * s, btnH);
         L.themeBtn = QRectF(L.minBtn.x() - 8 * s - 44 * s, btnY, 44 * s, btnH);
         L.helpBtn  = QRectF(L.themeBtn.x() - 4 * s - 54 * s, btnY, 54 * s, btnH);
-        // code + chevron (EN/PT/ES/FR/DE/IT dropdown)
+
         L.langBtn  = QRectF(L.helpBtn.x() - 4 * s - 58 * s, btnY, 58 * s, btnH);
 
-        // taller than the design aspect: center the content group,
-        // the card below absorbs the other half of the extra height
         qreal extraY = std::max(0.0, (h - 700 * s) / 2);
-        // session pill + "?" + ranking button, centered as a group
-        // above modes. Pill hugs icon chip + small label + divider
-        // + name + chevron zone, capped for long names.
+
         QString pillLabel = T("Study session:", "Sessão de estudo:");
         while (pillLabel.endsWith(':') || pillLabel.endsWith(' '))
             pillLabel.chop(1);
@@ -880,11 +858,9 @@ protected:
             L.mainBtn = QRectF(x + sideW + gap, btnsY, mainW, bh);
             L.restartBtn = QRectF(L.mainBtn.right() + gap, btnsY, sideW, bh);
             L.skipBtn = QRectF(L.restartBtn.right() + gap, btnsY, sideW, bh);
-            L.resetBtn = QRectF(); // lapBtn is Reset here
+            L.resetBtn = QRectF();
         } else if (m_mode == MODE_STOPWATCH) {
-            // Mark | Reset | Start | Restart in one row (Reset used
-            // to be a small chip below Start). Widths fit the 380px
-            // min window (scale 0.8) with PT labels.
+
             qreal markW = 78 * s, resetW = 78 * s, mainW = 132 * s,
                   restartW = 92 * s, gap = 8 * s;
             qreal totalW = markW + resetW + mainW + restartW + gap * 3;
@@ -901,12 +877,9 @@ protected:
             L.mainBtn = QRectF(x + sideW + gap, btnsY, mainW, bh);
             L.restartBtn = QRectF(x + sideW + gap + mainW + gap, btnsY, sideW, bh);
             L.skipBtn = QRectF();
-            L.resetBtn = QRectF(); // lapBtn is Reset here
+            L.resetBtn = QRectF();
         }
 
-        // secondary chips, centered: timer+pomodoro Alarm/Sound
-        // (Export lives in the ranking modal; stopwatch Reset is in
-        // the main row). Ctrl+C copies the current time.
         qreal linksY = btnsY + bh + 8 * s, linkH = 28 * s, linkGap = 8 * s;
         if (m_mode == MODE_STOPWATCH) {
             L.chipA = L.chipB = QRectF();
@@ -917,14 +890,13 @@ protected:
             L.chipB = QRectF(L.chipA.right() + linkGap, linksY, 96 * s, linkH);
         }
 
-        // no chip row on stopwatch: markers card moves up
         qreal cardTop = m_mode == MODE_STOPWATCH ? btnsY + bh + 10 * s
                                                  : linksY + linkH + 10 * s;
         qreal cardBottom = h - 48 * s;
         qreal cardW = std::min(w - L.pad * 2, 612 * s);
         L.lapsCard = QRectF((w - cardW) / 2, cardTop, cardW,
                             std::max(cardBottom - cardTop, 60 * s));
-        // laps header: clear (trash) icon at the right edge
+
         L.clearLapsBtn = QRectF(L.lapsCard.right() - 44 * s, cardTop + 10 * s,
                                 28 * s, 28 * s);
         L.githubLink = QRectF(w - L.pad - 112 * s, h - 34 * s, 112 * s, 24 * s);
@@ -938,8 +910,7 @@ protected:
         for (int i = 0; i < 2; ++i)
             L.pomoFieldRect[i] = QRectF(pfx + i * (fieldW + 28 * s), fy - 14 * s,
                                         fieldW, fieldH);
-        // compact "?" chip (same style as the session "?"), centered
-        // under the fields; opens the Pomodoro explanation modal
+
         L.pomoInfoLink = QRectF((w - 30 * s) / 2,
                                 L.pomoFieldRect[0].bottom() + 32 * s,
                                 30 * s, 30 * s);
@@ -949,8 +920,6 @@ protected:
         L.pomoInfoCloseBtn = QRectF(L.pomoInfoCard.right() - 44 * s,
                                     L.pomoInfoCard.y() + 10 * s, 34 * s, 30 * s);
 
-        // Help is a wide modal (the app lives windowed/fullscreen):
-        // up to ~880 logical px, two columns when it fits.
         qreal hs = std::min(s, qreal(1.25));
         qreal helpW = std::min(880 * hs, w * 0.90);
         qreal helpH = std::min(680 * hs, h * 0.92);
@@ -958,7 +927,6 @@ protected:
         L.helpCloseBtn = QRectF(L.helpCard.right() - 44 * s, L.helpCard.y() + 10 * s,
                                 34 * s, 30 * s);
 
-        // sound modal: compact and scale-capped
         {
             qreal cs = std::min(s, qreal(1.15));
             qreal noteH = soundNoteVisible() ? 30 * cs : 0;
@@ -991,7 +959,7 @@ protected:
     int hitButton(const Layout& L, const QPointF& p) const {
         auto in = [&](const QRectF& r) { return r.contains(p); };
         if (m_sessUi != SESS_NONE) {
-            // session UI handles its own hits; window buttons still work
+
             if (in(L.closeBtn)) return BTN_CLOSE;
             if (in(L.maxBtn)) return BTN_MAX;
             if (in(L.minBtn)) return BTN_MIN;
@@ -1017,9 +985,7 @@ protected:
             return BTN_NONE;
         }
         if (m_langMenu) {
-            // dropdown swallows hits: options + its own button only,
-            // nothing underneath (and no modal can be open with it:
-            // opening one closes the menu, see doButton/setMode)
+
             for (int i = 0; i < 6; ++i)
                 if (in(langOptionRect(L, scale(), i)))
                     return BTN_LANG_ROW0 + i;
@@ -1062,7 +1028,7 @@ protected:
     }
     bool buttonEnabled(int id) const {
         switch (id) {
-            case BTN_LAP: return elapsedMs() > 0; // running or paused
+            case BTN_LAP: return elapsedMs() > 0;
             case BTN_RESET:
                 if (m_mode == MODE_POMODORO)
                     return m_pomoRunning || m_pomoPhase != PHASE_FOCUS ||
@@ -1071,9 +1037,9 @@ protected:
                 if (m_mode == MODE_TIMER)
                     return m_alarmRinging || m_timerFinished ||
                            timerRemainingMs() != m_timerDurationMs;
-                // stopwatch Reset only from 0.01s up (running/paused)
+
                 return elapsedMs() >= 10;
-            case BTN_SOUND_PLAY4: // custom preview needs a chosen file
+            case BTN_SOUND_PLAY4:
                 return customAvailable();
             case BTN_FIELD_H: case BTN_FIELD_M: case BTN_FIELD_S:
                 return !m_timerRunning && !m_alarmRinging;
@@ -1085,9 +1051,7 @@ protected:
             default: return true;
         }
     }
-    // Language: 0=en 1=pt 2=es 3=fr 4=de 5=it. English and
-    // Portuguese come from the call site; the other four are looked
-    // up by the English key, falling back to English when missing.
+
     QString T(const char* en, const char* pt) const {
         if (m_lang == 0) return QString::fromUtf8(en);
         if (m_lang == 1) return QString::fromUtf8(pt);
@@ -1230,30 +1194,29 @@ protected:
         if (it == kTrans.constEnd()) return QString::fromUtf8(en);
         return QString::fromUtf8(it.value()[size_t(m_lang - 2)]);
     }
-    static const char* langCode(int lang) { // header button label
+    static const char* langCode(int lang) {
         static const char* codes[6] = {"EN", "PT", "ES",
                                        "FR", "DE", "IT"};
         return codes[std::clamp(lang, 0, 5)];
     }
-    static const char* langPersistCode(int lang) { // state.txt lang=
+    static const char* langPersistCode(int lang) {
         static const char* codes[6] = {"en", "pt", "es",
                                        "fr", "de", "it"};
         return codes[std::clamp(lang, 0, 5)];
     }
-    static const char* langName(int lang) { // dropdown row (own name)
+    static const char* langName(int lang) {
         static const char* names[6] = {
             "English", "Português", "Español",
             "Français", "Deutsch", "Italiano"};
         return names[std::clamp(lang, 0, 5)];
     }
-    // -1 when unknown (old en/pt values map to 0/1: back-compat)
+
     static int langFromPersistCode(const QString& v) {
         for (int i = 0; i < 6; ++i)
             if (v == QLatin1String(langPersistCode(i))) return i;
         return -1;
     }
-    // Language dropdown geometry, same shape as the period menu:
-    // 6 rows opening downward below the header button, opaque.
+
     QRectF langMenuRect(const Layout& L, qreal s) const {
         qreal menuW = 172 * s;
         qreal x = std::clamp(L.langBtn.x(), 8 * s,
@@ -1268,23 +1231,20 @@ protected:
                       menu.width() - 8 * s, 32 * s);
     }
 
-    // -------------------------------------------------------------- paint --
     static QFont font(qreal px, bool semibold) {
-        QFont f(QStringLiteral("Poppins")); // embedded, see main()
+        QFont f(QStringLiteral("Poppins"));
         f.setPixelSize(int(px));
         f.setWeight(semibold ? QFont::DemiBold : QFont::Normal);
         return f;
     }
-    // Poppins Medium: lighter than the SemiBold above, for the
-    // session name next to the bold "Study session:" label.
+
     static QFont fontMedium(qreal px) {
-        QFont f(QStringLiteral("Poppins")); // embedded, see main()
+        QFont f(QStringLiteral("Poppins"));
         f.setPixelSize(int(px));
         f.setWeight(QFont::Medium);
         return f;
     }
-    // Titles/headings use Chakra Petch SemiBold (square, techy) so
-    // they stand apart from the Poppins body text. Embedded, see main().
+
     static QFont titleFont(qreal px) {
         QFont f(QStringLiteral("Chakra Petch"));
         f.setPixelSize(int(px));
@@ -1316,10 +1276,6 @@ protected:
         return QFontMetricsF(f, g.device()).horizontalAdvance(t);
     }
 
-    // pencil/book watermark, cached per size/theme/scale.
-    // Small but clearly visible icons = texture. Supersampled 2x on smaller
-    // windows; large/maximized render at device resolution and blit
-    // only the dirty clip without smooth-transform cost per repaint.
     void drawWatermark(QPainter& g, const Palette& pal, qreal s,
                        qreal w, qreal h) {
         QSize sz{int(w), int(h)};
@@ -1351,15 +1307,15 @@ protected:
                     bg.save();
                     bg.translate(x, y);
                     bg.rotate(rot);
-                    bg.scale(s * 0.72, s * 0.72); // smaller icons, disguised
-                    if (kind == 0) {  // pencil
+                    bg.scale(s * 0.72, s * 0.72);
+                    if (kind == 0) {
                         bg.drawLine(QPointF(-4, -11), QPointF(4, -11));
                         bg.drawLine(QPointF(-4, -11), QPointF(-4, 6));
                         bg.drawLine(QPointF(4, -11), QPointF(4, 6));
                         bg.drawLine(QPointF(-4, 6), QPointF(0, 13));
                         bg.drawLine(QPointF(4, 6), QPointF(0, 13));
                         bg.drawLine(QPointF(-4, -6), QPointF(4, -6));
-                    } else if (kind == 1) {  // open book
+                    } else if (kind == 1) {
                         QPainterPath book;
                         book.moveTo(0, -8);
                         book.cubicTo(-5, -11, -10, -11, -14, -9);
@@ -1374,7 +1330,7 @@ protected:
                         bg.drawLine(QPointF(-10, 1), QPointF(-4, 1));
                         bg.drawLine(QPointF(4, -4), QPointF(10, -4));
                         bg.drawLine(QPointF(4, 1), QPointF(10, 1));
-                    } else {  // notebook
+                    } else {
                         bg.drawRoundedRect(QRectF(-9, -12, 18, 24), 2, 2);
                         bg.drawLine(QPointF(-4, -12), QPointF(-4, 12));
                         for (int i = 0; i < 4; ++i) {
@@ -1391,11 +1347,7 @@ protected:
             m_bgSize = sz; m_bgDark = m_dark; m_bgScale = s;
             m_bgSuperSample = superSample;
         }
-        // Blit only the dirty clip region, no smooth transform.
-        // The source rect is in the cache's physical pixels, so it
-        // must be scaled by the supersample factor: passing the
-        // logical clip unscaled blitted only the top-left quarter
-        // of the pattern (icons missing on the right and bottom).
+
         QRectF clip = g.clipBoundingRect().intersected(QRectF(0, 0, w, h));
         if (!clip.isEmpty()) {
             qreal ss = m_bgSuperSample > 0 ? m_bgSuperSample : 1;
@@ -1406,7 +1358,6 @@ protected:
         (void)pal;
     }
 
-    // bell outline centered at c (icon box ~15*s)
     static void drawBellIcon(QPainter& g, const QPointF& c, qreal s,
                              const QColor& fg) {
         g.save(); g.translate(c); g.scale(s, s);
@@ -1433,7 +1384,7 @@ protected:
         g.drawArc(QRectF(1, -4.5, 7, 9), -55 * 16, 110 * 16);
         g.restore();
     }
-    // alarm state: green circled check when on, red circled x when off
+
     static void drawStateIcon(QPainter& g, const QPointF& c, qreal s,
                               bool on, const Palette& pal) {
         QColor fg = on ? pal.green : pal.red;
@@ -1466,11 +1417,11 @@ protected:
         g.save(); g.translate(c); g.scale(s, s);
         g.setPen(QPen(fg, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         g.setBrush(Qt::NoBrush);
-        g.drawLine(QPointF(-6, -4), QPointF(6, -4));       // lid
+        g.drawLine(QPointF(-6, -4), QPointF(6, -4));
         g.drawLine(QPointF(-2.5, -4), QPointF(-2.5, -6.5));
         g.drawLine(QPointF(2.5, -4), QPointF(2.5, -6.5));
         g.drawLine(QPointF(-2.5, -6.5), QPointF(2.5, -6.5));
-        QPainterPath bin;                                   // tapered bin
+        QPainterPath bin;
         bin.moveTo(-4.5, -4);
         bin.lineTo(-3.5, 6.5);
         bin.lineTo(3.5, 6.5);
@@ -1488,8 +1439,7 @@ protected:
         g.drawLine(c + QPointF(-4, -2) * s, c + QPointF(0, 2) * s);
         g.drawLine(c + QPointF(0, 2) * s, c + QPointF(4, -2) * s);
     }
-    // Per-marker copy button: right end of marker i's row. Rows are
-    // newest-first and scrolled by m_scrollPx; header is 48*s tall.
+
     QRectF markerCopyRect(const Layout& L, qreal s, int i) const {
         qreal rowH = 38 * s;
         int display = int(m_laps.size()) - 1 - i;
@@ -1501,15 +1451,12 @@ protected:
         if (m_mode != MODE_STOPWATCH || m_laps.empty()) return -1;
         qreal rowsTop = L.lapsCard.y() + 48 * s;
         if (p.y() < rowsTop || p.y() > L.lapsCard.bottom() - 6 * s)
-            return -1; // respect the rows clip while scrolling
+            return -1;
         for (int i = 0; i < int(m_laps.size()); ++i)
             if (markerCopyRect(L, s, i).contains(p)) return i;
         return -1;
     }
-    // Ranking Export dropdown: one "CSV" option opening DOWNWARD
-    // below the Export button, inside the modal (the card grows
-    // by the menu height while it is open, see sessRankingGeom).
-    // It never flips upward.
+
     QRectF rankingExportMenuRect(qreal s) const {
         qreal cs = sessRankingScale(s);
         QRectF btn = sessRankingExportRect(sessRankingCard(s), s, cs);
@@ -1567,14 +1514,14 @@ protected:
         QRectF menu = langMenuRect(L, s);
         fillRound(g, menu.translated(0, 4 * s), 10 * s,
                   QColor(0, 0, 0, 90));
-        fillRound(g, menu, 10 * s, pal.surface); // opaque
+        fillRound(g, menu, 10 * s, pal.surface);
         strokeRound(g, menu, 10 * s, pal.border);
         for (int i = 0; i < 6; ++i) {
             QRectF opt = langOptionRect(L, s, i);
             bool hov = m_hover == BTN_LANG_ROW0 + i;
             bool cur = i == m_lang;
             if (hov) fillRound(g, opt, 7 * s, pal.hoverBg);
-            if (cur) { // check mark on the current language
+            if (cur) {
                 QPointF c(opt.x() + 15 * s, opt.center().y());
                 g.setPen(QPen(pal.green, 1.8 * s, Qt::SolidLine,
                               Qt::RoundCap, Qt::RoundJoin));
@@ -1599,8 +1546,7 @@ protected:
         }
     }
     void paintEvent(QPaintEvent* e) override {
-        // Fast path: mode transition animates two pre-rendered frames
-        // with alpha blits only - no scene/text/watermark re-render.
+
         if (m_transFrom >= 0 && !m_transOld.isNull() &&
             !m_transNew.isNull() && m_transOld.size() == size() &&
             m_transNew.size() == size() && !m_helpOpen && !m_pomoInfoOpen &&
@@ -1613,12 +1559,12 @@ protected:
             Layout L = computeLayout();
             qreal e2 = transEase();
             qreal top = L.modeSeg.bottom() + 2;
-            g.drawPixmap(0, 0, m_transOld); // header + old content
+            g.drawPixmap(0, 0, m_transOld);
             g.setOpacity(e2);
             g.drawPixmap(QPointF(0, top + (1 - e2) * 10 * s), m_transNew,
                          QRectF(0, top, w, height() - top));
             g.setOpacity(1);
-            // segment band redrawn cheaply: pill slides, labels relight
+
             QRectF band(0, L.modeSeg.top() - 4 * s, w,
                         L.modeSeg.height() + 8 * s);
             g.save();
@@ -1648,7 +1594,7 @@ protected:
             return;
         }
         QPainter g(this);
-        g.setClipRect(e->rect()); // partial repaints stay partial
+        g.setClipRect(e->rect());
         g.setRenderHint(QPainter::Antialiasing);
         g.setRenderHint(QPainter::TextAntialiasing);
         qreal s = scale(), w = width(), h = height();
@@ -1662,14 +1608,13 @@ protected:
         g.fillRect(e->rect(), pal.bg);
         drawWatermark(g, pal, s, w, h);
 
-        QFont fHeader = font(14 * s, true); // Poppins, not a title font
+        QFont fHeader = font(14 * s, true);
         QFont fSmall = font(11 * s, false);
         QFont fSmallSemi = font(11 * s, true), fBtn = font(14 * s, true);
         QFont fTime = font(46 * s, true), fCentis = font(22 * s, false);
         QFont fRow = font(13.5 * s, false), fRowSemi = font(13.5 * s, true);
         QFont fField = font(27 * s, true);
 
-        // header: own mini-stopwatch icon + title
         {
             qreal tx = L.pad, ty = L.titleH / 2;
             qreal cx = tx + 8 * s, cy = ty + 1.5 * s, r = 7 * s;
@@ -1686,7 +1631,7 @@ protected:
             textIn(g, QStringLiteral("Study Timer"), fHeader, pal.text,
                    QRectF(tx + 24 * s, 0, 160 * s, L.titleH), Qt::AlignLeft);
         }
-        // language (code + chevron, dropdown) + help
+
         if (m_hover == BTN_LANG || m_langMenu)
             fillRound(g, L.langBtn, 7 * s, pal.hoverBg);
         {
@@ -1704,7 +1649,7 @@ protected:
         textIn(g, T("Help", "Ajuda"), fBtn,
                (m_hover == BTN_HELP || m_helpOpen) ? pal.text : pal.secondary,
                L.helpBtn);
-        // theme pill (sun/moon)
+
         {
             bool hov = m_hover == BTN_THEME;
             fillRound(g, L.themeBtn, L.themeBtn.height() / 2,
@@ -1728,7 +1673,7 @@ protected:
                 g.drawEllipse(c + QPointF(r * 0.55, -r * 0.25), r * 0.75, r * 0.75);
             }
         }
-        // minimize/maximize/close icons
+
         auto iconBtn = [&](const QRectF& r, int id) {
             if (m_hover == id)
                 fillRound(g, r, 7 * s,
@@ -1745,7 +1690,7 @@ protected:
                 qreal a = 5.5 * s;
                 g.drawLine(c + QPointF(-a, -a), c + QPointF(a, a));
                 g.drawLine(c + QPointF(a, -a), c + QPointF(-a, a));
-            } else { // maximize: single square; restore: overlapping squares
+            } else {
                 g.setPen(pen); g.setBrush(Qt::NoBrush);
                 if (isFullScreen() || isMaximized() || m_demoMaximized) {
                     qreal q = 9 * s;
@@ -1766,10 +1711,9 @@ protected:
 
         drawSessionPill(g, L, pal, s);
 
-        // mode selector
         fillRound(g, L.modeSeg, L.modeSeg.height() / 2, pal.surface);
         strokeRound(g, L.modeSeg, L.modeSeg.height() / 2, pal.border);
-        { // selected pill slides between modes during the transition
+        {
             QRectF btns[3] = {L.modeSwBtn, L.modeTimerBtn, L.modePomoBtn};
             QRectF pill = btns[m_mode];
             if (m_transFrom >= 0 && m_transFrom != m_mode)
@@ -1792,13 +1736,10 @@ protected:
         segBtn(L.modePomoBtn, BTN_MODE_POMO, QStringLiteral("Pomodoro"),
                m_mode == MODE_POMODORO);
 
-
-        // progress ring
         {
             qreal penW = 6 * s;
             QRectF ring = L.ring.adjusted(penW, penW, -penW, -penW);
-            // solid clock face: watermark stays outside the ring,
-            // never crossing into the time/status area
+
             g.setPen(Qt::NoPen);
             g.setBrush(pal.bg);
             g.drawEllipse(L.ring.adjusted(penW / 2, penW / 2,
@@ -1837,7 +1778,6 @@ protected:
             }
         }
 
-        // status + time
         {
             QPointF c = L.ring.center();
             QString status;
@@ -1872,9 +1812,7 @@ protected:
                    Qt::AlignLeft);
 
             QString main = FormatMain(displayMs), centis = FormatCentis(displayMs);
-            // Auto-fit: Poppins HH:MM:SS.cs at 46px overflows the ring;
-            // shrink both parts so the unit fits ~78% of ring diameter,
-            // then center the measured unit on the ring center.
+
             QFont fT = fTime, fC = fCentis;
             qreal mainW = textWidth(g, main, fT);
             qreal centisW = textWidth(g, centis, fC);
@@ -1909,7 +1847,7 @@ protected:
             textIn(g, sub, fSmall, pal.secondary,
                    QRectF(c.x() - 150 * s, c.y() + 36 * s, 300 * s, 20 * s));
             if (m_mode == MODE_POMODORO) {
-                // cycle dots: filled = focus sessions done in this set
+
                 int done = m_pomoPhase == PHASE_FOCUS ? m_pomoCycle - 1
                            : m_pomoCycle;
                 qreal dotR = 4 * s, gap = 16 * s;
@@ -1931,7 +1869,6 @@ protected:
             }
         }
 
-        // main buttons (hovered one grows ~5% over its siblings)
         bool hoverPass = false;
         auto drawButton = [&](const QRectF& r, int id, const QString& label,
                               bool primary) {
@@ -1943,7 +1880,7 @@ protected:
             QRectF rr(r.center().x() - r.width() * k / 2,
                       r.center().y() - r.height() * k / 2,
                       r.width() * k, r.height() * k);
-            if (amt > 0.01) // soft shadow deepens as it grows
+            if (amt > 0.01)
                 fillRound(g, rr.translated(0, 3 * s), 8 * ss,
                           QColor(0, 0, 0, int(70 * amt)));
             QColor fill, fg;
@@ -1962,9 +1899,7 @@ protected:
             QFont fUse = amt != 0 ? font(14 * s * k, true) : fBtn;
             qreal iconSpace = id == BTN_MAIN ? 22 * ss : 0;
             qreal labelW = textWidth(g, label, fUse);
-            // long labels in some languages (DE "Zurücksetzen",
-            // "Überspringen", FR "Réinitialiser") shrink to fit
-            // their button instead of spilling over the neighbours
+
             qreal labelAvail = rr.width() - iconSpace - 12 * ss;
             if (labelW > labelAvail && labelW > 0) {
                 fUse = font(std::max(9 * ss,
@@ -2026,7 +1961,6 @@ protected:
         }
         }
 
-        // secondary actions as subtle chips with a small line icon
         auto drawLink = [&](const QRectF& r0, int id, const QString& label) {
             bool enabled = buttonEnabled(id);
             bool hov = m_hover == id && enabled;
@@ -2040,7 +1974,7 @@ protected:
             if (!enabled) border.setAlpha(120);
             strokeRound(g, r, r.height() / 2, border);
             qreal lw = textWidth(g, label, fSmall);
-            // alarm chip: bell + label + green check / red x (no words)
+
             qreal stateW = id == BTN_ALARM_TOGGLE ? 22 * s : 0;
             qreal groupW = 15 * s + 6 * s + lw + stateW;
             qreal gx = r.x() + (r.width() - groupW) / 2;
@@ -2061,9 +1995,8 @@ protected:
         if (m_mode == MODE_TIMER || m_mode == MODE_POMODORO) {
             drawLink(L.chipA, BTN_ALARM_TOGGLE, T("Alarm", "Alarme"));
             drawLink(L.chipB, BTN_SOUND, T("Sound", "Som"));
-        } // stopwatch: no chip row, Reset is in the main row
+        }
 
-        // bottom card
         if (m_mode == MODE_POMODORO) {
             fillRound(g, L.lapsCard, 12 * s, pal.surface);
             strokeRound(g, L.lapsCard, 12 * s, pal.border);
@@ -2144,7 +2077,7 @@ protected:
                     fillRound(g, L.clearLapsBtn, 8 * s, bg);
                 }
                 QColor clearFg = pal.red;
-                if (!clearHov) clearFg.setAlpha(165); // light red
+                if (!clearHov) clearFg.setAlpha(165);
                 drawTrashIcon(g, L.clearLapsBtn.center(), s, clearFg);
             }
             g.setPen(QPen(pal.border, 1));
@@ -2172,13 +2105,11 @@ protected:
                     textIn(g, QString::asprintf("#%02d", i + 1), fRow, pal.tertiary,
                            QRectF(L.lapsCard.x() + 16 * s, y, 52 * s, rowH),
                            Qt::AlignLeft);
-                    // neutral duration (no best/worst), total, then
-                    // this row's own copy icon at the right end
+
                     textIn(g, FormatFull(lapMs), fRowSemi, pal.text,
                            QRectF(L.lapsCard.x() + 70 * s, y, 120 * s, rowH),
                            Qt::AlignLeft);
-                    // session active when this marker was made,
-                    // italic and muted, elided before the total
+
                     {
                         QString sess = markerSessionLabel(i);
                         if (!sess.isEmpty()) {
@@ -2195,9 +2126,7 @@ protected:
                                               52 * s - totalW - 18 * s;
                             qreal sessW = sessRight - sessX;
                             if (sessW > 24 * s) {
-                                // subtle divider between duration and
-                                // session name (only when a session
-                                // label is actually shown)
+
                                 QColor barCol = pal.tertiary;
                                 barCol.setAlpha(150);
                                 g.setPen(QPen(barCol, 1));
@@ -2224,7 +2153,7 @@ protected:
                         bool copied = m_copiedIdx == i;
                         if (hov || copied)
                             fillRound(g, copyBtn, 8 * s, pal.hoverBg);
-                        if (copied) { // subtle check flash
+                        if (copied) {
                             QPointF c = copyBtn.center();
                             g.setPen(QPen(pal.green, 1.8 * s,
                                           Qt::SolidLine, Qt::RoundCap,
@@ -2257,7 +2186,6 @@ protected:
             }
         }
 
-        // footer
         {
             bool hov = m_hover == BTN_GITHUB;
             textIn(g, QStringLiteral("@Felpscripter"), fSmallSemi,
@@ -2509,7 +2437,6 @@ protected:
                  "não regra."));
     }
 
-
     QString soundName(int id) const {
         switch (id) {
             case 1: return T("Dawn", "Amanhecer");
@@ -2537,7 +2464,7 @@ protected:
     void paintSoundModal(QPainter& g, const Layout& L, const Palette& pal,
                          qreal s, const QFont& fSmall, const QFont& fRow,
                          const QFont& fRowSemi) {
-        qreal cs = std::min(s, qreal(1.15)); // matches computeLayout
+        qreal cs = std::min(s, qreal(1.15));
         (void)fSmall; (void)fRow;
         g.fillRect(rect(), QColor(0, 0, 0, 165));
         fillRound(g, L.soundCard, 16 * cs, pal.surface);
@@ -2555,7 +2482,7 @@ protected:
             g.drawLine(c + QPointF(-5, -5) * cs, c + QPointF(5, 5) * cs);
             g.drawLine(c + QPointF(5, -5) * cs, c + QPointF(-5, 5) * cs);
         }
-        // alarm on/off row: bell + label + green check / red x
+
         {
             QRectF r = L.soundAlarmRow;
             if (m_hover == BTN_ALARM_TOGGLE)
@@ -2579,7 +2506,7 @@ protected:
                        m_hover == BTN_SOUND_PLAY0 + i;
             if (selected || hov) fillRound(g, r, 10 * cs, pal.hoverBg);
             if (selected) strokeRound(g, r, 10 * cs, pal.border);
-            // radio: green check when selected, empty circle otherwise
+
             QPointF rc(r.x() + 20 * cs, r.center().y());
             if (selected) {
                 drawStateIcon(g, rc, cs, true, pal);
@@ -2609,7 +2536,7 @@ protected:
                        QRectF(tx, r.y() + 30 * cs, tw, 22 * cs),
                        Qt::AlignLeft);
             }
-            // play / test button
+
             QRectF pr = L.soundPlay[i];
             bool playEnabled = buttonEnabled(BTN_SOUND_PLAY0 + i);
             bool playHov = m_hover == BTN_SOUND_PLAY0 + i && playEnabled;
@@ -2635,7 +2562,7 @@ protected:
                        Qt::AlignLeft | Qt::AlignVCenter | Qt::TextWordWrap,
                        soundNoteText());
         }
-        // choose custom file chip
+
         {
             QRectF r = L.soundChooseBtn;
             bool hov = m_hover == BTN_SOUND_CHOOSE;
@@ -2656,11 +2583,6 @@ protected:
         }
     }
 
-    // ----------------------------------------------------------- sessions --
-    // Custom named sessions accumulate ALL study time (stopwatch +
-    // timer + Pomodoro focus; breaks don't count). Free counts nothing.
-    // Crediting is wall-clock based: while anything counts, elapsed
-    // real time goes to the active session (union, never double).
     static QString sessEncode(const QString& name) {
         QByteArray utf8 = name.toUtf8();
         QString out;
@@ -2688,7 +2610,7 @@ protected:
     static qint64 sessTodayMs(const Session& se) {
         return se.days.value(sessTodayKey(), 0);
     }
-    // Session times always show hours, minutes AND seconds: "5h 00m 00s"
+
     static QString sessFormatMs(qint64 ms) {
         if (ms < 0) ms = 0;
         return QString::asprintf("%lldh %02lldm %02llds",
@@ -2696,11 +2618,7 @@ protected:
                                  (long long)((ms / 60000) % 60),
                                  (long long)((ms / 1000) % 60));
     }
-    // Parse one stored session line. Current format:
-    //   session=<pct-encoded name>|<totalMs>|<starts>|<date:ms,date:ms>
-    // v1.7.0 lines have no starts field:
-    //   session=<name>|<totalMs>|<date:ms,...>   (third field has ':' or
-    //   is empty) -> starts defaults to 0.
+
     static bool sessParseLine(const QString& val, Session& se) {
         QStringList parts = val.split('|');
         if (parts.size() < 2) return false;
@@ -2713,7 +2631,7 @@ protected:
             daysPart = parts.mid(3).join(QStringLiteral("|"));
         } else if (parts.size() == 3) {
             if (parts[2].contains(':') || parts[2].isEmpty())
-                daysPart = parts[2]; // old format, starts = 0
+                daysPart = parts[2];
             else
                 se.starts = parts[2].toLongLong();
         }
@@ -2725,8 +2643,7 @@ protected:
             }
         return !se.name.isEmpty();
     }
-    // Live display values: stored totals plus the not-yet-credited
-    // stretch since the last sync, so seconds tick while counting.
+
     qint64 sessLiveExtraMs(int idx) const {
         if (idx < 0 || idx != m_activeSession || !m_sessCounting ||
             m_sessLastMs <= 0)
@@ -2739,9 +2656,7 @@ protected:
     qint64 sessDisplayTodayMs(int idx) const {
         return sessTodayMs(m_sessions[idx]) + sessLiveExtraMs(idx);
     }
-    // One user Start press that begins counting (stopped/paused ->
-    // running) in any mode. Auto Pomodoro phase changes, Skip and
-    // Restart do not call this; Free mode counts nowhere.
+
     void sessNoteUserStart() {
         if (m_activeSession >= 0 &&
             m_activeSession < int(m_sessions.size()))
@@ -2756,7 +2671,7 @@ protected:
             return;
         Session& se = m_sessions[idx];
         qint64 cur = startMs;
-        while (cur < endMs) { // split at local midnight for per-day totals
+        while (cur < endMs) {
             QDateTime dt = QDateTime::fromMSecsSinceEpoch(cur);
             qint64 nextMid = QDateTime(dt.date().addDays(1), QTime(0, 0))
                                  .toMSecsSinceEpoch();
@@ -2766,10 +2681,9 @@ protected:
             se.days[dt.date().toString(Qt::ISODate)] += add;
             cur = segEnd;
         }
-        // Per-day history is kept forever: never prune old days.
+
     }
-    // credit elapsed time to the active session, refresh counting state;
-    // call before any running-state change, on switch and on save
+
     void sessSync() {
         qint64 now = EpochMs();
         if (m_sessLastMs > 0 && m_sessCounting && m_activeSession >= 0)
@@ -2795,7 +2709,7 @@ protected:
         return m_activeSession >= 0 ? m_sessions[m_activeSession].name
                                     : T("Free", "Livre");
     }
-    // Session recorded when marker i was made ("" for old markers).
+
     QString markerSessionLabel(int i) const {
         if (i < 0 || i >= int(m_lapSessions.size())) return QString();
         const QString& v = m_lapSessions[size_t(i)];
@@ -2803,10 +2717,9 @@ protected:
         return v;
     }
 
-    // session UI geometry (dropdown / edit / delete / info)
-    int sessListCount() const { return int(m_sessions.size()) + 1; } // +Free
+    int sessListCount() const { return int(m_sessions.size()) + 1; }
     QRectF sessPanelRect(const Layout& L, qreal s) const {
-        int rows = std::min(sessListCount() + 1, 7); // + "New session"
+        int rows = std::min(sessListCount() + 1, 7);
         qreal pw = std::min(400 * s, width() - 32 * s);
         qreal ph = rows * 44 * s + 16 * s;
         qreal y = L.sessionPill.bottom() + 6 * s;
@@ -2814,7 +2727,7 @@ protected:
         return QRectF((width() - pw) / 2, y, pw, ph);
     }
     QRectF sessRowRect(const QRectF& panel, int row, qreal s) const {
-        // row 0 = Free, 1..n = sessions, n+1 = New session
+
         return QRectF(panel.x() + 8 * s,
                       panel.y() + 8 * s + (row - m_sessScroll) * 44 * s,
                       panel.width() - 16 * s, 40 * s);
@@ -2824,27 +2737,17 @@ protected:
         qreal ch = std::min(hgt * s, height() - 40 * s);
         return QRectF((width() - cw) / 2, (height() - ch) / 2, cw, ch);
     }
-    // Ranking modal geometry: wide/comfortable card (the app is
-    // windowed large/fullscreen, so no thin vertical tab). Card
-    // width min(920*cs, 90% of window), cs capped at 1.2. Two
-    // columns when the card is at least 720*cs wide: sessions +
-    // Total on the left, chart + Export on the right, vertical
-    // divider between; otherwise one stacked column. Header 84,
-    // padding 24, rows 62 pitch / 56 tall (all in cs units).
-    // Visible rows adapt to the window height (up to 7 wide,
-    // 5 single) and the list scrolls; the Total row stays fixed
-    // below the visible rows. Plot ~220 tall wide / ~150 single,
-    // shrinking only when the window height is tight.
+
     static qreal sessRankingScale(qreal s) {
         return std::min(s, qreal(1.2));
     }
     struct SessRankingGeom {
         qreal cs = 1;
         bool twoCol = false;
-        int vis = 0;        // visible session rows (0 = empty)
-        qreal plotH = 150;  // cs units
-        qreal cardW = 0;    // px
-        qreal cardH = 0;    // cs units
+        int vis = 0;
+        qreal plotH = 150;
+        qreal cardW = 0;
+        qreal cardH = 0;
     };
     SessRankingGeom sessRankingGeom(qreal s) const {
         SessRankingGeom gm;
@@ -2856,17 +2759,14 @@ protected:
                                  : std::min(int(m_sessions.size()),
                                             gm.twoCol ? 7 : 5);
         const qreal avail = (height() - 32 * gm.cs) / gm.cs;
-        // chart block: title/period row 48 + plot + gap 16 +
-        // Export 40; list block: rows + Total slot 64
+
         auto heightFor = [&](int vis, qreal plotH) {
             const qreal chart = 48 + plotH + 16 + 40;
             if (gm.twoCol) {
                 const qreal left = empty ? chart : vis * 62 + 64;
                 qreal base = 84 + std::max(left, chart) + 24;
                 if (m_exportMenu) {
-                    // Export menu opens downward inside the card:
-                    // grow only by what the spare room below the
-                    // (possibly centered) chart block cannot hold
+
                     const qreal offset =
                         std::max(qreal(0), (left - chart) / 2);
                     base = std::max(base,
@@ -2887,7 +2787,7 @@ protected:
             gm.plotH = std::max(minPlot, gm.plotH - 6);
         gm.cardH = heightFor(gm.vis, gm.plotH);
         const qreal maxH = (height() - 16 * gm.cs) / gm.cs;
-        if (gm.cardH > maxH) // extreme squeeze: never overflow
+        if (gm.cardH > maxH)
             gm.cardH = std::max(qreal(240), maxH);
         return gm;
     }
@@ -2928,7 +2828,7 @@ protected:
                       left.y() + (row - m_sessScroll) * 62 * cs,
                       left.width(), 56 * cs);
     }
-    // Total row: fixed below the visible list (left column)
+
     QRectF sessRankingTotalRect(const QRectF& card, qreal s,
                                 qreal cs) const {
         QRectF left = sessRankingLeftCol(card, s, cs);
@@ -2940,9 +2840,7 @@ protected:
         return QRectF(card.right() - 58 * cs, card.y() + 18 * cs,
                       34 * cs, 34 * cs);
     }
-    // Top of the chart block (title/period row). Wide: centered
-    // in the right column when the list is taller. Single: below
-    // the list/empty note, with a 10-unit gap for the divider.
+
     qreal sessRankingChartTop(const QRectF& card, qreal s,
                               qreal cs) const {
         SessRankingGeom gm = sessRankingGeom(s);
@@ -2957,9 +2855,7 @@ protected:
         qreal list = m_sessions.empty() ? 104 : gm.vis * 62 + 64;
         return card.y() + (84 + list + 10) * cs;
     }
-    // Grand totals for the ranking Total row: {all-time, today}
-    // summed over every session, live stretch included so the row
-    // ticks while counting (onTick repaints the card).
+
     std::pair<qint64, qint64> sessRankingTotals() const {
         qint64 total = 0, today = 0;
         for (int i = 0; i < int(m_sessions.size()); ++i) {
@@ -2968,7 +2864,7 @@ protected:
         }
         return {total, today};
     }
-    // Export select: below the chart, centered in its column
+
     QRectF sessRankingExportRect(const QRectF& card, qreal s,
                                  qreal cs) const {
         SessRankingGeom gm = sessRankingGeom(s);
@@ -2979,7 +2875,7 @@ protected:
                           (48 + gm.plotH + 16) * cs,
                       bw, 40 * cs);
     }
-    // Chart period select: right end of the chart title row.
+
     QRectF sessRankingPeriodRect(const QRectF& card, qreal s,
                                  qreal cs) const {
         QRectF right = sessRankingRightCol(card, s, cs);
@@ -2988,8 +2884,7 @@ protected:
                       sessRankingChartTop(card, s, cs) + 6 * cs, bw,
                       32 * cs);
     }
-    // Period dropdown: 4 options opening downward over the chart,
-    // fully inside the ranking card.
+
     QRectF rankingPeriodMenuRect(qreal s) const {
         qreal cs = sessRankingScale(s);
         QRectF btn = sessRankingPeriodRect(sessRankingCard(s), s, cs);
@@ -3011,11 +2906,7 @@ protected:
             default: return T("Last 7 days", "Últimos 7 dias");
         }
     }
-    // Chart buckets for a period, current bucket rightmost:
-    // [bucket][session] ms, stacked by session. 7/30 days are daily
-    // buckets, 3 months is 13 weekly buckets (91 days ending today),
-    // 1 year is 12 calendar-month buckets (current month last).
-    // Live unsynced stretch lands in the current bucket.
+
     std::vector<std::vector<qint64>> sessChartSegments(
             int period, std::vector<QDate>* starts = nullptr) const {
         period = std::clamp(period, 0, 3);
@@ -3058,18 +2949,16 @@ protected:
                 sessLiveExtraMs(m_activeSession);
         return buckets;
     }
-    // Last 7 days, today rightmost (period 0 of the chart above).
+
     std::vector<std::vector<qint64>> sessWeekSegments() const {
         return sessChartSegments(0);
     }
-    // Shared chart plot geometry: drawRankingChart and the
-    // segment tooltip hit test both recompute from this, so
-    // hover/click always matches the painted bars (all periods).
+
     struct SessChartPlot {
         QRectF plot;
         qreal baseY = 0, topY = 0, slotW = 0, barW = 0;
         std::vector<QDate> starts;
-        std::vector<std::vector<qint64>> buckets; // [bucket][session]
+        std::vector<std::vector<qint64>> buckets;
         std::vector<qint64> totals;
         qint64 maxMs = 0;
     };
@@ -3082,8 +2971,8 @@ protected:
         cp.plot = QRectF(right.x(),
                          sessRankingChartTop(card, s, cs) + 48 * cs,
                          right.width(), gm.plotH * cs);
-        cp.baseY = cp.plot.bottom() - 24 * cs; // room for x labels
-        cp.topY = cp.plot.y() + 24 * cs; // room for value labels
+        cp.baseY = cp.plot.bottom() - 24 * cs;
+        cp.topY = cp.plot.y() + 24 * cs;
         cp.buckets = sessChartSegments(m_chartPeriod, &cp.starts);
         int n = int(cp.buckets.size());
         cp.totals.assign(size_t(n), 0);
@@ -3093,14 +2982,13 @@ protected:
             cp.maxMs = std::max(cp.maxMs, cp.totals[size_t(d)]);
         }
         cp.slotW = n > 0 ? cp.plot.width() / n : cp.plot.width();
-        // 30 daily bars stay thinner; weekly/monthly a bit wider
+
         cp.barW = m_chartPeriod == 1
                       ? cp.slotW * 0.62
                       : std::min(44 * cs, cp.slotW * 0.62);
         return cp;
     }
-    // Painted rect + time of one stacked segment; false if the
-    // bucket/session has no segment in the current period.
+
     bool sessChartSegmentRect(qreal s, int bucket, int session,
                               QRectF& rect, qint64& ms) const {
         SessChartPlot cp = sessChartPlot(s);
@@ -3127,9 +3015,7 @@ protected:
         }
         return false;
     }
-    // Segment under a point. Exact bar first; then a forgiving
-    // pass (whole slot wide, a few px taller) so thin 30-day
-    // bars and short segments are still hoverable/tappable.
+
     bool sessChartSegmentHit(qreal s, const QPointF& p, int& bucket,
                              int& session) const {
         SessChartPlot cp = sessChartPlot(s);
@@ -3181,7 +3067,7 @@ protected:
         m_chartTipSession = -1;
         m_chartTipPinned = false;
     }
-    static QString sessChartFormatMs(qint64 ms) { // compact h/m label
+    static QString sessChartFormatMs(qint64 ms) {
         qint64 mins = ms / 60000;
         if (mins < 60) return QString::asprintf("%lldm", (long long)mins);
         if (mins % 60 == 0)
@@ -3196,9 +3082,7 @@ protected:
         out.replace('"', QStringLiteral("\"\""));
         return '"' + out + '"';
     }
-    // Daily rows (date, then session) + blank line + total rows.
-    // Starts are a per-session lifetime count, so they appear on the
-    // total rows only; daily Starts cells stay blank.
+
     QString sessSessionsCsv() const {
         if (m_sessions.empty()) return QString();
         static const char* kCsvHeader[6] = {
@@ -3242,7 +3126,7 @@ protected:
         }
         return out;
     }
-    // Session indices sorted longest -> shortest total time.
+
     std::vector<int> sessRankingOrder() const {
         std::vector<int> order;
         for (int i = 0; i < int(m_sessions.size()); ++i) order.push_back(i);
@@ -3281,13 +3165,12 @@ protected:
         fillRound(g, r, r.height() / 2, hov ? pal.hoverBg : pal.surface);
         strokeRound(g, r, r.height() / 2, pal.border);
         qreal cy = r.center().y();
-        // book icon in its own chip, clearly apart from the text
+
         QRectF chip(r.x() + 4 * s, cy - 12 * s, 24 * s, 24 * s);
         fillRound(g, chip, 12 * s, hov ? pal.surface : pal.hoverBg);
         strokeRound(g, chip, 12 * s, pal.border);
         drawBookIcon(g, chip.center(), s * 0.72, pal.secondary);
-        // small muted uppercase label, divider, then the session
-        // name strong: three pieces instead of one sentence
+
         QString label = T("Study session:", "Sessão de estudo:");
         while (label.endsWith(':') || label.endsWith(' ')) label.chop(1);
         label = label.toUpper();
@@ -3314,7 +3197,7 @@ protected:
                                     int(nameW)),
                fName, pal.text, QRectF(nameX, r.y(), nameW, r.height()),
                Qt::AlignLeft);
-        // chevron in its own zone behind a divider
+
         qreal chevDivX = r.right() - chevZone;
         g.drawLine(QPointF(chevDivX, cy - 8 * s),
                    QPointF(chevDivX, cy + 8 * s));
@@ -3323,9 +3206,7 @@ protected:
         drawSessionInfoButton(g, L, pal, s);
         drawRankingButton(g, L, pal, s);
     }
-    // "?" chip immediately left of the trophy: opens the existing
-    // "What are sessions?" explanation. Same pill surface/border and
-    // hover treatment as the session pill, in both themes.
+
     void drawSessionInfoButton(QPainter& g, const Layout& L,
                                const Palette& pal, qreal s) {
         bool hov = m_hover == BTN_SESSION_INFO || m_sessUi == SESS_INFO;
@@ -3335,13 +3216,12 @@ protected:
         textIn(g, QStringLiteral("?"), font(13.5 * s, true),
                hov ? pal.text : pal.secondary, r);
     }
-    // Trophy chip right of the "?" button: opens ranking.
+
     void drawRankingButton(QPainter& g, const Layout& L,
                            const Palette& pal, qreal s) {
         bool hov = m_hover == BTN_RANKING || m_sessUi == SESS_RANKING;
         QRectF r = L.rankingBtn;
-        // weak green tint only: white icon (black in light),
-        // subtle border, hover a touch stronger
+
         QColor fill = pal.green;
         fill.setAlpha(m_dark ? (hov ? 34 : 20) : (hov ? 30 : 18));
         QColor border = pal.green;
@@ -3353,27 +3233,27 @@ protected:
         g.save();
         g.translate(c);
         g.scale(s, s);
-        QColor icon = pal.text; // white on dark, black on light
+        QColor icon = pal.text;
         g.setPen(QPen(icon, 1.4, Qt::SolidLine,
                       Qt::RoundCap, Qt::RoundJoin));
         g.setBrush(Qt::NoBrush);
-        // cup
+
         QPainterPath cup;
         cup.moveTo(-6, -8);
         cup.lineTo(6, -8);
         cup.cubicTo(6, -2, 4, 2, 0, 2);
         cup.cubicTo(-4, 2, -6, -2, -6, -8);
         g.drawPath(cup);
-        // handles
+
         g.drawArc(QRectF(-10, -8, 5, 7), 90 * 16, 180 * 16);
         g.drawArc(QRectF(5, -8, 5, 7), -90 * 16, 180 * 16);
-        // stem + base
+
         g.drawLine(QPointF(0, 2), QPointF(0, 6));
         g.drawLine(QPointF(-5, 8.5), QPointF(5, 8.5));
         g.drawLine(QPointF(-3.5, 6), QPointF(3.5, 6));
         g.restore();
     }
-    // idx: -1 = Free, >=0 session. selected = check/highlight.
+
     void drawSessionRow(QPainter& g, const QRectF& r, int idx, bool selected,
                         bool hovered, bool showIcons, const Palette& pal,
                         qreal s, const QFont&, const QFont& fRowSemi,
@@ -3419,7 +3299,7 @@ protected:
                    Qt::AlignRight);
         }
         if (showIcons && idx >= 0) {
-            // pencil (rename) + trash (delete)
+
             QPointF pc(r.right() - 46 * s, r.center().y());
             QPointF tc(r.right() - 18 * s, r.center().y());
             bool ph = m_sessHoverKind == 3 && m_sessHoverIdx == idx;
@@ -3428,22 +3308,21 @@ protected:
                                         26 * s, 26 * s), 7 * s, pal.surface);
             if (th) fillRound(g, QRectF(tc.x() - 13 * s, tc.y() - 13 * s,
                                         26 * s, 26 * s), 7 * s, pal.surface);
-            // pencil (rename): diagonal body outline, pointed tip
-            // at bottom-left, eraser band across the top end
+
             g.save(); g.translate(pc); g.scale(s, s);
             g.setPen(QPen(ph ? pal.text : pal.tertiary, 1.4, Qt::SolidLine,
                           Qt::RoundCap, Qt::RoundJoin));
             g.setBrush(Qt::NoBrush);
             QPainterPath pencil;
-            pencil.moveTo(-7, 7);       // tip
-            pencil.lineTo(-0.4, 3.9);   // body edge
-            pencil.lineTo(6, -2.5);     // top corner
-            pencil.lineTo(2.5, -6);     // top edge
-            pencil.lineTo(-3.9, 0.4);   // other body edge
-            pencil.closeSubpath();      // back to the tip
+            pencil.moveTo(-7, 7);
+            pencil.lineTo(-0.4, 3.9);
+            pencil.lineTo(6, -2.5);
+            pencil.lineTo(2.5, -6);
+            pencil.lineTo(-3.9, 0.4);
+            pencil.closeSubpath();
             g.drawPath(pencil);
-            g.drawLine(QPointF(4.6, -1.1), QPointF(1.1, -4.6)); // band
-            g.drawLine(QPointF(-7, 7), QPointF(-4.9, 4.9));     // lead
+            g.drawLine(QPointF(4.6, -1.1), QPointF(1.1, -4.6));
+            g.drawLine(QPointF(-7, 7), QPointF(-4.9, 4.9));
             g.restore();
             g.save(); g.translate(tc); g.scale(s, s);
             g.setPen(QPen(th ? pal.red : pal.tertiary, 1.4, Qt::SolidLine,
@@ -3470,12 +3349,6 @@ protected:
         textIn(g, label, fBtn, primary ? pal.primaryText : pal.text, r);
     }
 
-    // Opaque tooltip for the hovered/pinned chart segment:
-    // color dot + session name + that segment's time in the
-    // current period bucket. Follows the mouse (m_chartTipPos);
-    // a pinned tip with pos (-1,-1) anchors to the segment.
-    // Clamped inside the ranking card, flips below the cursor
-    // near the top so it never spills over the backdrop.
     void drawChartTip(QPainter& g, const QRectF& card, qreal s,
                       qreal cs, const Palette& pal) {
         if (m_chartTipBucket < 0 || m_exportMenu || m_periodMenu)
@@ -3509,7 +3382,7 @@ protected:
         QRectF tip(x, y, tipW, tipH);
         fillRound(g, tip.translated(0, 4 * cs), 10 * cs,
                   QColor(0, 0, 0, 110));
-        fillRound(g, tip, 10 * cs, pal.hoverBg); // opaque
+        fillRound(g, tip, 10 * cs, pal.hoverBg);
         strokeRound(g, tip, 10 * cs, pal.border);
         QColor dot = sessChartSegmentColor(m_chartTipSession, pal);
         fillRound(g, QRectF(tip.x() + 12 * cs, tip.y() + 13 * cs,
@@ -3526,17 +3399,14 @@ protected:
                       tipW - 24 * cs, 22 * cs),
                Qt::AlignLeft);
     }
-    // Stacked bars for the selected period + period select +
-    // Export select, below the ranking.
+
     void drawRankingChart(QPainter& g, const QRectF& card, qreal s,
                           qreal cs, const Palette& pal) {
         SessRankingGeom gm = sessRankingGeom(s);
         QRectF right = sessRankingRightCol(card, s, cs);
         qreal hx = right.x();
         qreal sectionY = sessRankingChartTop(card, s, cs);
-        // single column: divider above the chart (wide mode has
-        // the vertical column divider instead). Chart title
-        // (Chakra Petch, titles only) follows the selected period
+
         if (!gm.twoCol) {
             g.setPen(QPen(pal.border, 1 * cs));
             g.drawLine(QPointF(hx, sectionY - 5 * cs),
@@ -3548,7 +3418,7 @@ protected:
                QRectF(hx, sectionY + 6 * cs,
                       periodBtn.x() - hx - 10 * cs, 32 * cs),
                Qt::AlignLeft);
-        // period select (dropdown: 7d / 30d / 3 months / 1 year)
+
         {
             bool hov = m_sessHoverKind == 16 || m_periodMenu;
             fillRound(g, periodBtn, periodBtn.height() / 2,
@@ -3575,7 +3445,7 @@ protected:
         QRectF plot = cp.plot;
         qreal baseY = cp.baseY;
         qreal topY = cp.topY;
-        // subtle gridline at the max + baseline
+
         QColor grid = pal.border;
         grid.setAlpha(m_dark ? 110 : 160);
         g.setPen(QPen(grid, 1 * cs, Qt::DashLine));
@@ -3587,7 +3457,7 @@ protected:
         int tallest = 0;
         for (int d = 1; d < n; ++d)
             if (totals[size_t(d)] > totals[size_t(tallest)]) tallest = d;
-        // weekday short names, 0=Sun, per language (en pt es fr de it)
+
         static const char* kDay[6][7] = {
             {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"},
             {"Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"},
@@ -3595,7 +3465,7 @@ protected:
             {"Dim", "Lun", "Mar", "Mer", "Jeu", "Ven", "Sam"},
             {"So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"},
             {"Dom", "Lun", "Mar", "Mer", "Gio", "Ven", "Sab"}};
-        // month initials (1-year chart), per language
+
         static const char* kMonth[6][12] = {
             {"J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"},
             {"J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"},
@@ -3613,13 +3483,12 @@ protected:
         for (int d = 0; d < n; ++d) {
             qreal cx = plot.x() + slotW * (d + 0.5);
             qreal x = cx - barW / 2;
-            bool isCurrent = d == n - 1; // today / this week / month
+            bool isCurrent = d == n - 1;
             qint64 total = totals[size_t(d)];
             if (total > 0 && maxMs > 0) {
                 qreal totalH = (baseY - topY) * qreal(total) / maxMs;
                 qreal y = baseY;
-                // stacked segments, session order bottom -> top;
-                // clip to rounded-top bar shape
+
                 g.save();
                 QPainterPath clip;
                 QRectF bar(x, baseY - totalH, barW, totalH);
@@ -3638,18 +3507,18 @@ protected:
                         c = c.lighter(m_dark ? 128 : 112);
                         tipSeg = QRectF(x, y - segH, barW, segH);
                     } else if (tipActive) {
-                        c.setAlpha(145); // dim the rest
+                        c.setAlpha(145);
                     }
                     g.fillRect(QRectF(x, y - segH, barW, segH + 1), c);
                     y -= segH;
                 }
                 g.restore();
-                if (!tipSeg.isNull()) // hovered segment outline
+                if (!tipSeg.isNull())
                     strokeRound(g,
                                 tipSeg.adjusted(-1 * cs, -1 * cs,
                                                 1 * cs, 1 * cs),
                                 4 * cs, pal.text, 1.8 * cs);
-                if (isCurrent) { // current period: green outline
+                if (isCurrent) {
                     QPainterPath outline;
                     outline.addRoundedRect(bar, 4 * cs, 4 * cs);
                     g.setPen(QPen(pal.green, 1.6 * cs));
@@ -3664,19 +3533,17 @@ protected:
                            isCurrent ? pal.green : pal.secondary,
                            QRectF(lx, bar.y() - 19 * cs, lw, 17 * cs));
                 }
-            } else { // zero bucket: small baseline tick
+            } else {
                 QColor tick = pal.tertiary;
                 tick.setAlpha(110);
                 fillRound(g, QRectF(x, baseY - 2.5 * cs, barW, 2.5 * cs),
                           1.25 * cs, tick);
             }
-            // x labels per period: weekday (7d), day number every
-            // ~5 days (30d), week start d/M every other bar (3m),
-            // month initial (1y)
+
             QString xLabel;
             bool showLabel = true;
             if (m_chartPeriod == 0) {
-                int dow = starts[size_t(d)].dayOfWeek() % 7; // 0=Sun
+                int dow = starts[size_t(d)].dayOfWeek() % 7;
                 xLabel = QString::fromUtf8(
                     kDay[std::clamp(m_lang, 0, 5)][dow]);
             } else if (m_chartPeriod == 1) {
@@ -3700,7 +3567,7 @@ protected:
                        QRectF(lx, baseY + 4 * cs, lw, 17 * cs));
             }
         }
-        // Export select below the chart (dropdown: CSV)
+
         QRectF btn = sessRankingExportRect(card, s, cs);
         bool enabled = !m_sessions.empty();
         bool hov = enabled && (m_sessHoverKind == 14 || m_exportMenu);
@@ -3712,7 +3579,7 @@ protected:
         QString label = T("Export", "Exportar");
         QFont fChip = font(13 * cs, true);
         qreal lw = QFontMetricsF(fChip).horizontalAdvance(label);
-        qreal groupW = 15 * cs + 6 * cs + lw + 16 * cs; // + chevron
+        qreal groupW = 15 * cs + 6 * cs + lw + 16 * cs;
         qreal gx = btn.x() + (btn.width() - groupW) / 2;
         QColor fg = !enabled ? pal.tertiary
                              : hov ? pal.text : pal.secondary;
@@ -3755,7 +3622,7 @@ protected:
                 QRectF r = sessRowRect(panel, row, s);
                 if (r.bottom() < panel.y() || r.y() > panel.bottom())
                     continue;
-                if (row == total - 1) { // New session
+                if (row == total - 1) {
                     bool hov = m_sessHoverKind == 5;
                     if (hov) fillRound(g, r, 10 * s, pal.hoverBg);
                     QPointF c(r.x() + 20 * s, r.center().y());
@@ -3778,7 +3645,7 @@ protected:
             g.restore();
             return;
         }
-        // modal variants share the dim + card
+
         g.fillRect(rect(), QColor(0, 0, 0, 165));
         if (m_sessUi == SESS_RANKING) {
             SessRankingGeom gm = sessRankingGeom(s);
@@ -3814,7 +3681,7 @@ protected:
             g.drawLine(cc + QPointF(5.5, -5.5) * cs,
                        cc + QPointF(-5.5, 5.5) * cs);
             QRectF left = sessRankingLeftCol(card, s, cs);
-            if (gm.twoCol) { // vertical divider between columns
+            if (gm.twoCol) {
                 QRectF right = sessRankingRightCol(card, s, cs);
                 qreal dx = (left.right() + right.x()) / 2;
                 g.setPen(QPen(pal.border, 1 * cs));
@@ -3902,10 +3769,7 @@ protected:
                                     3.5 * cs, thumbH),
                           1.75 * cs, pal.border);
             }
-            // Total row below all sessions: divider + bold label,
-            // faint green fill so it reads apart from ranked rows.
-            // Fixed under the visible list (scrolls never hide it)
-            // and live: sums include the counting stretch.
+
             {
                 qreal slotY = left.y() + vis * 62 * cs;
                 g.setPen(QPen(pal.border, 1 * cs));
@@ -3965,7 +3829,7 @@ protected:
                    QRectF(input.x() + 14 * s, input.y(),
                           input.width() - 28 * s, input.height()),
                    Qt::AlignLeft);
-            if (!m_editText.isEmpty()) { // caret
+            if (!m_editText.isEmpty()) {
                 QFontMetricsF fm(fRow);
                 qreal cx = input.x() + 14 * s + fm.horizontalAdvance(m_editText);
                 if (cx < input.right() - 10 * s) {
@@ -4074,11 +3938,7 @@ protected:
         }
         (void)fSmallSemi;
     }
-    // hit kinds: 1 pill, 2 row(idx), 3 rename, 4 trash, 5 new,
-    // 6 confirm, 8 question, 10 cancel,
-    // 11 delete-confirm, 12 close-info, 13 close-ranking,
-    // 14 Export select, 15 Export dropdown "CSV" option,
-    // 16 chart period select, 17 period option (idx = period)
+
     void sessHit(const Layout& L, qreal s, const QPointF& p, int& kind,
                  int& idx) const {
         kind = 0; idx = -2;
@@ -4187,7 +4047,7 @@ protected:
         sessSync();
         bool wasActive = m_deleteIdx == m_activeSession;
         m_sessions.erase(m_sessions.begin() + m_deleteIdx);
-        if (wasActive) m_activeSession = -1; // falls back to Free
+        if (wasActive) m_activeSession = -1;
         else if (m_deleteIdx < m_activeSession) --m_activeSession;
         m_sessLastMs = EpochMs();
         m_sessCounting = sessIsCounting();
@@ -4207,7 +4067,7 @@ protected:
                 else if (kind == 4) {
                     m_deleteIdx = idx; m_sessUi = SESS_DELETE;
                 } else if (kind == 5) sessOpenEdit(-1, SESS_DROPDOWN);
-                else m_sessUi = SESS_NONE; // click outside closes
+                else m_sessUi = SESS_NONE;
                 break;
             case SESS_EDIT:
                 if (kind == 6) sessConfirmEdit();
@@ -4237,9 +4097,9 @@ protected:
                 } else if (kind == 17) {
                     m_periodMenu = false;
                     m_chartPeriod = std::clamp(idx, 0, 3);
-                    saveState(); // persist chartPeriod choice
+                    saveState();
                 } else if (m_exportMenu || m_periodMenu) {
-                    m_exportMenu = false; // outside click closes menus
+                    m_exportMenu = false;
                     m_periodMenu = false;
                 }
                 break;
@@ -4248,7 +4108,6 @@ protected:
         update();
     }
 
-    // ----------------------------------------------------------- pomodoro --
     qint64 pomoPhaseDurationMs() const {
         int minutes = m_pomoPhase == PHASE_FOCUS ? m_pomoFocusMin
                       : m_pomoPhase == PHASE_BREAK ? m_pomoBreakMin : 15;
@@ -4273,10 +4132,10 @@ protected:
         m_pomoRemainingMs = pomoPhaseDurationMs();
     }
     void pomoPhaseEnded() {
-        sessSync(); // credit the focus phase that just ended
+        sessSync();
         pomoAdvancePhase();
         m_pomoSteadyStart = Clock::now();
-        m_pomoRunning = true;  // next phase counts right away, hands-free
+        m_pomoRunning = true;
         if (m_alarmOn) startAlarmSoundCount(2);
         if (isMinimized())
             setWindowState(windowState() & ~Qt::WindowMinimized);
@@ -4330,7 +4189,6 @@ protected:
         }
     }
 
-    // -------------------------------------------------------------- state --
     qint64 elapsedMs() const {
         qint64 total = m_accumMs;
         if (m_running)
@@ -4354,14 +4212,14 @@ protected:
     }
     void saveState() {
         if (m_demo) return;
-        sessSync(); // credit study time before writing
+        sessSync();
         m_lastSaveMs = EpochMs();
         QSaveFile f(stateDir() + "/state.txt");
         if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) return;
         QString out;
         out += QString("dark=%1\n").arg(m_dark ? 1 : 0);
         out += QString("lang=%1\n").arg(langPersistCode(m_lang));
-        out += QStringLiteral("top=0\n"); // legacy key, pin removed
+        out += QStringLiteral("top=0\n");
         out += QString("running=%1\n").arg(m_running ? 1 : 0);
         out += QString("elapsed=%1\n").arg(elapsedMs());
         out += QString("savedAt=%1\n").arg(EpochMs());
@@ -4389,7 +4247,7 @@ protected:
                     ? sessEncode(m_sessions[m_activeSession].name)
                     : QString()) + "\n";
         for (const Session& se : m_sessions) {
-            // session=<name>|<totalMs>|<starts>|<date:ms,...>
+
             out += "session=" + sessEncode(se.name) + "|" +
                    QString::number(se.totalMs) + "|" +
                    QString::number(se.starts) + "|";
@@ -4408,8 +4266,7 @@ protected:
             out += QString::number(m_laps[i]);
         }
         out += "\n";
-        // lapSessions=<name|*|,...> parallel to laps ("*" = Free,
-        // empty = marker recorded before sessions were stored)
+
         out += "lapSessions=";
         for (size_t i = 0; i < m_laps.size(); ++i) {
             if (i) out += ",";
@@ -4420,7 +4277,7 @@ protected:
         }
         out += "\n";
         f.write(out.toUtf8());
-        f.commit();  // atomic: never corrupts state mid-write
+        f.commit();
     }
     void loadState() {
         QFile f(stateDir() + "/state.txt");
@@ -4439,9 +4296,9 @@ protected:
             if (key == "dark") m_dark = val.toInt() != 0;
             else if (key == "lang") {
                 int lang = langFromPersistCode(val);
-                if (lang >= 0) m_lang = lang; // else keep system guess
+                if (lang >= 0) m_lang = lang;
             }
-            else if (key == "top") { /* legacy key, ignored */ }
+            else if (key == "top") {   }
             else if (key == "running") wasRunning = val.toInt() != 0;
             else if (key == "elapsed") elapsed = val.toLongLong();
             else if (key == "savedAt") savedAt = val.toLongLong();
@@ -4494,12 +4351,12 @@ protected:
             }
         }
         m_activeSession = activeName.isEmpty() ? -1 : sessFind(activeName);
-        // snapshot at save time, for crediting time while closed
+
         qint64 timerRemainSave = m_timerRemainingMs;
         int pomoPhaseSave = m_pomoPhase, pomoCycleSave = m_pomoCycle;
         qint64 pomoRemainSave = m_pomoRemainingMs;
         if (wasRunning && savedAt > 0) {
-            qint64 extra = EpochMs() - savedAt;  // keeps counting while closed
+            qint64 extra = EpochMs() - savedAt;
             if (extra > 0) elapsed += extra;
             m_running = true;
             m_steadyStart = Clock::now();
@@ -4525,12 +4382,12 @@ protected:
         if (pomoWasRunning && savedAt > 0) {
             qint64 extra = std::max<qint64>(0, EpochMs() - savedAt);
             m_pomoRunning = true;
-            // walk through phases that elapsed while closed
+
             for (int guard = 0; guard < 10000 && extra >= m_pomoRemainingMs;
                  ++guard) {
                 extra -= m_pomoRemainingMs;
                 pomoAdvancePhase();
-                if (extra == 0) {  // ended exactly: pause at the boundary
+                if (extra == 0) {
                     m_pomoRunning = false;
                     break;
                 }
@@ -4540,8 +4397,7 @@ protected:
                 m_pomoSteadyStart = Clock::now();
             }
         }
-        // credit study time that elapsed while the app was closed
-        // (union of stopwatch / timer / Pomodoro-focus intervals)
+
         if (savedAt > 0 && m_activeSession >= 0) {
             qint64 extra = EpochMs() - savedAt;
             if (extra > 0) {
@@ -4597,12 +4453,6 @@ protected:
         setWindowFlag(Qt::WindowStaysOnTopHint, false);
     }
 
-    // -------------------------------------------------------------- alarm --
-    // Playback via QMediaPlayer for every sound (built-in wav and
-    // custom wav/mp3/ogg/m4a/flac alike). Repeats are counted on
-    // EndOfMedia: infinite loop (timer, 5 min cap), 2x (Pomodoro),
-    // 1x (preview/test). Missing/invalid custom file falls back to
-    // Classic with a gentle note in the sound modal.
     void ensurePlayer() {
         if (m_player) return;
         m_player = new QMediaPlayer(this);
@@ -4637,8 +4487,7 @@ protected:
         }
         return path;
     }
-    // Play soundId (0..4) `times` times, or forever when loop is set.
-    // A missing custom file plays Classic instead and leaves a note.
+
     void playSound(int soundId, int times, bool loop, bool preview) {
         ensurePlayer();
         m_player->stop();
@@ -4652,7 +4501,7 @@ protected:
         if (soundId == 4 && customAvailable()) {
             path = stateDir() + "/" + m_alarmCustomFile;
         } else {
-            if (soundId == 4) { // missing: gentle note, Classic plays
+            if (soundId == 4) {
                 m_soundNote = soundNoteTextForMissing();
                 m_playCustom = false;
                 m_playFellBack = true;
@@ -4690,19 +4539,19 @@ protected:
             m_playPreview = false;
             return;
         }
-        // invalid custom file: same intent, Classic sound, gentle note
+
         bool loop = m_playLoop, preview = m_playPreview;
         int left = m_playLeft;
         m_soundNote = T("That file could not be played — using Classic.",
                         "Não foi possível tocar esse arquivo — usando o Clássico.");
         playSound(0, left, loop, preview);
-        m_playFellBack = true; // playSound reset it; do not loop errors
+        m_playFellBack = true;
         if (m_soundOpen) update();
     }
-    void startAlarmSound(bool loop) { // timer alarm (loop) / legacy test
+    void startAlarmSound(bool loop) {
         playSound(m_alarmSound, 1, loop, false);
     }
-    void startAlarmSoundCount(int times) { // Pomodoro phase change
+    void startAlarmSoundCount(int times) {
         playSound(m_alarmSound, times, false, false);
     }
     void stopAlarmSound() {
@@ -4716,7 +4565,7 @@ protected:
     void selectSound(int soundId, bool preview) {
         if (soundId == 4 && !customAvailable()) {
             if (m_alarmCustomFile.isEmpty()) { chooseCustomSound(); return; }
-            m_alarmSound = 4; // keep the choice; playback falls back
+            m_alarmSound = 4;
             m_soundNote = soundNoteTextForMissing();
             saveState();
             if (preview) playSound(4, 1, false, true);
@@ -4748,7 +4597,7 @@ protected:
         }
         QString destName = "custom-alarm." + ext;
         QString dest = stateDir() + "/" + destName;
-        stopAlarmSound(); // release the previous custom file first
+        stopAlarmSound();
         bool copied = QFileInfo(src).absoluteFilePath() ==
                           QFileInfo(dest).absoluteFilePath();
         if (!copied) {
@@ -4762,7 +4611,7 @@ protected:
             update();
             return;
         }
-        // drop a previous custom file with a different extension
+
         for (const char* e : {"wav", "mp3", "ogg", "m4a", "flac"}) {
             QString other = stateDir() + "/custom-alarm." + e;
             if (other != dest) QFile::remove(other);
@@ -4772,12 +4621,12 @@ protected:
         m_alarmSound = 4;
         m_soundNote.clear();
         saveState();
-        playSound(4, 1, false, true); // test it right away
+        playSound(4, 1, false, true);
         update();
     }
     void closeSoundModal() {
         m_soundOpen = false;
-        if (m_playPreview) stopAlarmSound(); // previews end with modal
+        if (m_playPreview) stopAlarmSound();
         update();
     }
     void stopAlarm() {
@@ -4806,11 +4655,9 @@ protected:
         update();
     }
 
-    // ------------------------------------------------------------ actions --
     void refreshTimer() {
         if (m_running || m_timerRunning || m_pomoRunning || m_alarmRinging) {
-            // stopwatch centiseconds ~30 fps; timer/pomodoro 10 fps;
-            // alarm flash slower. 15 ms ticks burned CPU for nothing.
+
             m_tick->setInterval(m_alarmRinging ? 250
                                 : m_mode == MODE_STOPWATCH && m_running ? 33
                                                                         : 100);
@@ -4829,7 +4676,7 @@ protected:
         if ((m_sessUi == SESS_DROPDOWN || m_sessUi == SESS_RANKING) &&
             sessIsCounting() && m_activeSession >= 0 &&
             EpochMs() - m_sessUiTickMs >= 200) {
-            m_sessUiTickMs = EpochMs(); // session seconds tick live
+            m_sessUiTickMs = EpochMs();
             Layout L = computeLayout();
             QRectF area = m_sessUi == SESS_DROPDOWN
                               ? sessPanelRect(L, scale())
@@ -4841,12 +4688,12 @@ protected:
         else {
             Layout L = computeLayout();
             update(L.ring.adjusted(-6, -6, 6, 6).toAlignedRect());
-            // Reset undims once the stopwatch passes 0.01s
+
             if (m_mode == MODE_STOPWATCH && elapsedMs() < 100)
                 update(L.resetBtn.adjusted(-4, -4, 4, 4).toAlignedRect());
         }
     }
-    qreal transEase() const { // 0..1 ease-out cubic, 220 ms
+    qreal transEase() const {
         if (m_transFrom < 0) return 1;
         qreal p = m_transFrozen >= 0
                       ? m_transFrozen
@@ -4860,14 +4707,12 @@ protected:
         m_exportMenu = false; m_periodMenu = false;
         m_copyHoverIdx = -1;
         if (mode != m_mode && isVisible() && !isMinimized()) {
-            // Pre-render old + new frames ONCE; animation frames are
-            // alpha blits only. Clicking another mode mid-animation
-            // restarts cleanly from what is on screen.
+
             m_transOld = grab();
             int from = m_mode;
             m_mode = mode;
             m_transFrom = -1;
-            m_transNew = grab(); // plain new frame
+            m_transNew = grab();
             m_transFrom = from;
             m_transFrozen = -1;
             m_transStartMs = EpochMs();
@@ -4875,7 +4720,7 @@ protected:
         } else {
             m_mode = mode;
         }
-        refreshTimer(); // tick rate follows the visible mode
+        refreshTimer();
         saveState(); update();
     }
     void setDuration(qint64 ms) {
@@ -4973,11 +4818,10 @@ protected:
         update();
     }
     void addLap() {
-        // Mark works running or paused; only zero is disabled.
-        // A duplicate time (paused mark twice) is recorded as-is.
+
         qint64 now = elapsedMs();
         if (now <= 0) return;
-        // pad old markers (no session stored) so indexes stay aligned
+
         while (m_lapSessions.size() < m_laps.size())
             m_lapSessions.push_back(QString());
         m_laps.push_back(now);
@@ -4985,7 +4829,7 @@ protected:
             m_activeSession >= 0 &&
                     m_activeSession < int(m_sessions.size())
                 ? m_sessions[m_activeSession].name
-                : QStringLiteral("*")); // Free
+                : QStringLiteral("*"));
         m_scrollPx = 0;
         saveState();
         update();
@@ -5054,18 +4898,18 @@ protected:
             m_mode == MODE_TIMER ? timerRemainingMs()
             : m_mode == MODE_POMODORO ? pomoRemainingMs() : elapsedMs()));
     }
-    // Copy one marker's own duration (not the running total).
+
     void copyMarker(int i) {
         if (i < 0 || i >= int(m_laps.size())) return;
         qint64 dur = m_laps[i] - (i ? m_laps[i - 1] : 0);
         QGuiApplication::clipboard()->setText(FormatFull(dur));
-        m_copiedIdx = i; // check flash, cleared by m_copiedTimer
+        m_copiedIdx = i;
         if (m_copiedTimer) m_copiedTimer->start(1200);
         update();
     }
     void exportSessionsCsv() {
         if (m_sessions.empty()) return;
-        sessSync(); // credit live stretch before writing
+        sessSync();
         static const char* kCsvName[6] = {
             "sessions.csv", "sessoes.csv", "sesiones.csv",
             "sessions.csv", "sitzungen.csv", "sessioni.csv"};
@@ -5078,7 +4922,7 @@ protected:
         if (path.isEmpty()) return;
         QFile f(path);
         if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
-        f.write("\xEF\xBB\xBF"); // BOM so Excel opens accents correctly
+        f.write("\xEF\xBB\xBF");
         f.write(sessSessionsCsv().toUtf8());
     }
     void toggleFullscreen() {
@@ -5172,7 +5016,7 @@ protected:
                 m_copyHoverIdx = m_copiedIdx = -1;
                 saveState(); update();
                 break;
-            case BTN_LANG: // toggle the language dropdown
+            case BTN_LANG:
                 m_langMenu = !m_langMenu; update(); break;
             case BTN_LANG_ROW0: case BTN_LANG_ROW1: case BTN_LANG_ROW2:
             case BTN_LANG_ROW3: case BTN_LANG_ROW4: case BTN_LANG_ROW5:
@@ -5191,7 +5035,6 @@ protected:
         }
     }
 
-    // -------------------------------------------------------------- input --
     void mouseMoveEvent(QMouseEvent* e) override {
         if (m_sessUi != SESS_NONE) {
             int kind, idx;
@@ -5213,7 +5056,7 @@ protected:
                         m_chartTipBucket = bucket;
                         m_chartTipSession = session;
                         m_chartTipPos = e->position();
-                        m_chartTipPinned = false; // hover follows
+                        m_chartTipPinned = false;
                         changed = true;
                     }
                 } else if (!m_chartTipPinned &&
@@ -5223,7 +5066,7 @@ protected:
                 }
             }
             if (changed) {
-                if (m_sessUi == SESS_RANKING) // tooltip follows mouse
+                if (m_sessUi == SESS_RANKING)
                     update(sessRankingCard(scale())
                                .adjusted(-4, -4, 4, 4)
                                .toAlignedRect());
@@ -5273,10 +5116,9 @@ protected:
             !m_soundOpen && !m_pomoInfoOpen) {
             int hit = hitButton(L, e->position());
             if (hit >= BTN_LANG_ROW0 && hit <= BTN_LANG_ROW5)
-                doButton(hit); // select: persists + closes
+                doButton(hit);
             else {
-                // button toggles it shut; outside click closes too.
-                // Either way the click is swallowed (no Start etc.).
+
                 m_langMenu = false;
                 update();
             }
@@ -5295,15 +5137,14 @@ protected:
             int kind, idx;
             sessHit(L, scale(), e->position(), kind, idx);
             if (m_sessUi == SESS_INFO && kind == 0) {
-                // click outside the info card goes back
+
                 QRectF card = sessCardRect(400, 392, scale());
                 if (!card.contains(e->position()))
                     kind = 12;
             }
             if (m_sessUi == SESS_RANKING && kind == 0 && !m_exportMenu &&
                 !m_periodMenu) {
-                // click outside the ranking card closes it (an open
-                // dropdown closes first, in sessHandleClick)
+
                 QRectF card = sessRankingCard(scale());
                 if (!card.contains(e->position()))
                     kind = 13;
@@ -5316,7 +5157,7 @@ protected:
                     m_chartTipBucket = bucket;
                     m_chartTipSession = session;
                     m_chartTipPos = e->position();
-                    m_chartTipPinned = true; // click/touch pins it
+                    m_chartTipPinned = true;
                     update(sessRankingCard(scale())
                                .adjusted(-4, -4, 4, 4)
                                .toAlignedRect());
@@ -5329,7 +5170,7 @@ protected:
             return;
         }
         if (m_soundOpen && !L.soundCard.contains(e->position())) {
-            closeSoundModal(); // click outside (or on the Sound chip)
+            closeSoundModal();
             return;
         }
         if (m_helpOpen && !L.helpCard.contains(e->position()) &&
@@ -5563,13 +5404,12 @@ protected:
 private:
     bool m_demo = false;
     bool m_dark = true;
-    int m_lang = 0; // 0=en 1=pt 2=es 3=fr 4=de 5=it
+    int m_lang = 0;
     bool m_running = false;
     qint64 m_accumMs = 0;
     Clock::time_point m_steadyStart;
     std::vector<qint64> m_laps;
-    // session active at each marker (parallel to m_laps): name,
-    // "*" = Free, empty = marker from before this feature
+
     std::vector<QString> m_lapSessions;
     qreal m_scrollPx = 0;
     int m_mode = MODE_STOPWATCH;
@@ -5590,18 +5430,18 @@ private:
     int m_pomoSelectedField = 0;
     bool m_pomoFieldFresh = true;
     bool m_helpOpen = false;
-    qreal m_helpScroll = 0; // px, help modal (small windows)
+    qreal m_helpScroll = 0;
     bool m_pomoInfoOpen = false;
     bool m_soundOpen = false;
-    int m_alarmSound = 0; // 0..3 built-in, 4 = custom file
-    QString m_alarmCustomFile; // custom-alarm.<ext> in the state dir
-    QString m_alarmCustomName; // original filename, for display
-    QString m_soundNote;       // gentle fallback note in the modal
+    int m_alarmSound = 0;
+    QString m_alarmCustomFile;
+    QString m_alarmCustomName;
+    QString m_soundNote;
     std::vector<Session> m_sessions;
-    int m_activeSession = -1; // -1 = Free (counts nothing)
-    bool m_sessionAsk = true; // legacy state key: parsed/saved, ignored
+    int m_activeSession = -1;
+    bool m_sessionAsk = true;
     qint64 m_sessLastMs = 0;
-    qint64 m_sessUiTickMs = 0; // last live-seconds repaint
+    qint64 m_sessUiTickMs = 0;
     bool m_sessCounting = false;
     int m_sessUi = SESS_NONE;
     int m_sessReturnUi = SESS_NONE;
@@ -5612,18 +5452,17 @@ private:
     int m_sessHoverKind = 0, m_sessHoverIdx = -2;
     int m_hover = BTN_NONE, m_pressed = BTN_NONE;
     int m_copyHoverIdx = -1, m_pressedCopyIdx = -1, m_copiedIdx = -1;
-    bool m_langMenu = false; // header language dropdown open
-    bool m_exportMenu = false; // ranking Export dropdown open
-    bool m_periodMenu = false; // ranking chart period dropdown open
-    int m_chartPeriod = 0; // 0=7 days, 1=30 days, 2=3 months, 3=1 year
-    // chart segment tooltip: bucket/session + anchor (mouse pos,
-    // or (-1,-1) = segment center when pinned across a resize)
+    bool m_langMenu = false;
+    bool m_exportMenu = false;
+    bool m_periodMenu = false;
+    int m_chartPeriod = 0;
+
     int m_chartTipBucket = -1, m_chartTipSession = -1;
     QPointF m_chartTipPos{-1, -1};
-    bool m_chartTipPinned = false; // click/touch pinned it
+    bool m_chartTipPinned = false;
     QSize m_savedSize, m_preFullSize;
     bool m_preFullMaximized = false;
-    bool m_demoMaximized = false; // screenshot checks only
+    bool m_demoMaximized = false;
     bool m_hasSavedSize = false;
     QPixmap m_bgCache;
     QSize m_bgSize;
@@ -5632,10 +5471,10 @@ private:
     qreal m_bgSuperSample = 0;
     int m_transFrom = -1;
     qint64 m_transStartMs = 0;
-    qreal m_transFrozen = -1; // >=0: frozen progress (screenshot checks)
-    QPixmap m_transOld, m_transNew; // pre-rendered frames: blits only
+    qreal m_transFrozen = -1;
+    QPixmap m_transOld, m_transNew;
     QTimer* m_transTimer = nullptr;
-    qreal m_btnAmt[64] = {}; // hover grow: 0 normal, 1 = +5%, -0.4 pressed
+    qreal m_btnAmt[64] = {};
     QTimer* m_hoverTimer = nullptr;
     QTimer* m_copiedTimer = nullptr;
     qint64 m_hoverLastMs = 0;
@@ -5645,17 +5484,12 @@ private:
     QAudioOutput* m_audioOut = nullptr;
     bool m_playActive = false, m_playLoop = false, m_playPreview = false;
     bool m_playCustom = false, m_playFellBack = false;
-    int m_playLeft = 0; // repeats remaining, counted on EndOfMedia
+    int m_playLeft = 0;
 };
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
-    // Prefer the FFmpeg multimedia backend when its plugin is present:
-    // the AppImage bundles it (with its codec libs) but no GStreamer
-    // decoder plugins, so custom mp3/m4a/flac would not play there.
-    // Native installs without the plugin keep Qt's default backend,
-    // and a user-set QT_MEDIA_BACKEND always wins. Skipped when no
-    // audio output exists (the FFmpeg backend needs a real device).
+
     if (qEnvironmentVariableIsEmpty("QT_MEDIA_BACKEND") &&
         !QMediaDevices::audioOutputs().isEmpty()) {
         for (const QString& path : QCoreApplication::libraryPaths()) {
@@ -5666,8 +5500,7 @@ int main(int argc, char* argv[]) {
             }
         }
     }
-    // Poppins + Chakra Petch (titles) embedded in resources
-    // (OFL, licenses/Poppins-OFL.txt, licenses/ChakraPetch-OFL.txt)
+
     for (const char* f : {":/fonts/Poppins-Regular.ttf",
                           ":/fonts/Poppins-Medium.ttf",
                           ":/fonts/Poppins-SemiBold.ttf",
@@ -5703,7 +5536,7 @@ int main(int argc, char* argv[]) {
     }
     int shotIdx = args.indexOf(QStringLiteral("--screenshot"));
     if (shotIdx >= 0 && shotIdx + 2 < args.size()) {
-        // --screenshot <stopwatch|timer|pomodoro> <path.png> [WxH]
+
         StudyTimer w(true);
         if (args[shotIdx + 1].startsWith(QStringLiteral("pomodoro-info")))
             w.setDemoPomoInfo(args[shotIdx + 1].endsWith(QStringLiteral("-pt")));
@@ -5761,8 +5594,7 @@ int main(int argc, char* argv[]) {
         }
         if (args[shotIdx + 1].contains(QStringLiteral("-pt")))
             w.setDemoPt();
-        // --screenshot help-es / lang-menu-de / ranking-it ... :
-        // language suffix picks the demo language
+
         if (args[shotIdx + 1].contains(QStringLiteral("-es")))
             w.setDemoLang(2);
         else if (args[shotIdx + 1].contains(QStringLiteral("-fr")))
@@ -5792,6 +5624,6 @@ int main(int argc, char* argv[]) {
     }
 
     StudyTimer w;
-    w.show(); // opens windowed; never auto-maximizes
+    w.show();
     return app.exec();
 }
