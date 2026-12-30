@@ -2171,9 +2171,9 @@ static void DrawPlayIcon(Graphics& g, float cx, float cy, float s,
     g.FillPolygon(&brush, tri, 3);
 }
 
-// subtle pencil/book/notebook watermark, cached per size/theme/scale
-// (rebuilt only when one of those changes). Icons are small and faint
-// so they read as texture, never competing with the UI. Supersampled
+// pencil/book/notebook watermark, cached per size/theme/scale
+// (rebuilt only when one of those changes). Icons are small but
+// clearly visible as texture, never competing with the UI. Supersampled
 // 2x only on smaller windows; large/maximized windows render at 1x
 // device resolution and blit bilinear (bicubic full-screen every
 // repaint was a real cost while the timer ticked).
@@ -2196,8 +2196,8 @@ static void DrawWatermark(Graphics& g, float s, float w, float h) {
         bg.SetPixelOffsetMode(PixelOffsetModeHalf);
         bg.SetCompositingQuality(CompositingQualityHighQuality);
         bg.Clear(Color(0, 0, 0, 0));
-        Color ink = g_dark ? Color(11, 255, 255, 255) : Color(14, 0, 0, 0);
-        Pen pen(ink, 1.25f);
+        Color ink = g_dark ? Color(38, 255, 255, 255) : Color(42, 0, 0, 0);
+        Pen pen(ink, 1.5f);
         pen.SetStartCap(LineCapRound);
         pen.SetEndCap(LineCapRound);
         pen.SetLineJoin(LineJoinRound);

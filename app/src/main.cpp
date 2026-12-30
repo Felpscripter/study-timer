@@ -1316,8 +1316,8 @@ protected:
         return QFontMetricsF(f, g.device()).horizontalAdvance(t);
     }
 
-    // subtle pencil/book watermark, cached per size/theme/scale.
-    // Small faint icons = texture only. Supersampled 2x on smaller
+    // pencil/book watermark, cached per size/theme/scale.
+    // Small but clearly visible icons = texture. Supersampled 2x on smaller
     // windows; large/maximized render at device resolution and blit
     // only the dirty clip without smooth-transform cost per repaint.
     void drawWatermark(QPainter& g, const Palette& pal, qreal s,
@@ -1335,9 +1335,9 @@ protected:
             QPainter bg(&m_bgCache);
             bg.setRenderHint(QPainter::Antialiasing);
             bg.setRenderHint(QPainter::SmoothPixmapTransform);
-            QColor ink = m_dark ? QColor(255, 255, 255, 11)
-                                : QColor(0, 0, 0, 14);
-            bg.setPen(QPen(ink, 1.25 * s, Qt::SolidLine, Qt::RoundCap,
+            QColor ink = m_dark ? QColor(255, 255, 255, 38)
+                                : QColor(0, 0, 0, 42);
+            bg.setPen(QPen(ink, 1.5 * s, Qt::SolidLine, Qt::RoundCap,
                            Qt::RoundJoin));
             bg.setBrush(Qt::NoBrush);
             qreal step = 96 * s;
