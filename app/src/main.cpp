@@ -1391,10 +1391,18 @@ protected:
             m_bgSize = sz; m_bgDark = m_dark; m_bgScale = s;
             m_bgSuperSample = superSample;
         }
-        // blit only the dirty clip region, no smooth transform
+        // Blit only the dirty clip region, no smooth transform.
+        // The source rect is in the cache's physical pixels, so it
+        // must be scaled by the supersample factor: passing the
+        // logical clip unscaled blitted only the top-left quarter
+        // of the pattern (icons missing on the right and bottom).
         QRectF clip = g.clipBoundingRect().intersected(QRectF(0, 0, w, h));
-        if (!clip.isEmpty())
-            g.drawPixmap(clip.topLeft(), m_bgCache, clip);
+        if (!clip.isEmpty()) {
+            qreal ss = m_bgSuperSample > 0 ? m_bgSuperSample : 1;
+            g.drawPixmap(clip.topLeft(), m_bgCache,
+                         QRectF(clip.x() * ss, clip.y() * ss,
+                                clip.width() * ss, clip.height() * ss));
+        }
         (void)pal;
     }
 
