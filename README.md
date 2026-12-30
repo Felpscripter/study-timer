@@ -7,7 +7,7 @@ A project I developed to time my study sessions. Available for Windows and Linux
 Get the [latest release](https://github.com/Felpscripter/study-timer/releases/latest).
 
 - **Windows:** `StudyTimer-Setup.exe` to install, or `StudyTimer-portable.exe` to run without installing.
-- **Linux:** `StudyTimer-x86_64.AppImage`, then `chmod +x` and run it. On Ubuntu, install the `.deb` with `sudo apt install ./study-timer_1.10.2_amd64.deb` (enable the `universe` repository first if Qt is not found). On Arch Linux and CachyOS, the package in `packaging/arch` builds with `makepkg -si`.
+- **Linux:** `StudyTimer-x86_64.AppImage`, then `chmod +x` and run it. On Ubuntu, install the `.deb` with `sudo apt install ./study-timer_1.10.3_amd64.deb` (enable the `universe` repository first if Qt is not found). On Arch Linux and CachyOS, the package in `packaging/arch` builds with `makepkg -si`.
 
 Windows may show a SmartScreen warning because the app is not signed yet. Click **More info**, then **Run anyway**.
 

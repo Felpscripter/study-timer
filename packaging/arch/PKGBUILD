@@ -1,5 +1,5 @@
 pkgname=study-timer
-pkgver=1.10.2
+pkgver=1.10.3
 pkgrel=1
 pkgdesc="Stopwatch and countdown timer for study sessions"
 arch=('x86_64')
