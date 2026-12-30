@@ -1220,15 +1220,15 @@ protected:
             if (markerCopyRect(L, s, i).contains(p)) return i;
         return -1;
     }
-    // Ranking Export dropdown: one "CSV" option below the Export
-    // button (over the dimmed backdrop), flipping upward only when
-    // it would leave the window.
+    // Ranking Export dropdown: one "CSV" option opening DOWNWARD
+    // below the Export button, inside the modal (the card grows
+    // by the menu height while it is open, see sessRankingHeight).
+    // It never flips upward.
     QRectF rankingExportMenuRect(qreal s) const {
         qreal cs = sessRankingScale(s);
         QRectF btn = sessRankingExportRect(sessRankingCard(s), s, cs);
-        qreal y = btn.bottom() + 6 * cs;
-        if (y + 36 * cs > height() - 8 * cs) y = btn.y() - 42 * cs;
-        return QRectF(btn.x(), y, btn.width(), 36 * cs);
+        return QRectF(btn.x(), btn.bottom() + 6 * cs, btn.width(),
+                      36 * cs);
     }
     QRectF rankingExportOptionRect(qreal s) const {
         qreal cs = sessRankingScale(s);
@@ -2405,28 +2405,35 @@ protected:
         return QRectF((width() - cw) / 2, (height() - ch) / 2, cw, ch);
     }
     // Ranking modal geometry (also scale-capped, scrolls if many).
-    // Below the list: last-7-days chart + Export select.
+    // Below the list: Total row, period chart + Export select.
     static qreal sessRankingScale(qreal s) {
         return std::min(s, qreal(1.2));
     }
-    static qreal sessRankingHeight(int vis) {
+    static qreal sessRankingHeight(int vis, bool exportOpen = false) {
         // header 72 + rows (or empty note) + Total row 58 when there
-        // are sessions + chart/export section 214
-        return 72 + (vis > 0 ? vis * 54 + 58 : 54) + 214;
+        // are sessions + chart/export section 214; while the Export
+        // dropdown is open the card grows 42 (6 gap + 36 menu) so
+        // the menu opens downward inside the modal, never upward
+        // and never spilling over the backdrop.
+        return 72 + (vis > 0 ? vis * 54 + 58 : 54) + 214 +
+               (exportOpen ? 42 : 0);
     }
     int sessRankingVisible(qreal s) const {
         if (m_sessions.empty()) return 0;
         qreal cs = sessRankingScale(s);
         int vis = std::min(int(m_sessions.size()), 6);
         while (vis > 1 &&
-               sessRankingHeight(vis) * cs > height() - 32 * cs)
+               sessRankingHeight(vis, m_exportMenu) * cs >
+                   height() - 32 * cs)
             --vis;
         return vis;
     }
     QRectF sessRankingCard(qreal s) const {
         qreal cs = sessRankingScale(s);
-        return sessCardRect(440, sessRankingHeight(sessRankingVisible(s)),
-                            cs);
+        return sessCardRect(
+            440,
+            sessRankingHeight(sessRankingVisible(s), m_exportMenu),
+            cs);
     }
     QRectF sessRankingRow(const QRectF& card, int row, qreal cs) const {
         return QRectF(card.x() + 12 * cs,

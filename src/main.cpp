@@ -530,11 +530,14 @@ static std::vector<int> SessRankingOrder() {
     return order;
 }
 // Below the list: Total row (56, only when sessions exist), then
-// the last-7-days chart + Export select (section 214). The empty
-// state keeps its old height (no Total row).
+// the chart + Export select (section 214). The empty state keeps
+// its old height (no Total row). While the Export menu is open the
+// card grows 46 below the button so the downward menu fits inside
+// it; in a tight window SessRankingVisible trades a list row for
+// that space instead (the list scrolls).
 static float SessRankingHeight(int vis) {
     return 52.0f + (vis > 0 ? vis * 54.0f - 4.0f + 56.0f : 64.0f) +
-           214.0f;
+           214.0f + (vis > 0 && g_rankingExportOpen ? 46.0f : 0.0f);
 }
 static int SessRankingVisible(float s) {
     if (g_sessions.empty()) return 0;
@@ -574,12 +577,14 @@ static RectF SessRankingExportRect(const RectF& card, float s) {
     return RectF(card.X + (card.Width - bw) / 2,
                  SessRankingSectionY(card, s) + 164 * ms, bw, 36 * ms);
 }
-// The select opens upward: the button sits near the card's bottom.
+// The select opens downward, below the button; the card grows by
+// 46 while it is open (see SessRankingHeight), so the 40-tall menu
+// plus its 6 gap and the 14 bottom padding fit inside the card.
 static RectF SessRankingExportMenuRect(const RectF& card, float s) {
     float ms = SessModalScale(s);
     RectF btn = SessRankingExportRect(card, s);
     float mh = 40 * ms;
-    return RectF(btn.X, btn.Y - 6 * ms - mh, btn.Width, mh);
+    return RectF(btn.X, btn.GetBottom() + 6 * ms, btn.Width, mh);
 }
 static RectF SessRankingExportItemRect(const RectF& card, float s) {
     float ms = SessModalScale(s);
@@ -2288,7 +2293,7 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
                        RectF(cx - lw / 2, baseY + 4 * ms, lw, 17 * ms));
         }
     }
-    // select Exportar abaixo do grafico (abre para cima, ver menu)
+    // select Exportar abaixo do grafico (abre para baixo, ver menu)
     RectF btn = SessRankingExportRect(card, s);
     bool enabled = !g_sessions.empty();
     bool hov = enabled && (g_sessHoverKind == 14 || g_rankingExportOpen);
@@ -2321,9 +2326,9 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
     DrawTextIn(g, label, fChip, fg,
                RectF(gx + 21 * ms, btn.Y, lw + 4, btn.Height),
                StringAlignmentNear);
-    // chevron: down when closed, up while the menu is open above
+    // chevron always points down: the menu opens below the button
     float chx = gx + 21 * ms + lw + 11 * ms;
-    float dir = g_rankingExportOpen ? -1.0f : 1.0f;
+    float dir = 1.0f;
     g.DrawLine(&pen, chx - 4 * ms, icy - 2 * ms * dir, chx,
                icy + 2.5f * ms * dir);
     g.DrawLine(&pen, chx, icy + 2.5f * ms * dir, chx + 4 * ms,
@@ -2384,7 +2389,8 @@ static void DrawRankingPeriodMenu(Graphics& g, const RectF& card, float s,
                    StringAlignmentNear);
     }
 }
-// Export select dropdown (single CSV option), drawn over the chart.
+// Export select dropdown (single CSV option), below the button
+// inside the grown card.
 static void DrawRankingExportMenu(Graphics& g, const RectF& card, float s,
                                   const Palette& pal) {
     if (!g_rankingExportOpen || g_sessions.empty()) return;
@@ -2488,6 +2494,8 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
         }
         std::vector<int> order = SessRankingOrder();
         int vis = SessRankingVisible(s);
+        g_rankScroll = std::max(
+            0, std::min(g_rankScroll, (int)order.size() - vis));
         GraphicsState st = g.Save();
         g.SetClip(RectF(card.X + 8 * ms, card.Y + 48 * ms,
                         card.Width - 16 * ms, vis * 54 * ms + 4 * ms));
