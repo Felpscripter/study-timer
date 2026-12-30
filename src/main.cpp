@@ -527,9 +527,12 @@ static std::vector<int> SessRankingOrder() {
     });
     return order;
 }
-// Below the list: last-7-days chart + Export select (section 214).
+// Below the list: Total row (56, only when sessions exist), then
+// the last-7-days chart + Export select (section 214). The empty
+// state keeps its old height (no Total row).
 static float SessRankingHeight(int vis) {
-    return 52.0f + (vis > 0 ? vis * 54.0f - 4.0f : 64.0f) + 214.0f;
+    return 52.0f + (vis > 0 ? vis * 54.0f - 4.0f + 56.0f : 64.0f) +
+           214.0f;
 }
 static int SessRankingVisible(float s) {
     if (g_sessions.empty()) return 0;
@@ -549,10 +552,19 @@ static RectF SessRankingRow(const RectF& card, int row, float s) {
                  card.Y + 52 * ms + (row - g_rankScroll) * 54 * ms,
                  card.Width - 32 * ms, 50 * ms);
 }
+// Pinned below the visible rows (never scrolls away): the sum of
+// every session, even the ones below the scroll fold.
+static RectF SessRankingTotalRect(const RectF& card, float s) {
+    float ms = SessModalScale(s);
+    int vis = SessRankingVisible(s);
+    return RectF(card.X + 16 * ms, card.Y + (vis * 54.0f + 56.0f) * ms,
+                 card.Width - 32 * ms, 44 * ms);
+}
 static float SessRankingSectionY(const RectF& card, float s) {
     float ms = SessModalScale(s);
     int vis = SessRankingVisible(s);
-    return card.Y + (52.0f + (vis > 0 ? vis * 54.0f - 4.0f : 64.0f)) * ms;
+    return card.Y +
+           (52.0f + (vis > 0 ? vis * 54.0f - 4.0f + 56.0f : 64.0f)) * ms;
 }
 static RectF SessRankingExportRect(const RectF& card, float s) {
     float ms = SessModalScale(s);
@@ -2347,6 +2359,40 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
             FillRound(g, RectF(card.GetRight() - 11 * ms, thumbY, 4 * ms,
                                thumbH),
                       2 * ms, pal.tertiary);
+        }
+        { // Total: sum of all sessions (live while counting, via the
+          // display values + the ranking tick repaint)
+            long long sumTotal = 0, sumToday = 0, sumStarts = 0;
+            for (int i = 0; i < (int)g_sessions.size(); ++i) {
+                sumTotal += SessDisplayTotalMs(i);
+                sumToday += SessDisplayTodayMs(i);
+                sumStarts += g_sessions[i].starts;
+            }
+            RectF tr = SessRankingTotalRect(card, s);
+            Pen divider(pal.border, 1.0f * ms);
+            g.DrawLine(&divider, tr.X, tr.Y - 4 * ms, tr.GetRight(),
+                       tr.Y - 4 * ms);
+            FillRound(g, tr, 10 * ms, pal.hoverBg);
+            StrokeRound(g, tr, 10 * ms, pal.border);
+            FillRound(g, RectF(tr.X + 8 * ms, tr.Y + 9 * ms, 3 * ms,
+                               tr.Height - 18 * ms),
+                      1.5f * ms, pal.green);
+            DrawTextIn(g, L"Total", fRowSemiM, pal.text,
+                       RectF(tr.X + 20 * ms, tr.Y + 2 * ms,
+                             tr.Width - 20 * ms - 124 * ms, 22 * ms),
+                       StringAlignmentNear);
+            DrawTextIn(g, SessFormatMs(sumTotal), fRowSemiM, pal.text,
+                       RectF(tr.GetRight() - 124 * ms, tr.Y + 2 * ms,
+                             112 * ms, 22 * ms),
+                       StringAlignmentFar);
+            DrawTextIn(g,
+                       std::wstring(T(L"today ", L"hoje ")) +
+                           SessFormatMs(sumToday) + L"  ·  " +
+                           SessStartsText(sumStarts),
+                       fSmallM, pal.secondary,
+                       RectF(tr.X + 20 * ms, tr.Y + 24 * ms,
+                             tr.Width - 32 * ms, 18 * ms),
+                       StringAlignmentNear);
         }
         DrawRankingChart(g, card, s, pal);
         DrawRankingExportMenu(g, card, s, pal);

@@ -520,6 +520,10 @@ public:
                       week[6][0] == 2LL * 3600 * 1000 &&
                       week[6][1] == 30LL * 60 * 1000,
                   "weekly chart aggregation");
+            auto sums = sessRankingTotals();
+            check(sums.first == (4LL * 3600 + 45 * 60) * 1000 &&
+                      sums.second == (2LL * 3600 + 30 * 60) * 1000,
+                  "ranking Total row sums");
             m_pt = false;
             QString csv = sessSessionsCsv();
             check(csv.startsWith(QStringLiteral(
@@ -2316,8 +2320,9 @@ protected:
         return std::min(s, qreal(1.2));
     }
     static qreal sessRankingHeight(int vis) {
-        // header 72 + rows (or empty note) + chart/export section 214
-        return 72 + (vis > 0 ? vis * 54 : 54) + 214;
+        // header 72 + rows (or empty note) + Total row 58 when there
+        // are sessions + chart/export section 214
+        return 72 + (vis > 0 ? vis * 54 + 58 : 54) + 214;
     }
     int sessRankingVisible(qreal s) const {
         if (m_sessions.empty()) return 0;
@@ -2340,7 +2345,18 @@ protected:
     }
     qreal sessRankingSectionY(const QRectF& card, qreal s, qreal cs) const {
         int vis = sessRankingVisible(s);
-        return card.y() + (72 + (vis > 0 ? vis * 54 : 54)) * cs;
+        return card.y() + (72 + (vis > 0 ? vis * 54 + 58 : 54)) * cs;
+    }
+    // Grand totals for the ranking Total row: {all-time, today}
+    // summed over every session, live stretch included so the row
+    // ticks while counting (onTick repaints the card).
+    std::pair<qint64, qint64> sessRankingTotals() const {
+        qint64 total = 0, today = 0;
+        for (int i = 0; i < int(m_sessions.size()); ++i) {
+            total += sessDisplayTotalMs(i);
+            today += sessDisplayTodayMs(i);
+        }
+        return {total, today};
     }
     QRectF sessRankingExportRect(const QRectF& card, qreal s,
                                  qreal cs) const {
@@ -2930,6 +2946,45 @@ protected:
                 fillRound(g, QRectF(card.right() - 7 * cs, thumbY,
                                     3.5 * cs, thumbH),
                           1.75 * cs, pal.border);
+            }
+            // Total row below all sessions: divider + bold label,
+            // faint green fill so it reads apart from ranked rows.
+            // Fixed under the visible list (scrolls never hide it)
+            // and live: sums include the counting stretch.
+            {
+                qreal slotY = card.y() + (72 + vis * 54) * cs;
+                g.setPen(QPen(pal.border, 1 * cs));
+                g.drawLine(QPointF(hx, slotY + 2 * cs),
+                           QPointF(card.right() - 18 * cs,
+                                    slotY + 2 * cs));
+                QRectF r(card.x() + 12 * cs, slotY + 6 * cs,
+                         card.width() - 24 * cs, 50 * cs);
+                QColor fill = pal.green;
+                fill.setAlpha(m_dark ? 30 : 34);
+                QColor border = pal.green;
+                border.setAlpha(150);
+                fillRound(g, r, 10 * cs, pal.surface);
+                fillRound(g, r, 10 * cs, fill);
+                strokeRound(g, r, 10 * cs, border);
+                auto sums = sessRankingTotals();
+                qreal tx = r.x() + 12 * cs;
+                qreal totalW = 118 * cs;
+                textIn(g, T("Total", "Total"), fRowSemiCs, pal.text,
+                       QRectF(tx, r.y() + 4 * cs,
+                              r.right() - 12 * cs - totalW - tx,
+                              22 * cs),
+                       Qt::AlignLeft);
+                textIn(g, sessFormatMs(sums.first), fRowSemiCs,
+                       pal.text,
+                       QRectF(r.right() - 12 * cs - totalW,
+                              r.y() + 4 * cs, totalW, 22 * cs),
+                       Qt::AlignRight);
+                textIn(g, T("today ", "hoje ") +
+                              sessFormatMs(sums.second),
+                       fSmallCs, pal.secondary,
+                       QRectF(tx, r.y() + 27 * cs,
+                              r.width() - 24 * cs, 18 * cs),
+                       Qt::AlignLeft);
             }
             drawRankingChart(g, card, s, cs, pal);
             return;
