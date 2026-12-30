@@ -55,6 +55,8 @@ static int g_markerCopyPressed = -1; // marker index pressed on its copy icon
 static int g_markerCopiedIdx = -1;   // check-flash feedback after copying
 static long long g_markerCopiedUntilMs = 0;
 static bool g_rankingExportOpen = false; // Export select in ranking modal
+static int g_chartPeriod = 0; // ranking chart: 0=7d 1=30d 2=3mo 3=1y
+static bool g_chartPeriodOpen = false; // period select in ranking modal
 static float g_scale = 1.0f;                    // escala efetiva da interface
 static float g_baseScale = 1.0f;                // escala DPI do monitor
 static bool g_fullscreen = false;
@@ -585,37 +587,142 @@ static RectF SessRankingExportItemRect(const RectF& card, float s) {
     return RectF(menu.X + 4 * ms, menu.Y + 4 * ms,
                  menu.Width - 8 * ms, menu.Height - 8 * ms);
 }
-// Last 7 day keys + weekday (0=Sun), today last.
-static void SessWeekDays(std::string keys[7], int wdays[7]) {
-    std::time_t t = (std::time_t)(EpochMs() / 1000);
-    std::tm today = *std::localtime(&t);
-    for (int d = 0; d < 7; ++d) {
-        std::tm tmv = today;
-        tmv.tm_mday -= 6 - d;
-        tmv.tm_hour = 12; tmv.tm_min = 0; tmv.tm_sec = 0;
-        std::mktime(&tmv); // normalize across month/year bounds
-        char buf[16];
-        std::strftime(buf, sizeof(buf), "%Y-%m-%d", &tmv);
-        keys[d] = buf;
-        wdays[d] = tmv.tm_wday;
+// Period select: right end of the chart title row, menu below it
+// (over the plot, drawn last).
+static RectF SessRankingPeriodRect(const RectF& card, float s) {
+    float ms = SessModalScale(s);
+    float bw = std::min(150 * ms, card.Width - 36 * ms);
+    return RectF(card.GetRight() - 18 * ms - bw,
+                 SessRankingSectionY(card, s) + 8 * ms, bw, 26 * ms);
+}
+static RectF SessRankingPeriodMenuRect(const RectF& card, float s) {
+    float ms = SessModalScale(s);
+    RectF btn = SessRankingPeriodRect(card, s);
+    return RectF(btn.X, btn.GetBottom() + 6 * ms, btn.Width, 136 * ms);
+}
+static RectF SessRankingPeriodItemRect(const RectF& card, float s, int i) {
+    float ms = SessModalScale(s);
+    RectF menu = SessRankingPeriodMenuRect(card, s);
+    return RectF(menu.X + 4 * ms, menu.Y + 4 * ms + i * 32 * ms,
+                 menu.Width - 8 * ms, 32 * ms);
+}
+static const wchar_t* SessChartPeriodLabel(int period) {
+    switch (period) {
+        case 1: return T(L"Last 30 days", L"Últimos 30 dias");
+        case 2: return T(L"Last 3 months", L"Últimos 3 meses");
+        case 3: return T(L"Last year", L"Último ano");
+        default: return T(L"Last 7 days", L"Últimos 7 dias");
     }
 }
-// [day][session] ms for the stacked weekly chart; live stretch in
-// today's active-session segment.
-static std::vector<std::vector<long long>> SessWeekSegments() {
-    std::vector<std::vector<long long>> week(
-        7, std::vector<long long>(g_sessions.size(), 0));
-    std::string keys[7]; int wdays[7];
-    SessWeekDays(keys, wdays);
-    for (int d = 0; d < 7; ++d)
-        for (size_t i = 0; i < g_sessions.size(); ++i) {
-            auto it = g_sessions[i].days.find(keys[d]);
-            if (it != g_sessions[i].days.end()) week[d][i] = it->second;
+// One stacked bar of the ranking chart: [session] ms, axis label,
+// and whether it is the current (today / this week / this month) bar.
+struct SessChartBar {
+    std::vector<long long> segs;
+    long long total = 0;
+    std::wstring label;
+    bool showLabel = true;
+    bool current = false;
+};
+// Days since 1970-01-01 for a civil date (no timezone/DST involved),
+// so a stored "yyyy-MM-dd" day maps to an exact days-ago count.
+static long long SessDaysFromCivil(int y, int m, int d) {
+    y -= m <= 2;
+    long long era = (y >= 0 ? y : y - 399) / 400;
+    unsigned yoe = (unsigned)(y - era * 400);
+    unsigned doy = (153u * (unsigned)(m + (m > 2 ? -3 : 9)) + 2) / 5 +
+                   (unsigned)d - 1;
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + (long long)doe - 719468;
+}
+// Bars for the selected period, oldest first, current bar last:
+//   7d / 30d: one bar per day ending today (30d labels every 5 days)
+//   3 months: 13 weekly bars of 7 days ending today (91 days), the
+//             current week is the last 7 days; label = week start
+//   1 year:   12 calendar-month bars, current month last, month
+//             initial as label
+// The live stretch lands in the active session's current bar.
+static std::vector<SessChartBar> SessChartBars() {
+    int n = g_chartPeriod == 1 ? 30 : g_chartPeriod == 2 ? 13
+            : g_chartPeriod == 3 ? 12 : 7;
+    std::vector<SessChartBar> bars((size_t)n);
+    for (auto& b : bars) b.segs.assign(g_sessions.size(), 0);
+    std::time_t nowT = (std::time_t)(EpochMs() / 1000);
+    std::tm today = *std::localtime(&nowT);
+    auto dateDaysAgo = [&](int ago) {
+        std::tm tmv = today;
+        tmv.tm_mday -= ago;
+        tmv.tm_hour = 12; tmv.tm_min = 0; tmv.tm_sec = 0;
+        std::mktime(&tmv); // normalize across month/year bounds
+        return tmv;
+    };
+    static const wchar_t* kDayEn[7] = {L"Sun", L"Mon", L"Tue", L"Wed",
+                                       L"Thu", L"Fri", L"Sat"};
+    static const wchar_t* kDayPt[7] = {L"Dom", L"Seg", L"Ter", L"Qua",
+                                       L"Qui", L"Sex", L"Sáb"};
+    static const wchar_t* kMonEn[12] = {L"J", L"F", L"M", L"A", L"M", L"J",
+                                        L"J", L"A", L"S", L"O", L"N", L"D"};
+    static const wchar_t* kMonPt[12] = {L"J", L"F", L"M", L"A", L"M", L"J",
+                                        L"J", L"A", L"S", L"O", L"N", L"D"};
+    for (int i = 0; i < n; ++i) {
+        SessChartBar& b = bars[(size_t)i];
+        b.current = i == n - 1;
+        wchar_t buf[16];
+        if (g_chartPeriod == 3) {
+            int mon = ((today.tm_mon - (n - 1 - i)) % 12 + 12) % 12;
+            b.label = g_pt ? kMonPt[mon] : kMonEn[mon];
+        } else if (g_chartPeriod == 2) {
+            std::tm start = dateDaysAgo((n - 1 - i) * 7 + 6);
+            swprintf(buf, 16, L"%02d/%02d", start.tm_mday,
+                     start.tm_mon + 1);
+            b.label = buf;
+            b.showLabel = i % 2 == 0; // includes the current week
+        } else {
+            int ago = n - 1 - i;
+            std::tm day = dateDaysAgo(ago);
+            if (n == 7) {
+                b.label = g_pt ? kDayPt[day.tm_wday] : kDayEn[day.tm_wday];
+            } else {
+                swprintf(buf, 16, L"%02d/%02d", day.tm_mday,
+                         day.tm_mon + 1);
+                b.label = buf;
+                b.showLabel = ago % 5 == 0; // today, then every 5 days
+            }
         }
+    }
+    long long todayDays = SessDaysFromCivil(today.tm_year + 1900,
+                                            today.tm_mon + 1,
+                                            today.tm_mday);
+    for (size_t si = 0; si < g_sessions.size(); ++si) {
+        for (const auto& kv : g_sessions[si].days) {
+            int y = 0, m = 0, d = 0;
+            if (std::sscanf(kv.first.c_str(), "%d-%d-%d", &y, &m, &d) != 3)
+                continue;
+            int bucket = -1;
+            if (g_chartPeriod == 3) {
+                int diff = (today.tm_year * 12 + today.tm_mon) -
+                           ((y - 1900) * 12 + (m - 1));
+                if (diff >= 0 && diff < 12) bucket = 11 - diff;
+            } else {
+                long long ago = todayDays - SessDaysFromCivil(y, m, d);
+                if (ago >= 0) {
+                    if (g_chartPeriod == 0 && ago < 7)
+                        bucket = 6 - (int)ago;
+                    else if (g_chartPeriod == 1 && ago < 30)
+                        bucket = 29 - (int)ago;
+                    else if (g_chartPeriod == 2 && ago < 91)
+                        bucket = 12 - (int)(ago / 7);
+                }
+            }
+            if (bucket >= 0) bars[(size_t)bucket].segs[si] += kv.second;
+        }
+    }
     if (g_activeSession >= 0 &&
         g_activeSession < (int)g_sessions.size())
-        week[6][g_activeSession] += SessLiveExtraMs(g_activeSession);
-    return week;
+        bars.back().segs[(size_t)g_activeSession] +=
+            SessLiveExtraMs(g_activeSession);
+    for (auto& b : bars)
+        for (long long v : b.segs) b.total += v;
+    return bars;
 }
 static std::wstring SessChartFormatMs(long long ms) { // compact h/m
     long long mins = ms / 60000;
@@ -744,7 +851,7 @@ static void SessHandleClick(int kind, int idx) {
             else if (kind == 3) SessOpenEdit(idx, SESS_DROPDOWN);
             else if (kind == 4) { g_deleteIdx = idx; g_sessUi = SESS_DELETE; }
             else if (kind == 5) SessOpenEdit(-1, SESS_DROPDOWN);
-            else if (kind == 13) { g_rankScroll = 0; g_rankingExportOpen = false; g_sessUi = SESS_RANKING; }
+            else if (kind == 13) { g_rankScroll = 0; g_rankingExportOpen = false; g_chartPeriodOpen = false; g_sessUi = SESS_RANKING; }
             else if (kind == 8) { g_sessReturnUi = SESS_DROPDOWN; g_sessUi = SESS_INFO; }
             else g_sessUi = SESS_NONE; // clique fora fecha
             break;
@@ -763,11 +870,21 @@ static void SessHandleClick(int kind, int idx) {
             if (kind == 15) { // CSV option of the Export select
                 g_rankingExportOpen = false;
                 ExportSessionsCsv();
+            } else if (kind == 17) { // period option (idx = period)
+                g_chartPeriod = idx;
+                g_chartPeriodOpen = false;
+                SaveState();
             } else if (kind == 14) {
                 g_rankingExportOpen = !g_rankingExportOpen;
-            } else if (g_rankingExportOpen) {
-                g_rankingExportOpen = false; // click outside closes it only
-            } else if (kind == 12) g_sessUi = SESS_NONE; // X ou clique fora
+                g_chartPeriodOpen = false;
+            } else if (kind == 16) {
+                g_chartPeriodOpen = !g_chartPeriodOpen;
+                g_rankingExportOpen = false;
+            } else if (g_rankingExportOpen || g_chartPeriodOpen) {
+                // click outside closes the open select only
+                g_rankingExportOpen = false;
+                g_chartPeriodOpen = false;
+            } else if (kind == 12) { g_sessUi = SESS_NONE; g_rankingExportOpen = false; g_chartPeriodOpen = false; } // X ou clique fora
             break;
         default: break;
     }
@@ -856,6 +973,7 @@ static void SaveState() {
     f << L"pomoRemaining=" << PomoRemainingMs() << L"\n";
     f << L"pomoRunning=" << (g_pomoRunning ? 1 : 0) << L"\n";
     f << L"sessionAsk=" << (g_sessionAsk ? 1 : 0) << L"\n";
+    f << L"chartPeriod=" << g_chartPeriod << L"\n";
     f << L"sessionActive="
       << (g_activeSession >= 0 ? SessEncode(g_sessions[g_activeSession].name)
                                : std::wstring())
@@ -953,6 +1071,8 @@ static void LoadState() {
             else if (key == L"alarmCustomFile")
                 g_alarmCustomFile = SessDecode(val);
             else if (key == L"sessionAsk") g_sessionAsk = std::stoi(val) != 0;
+            else if (key == L"chartPeriod")
+                g_chartPeriod = std::max(0, std::min(3, std::stoi(val)));
             else if (key == L"sessionActive") activeName = SessDecode(val);
             else if (key == L"session") {
                 std::vector<std::wstring> parts;
@@ -2061,8 +2181,8 @@ static void DrawSessButton(Graphics& g, const RectF& r,
     DrawTextIn(g, label, fBtn, primary ? pal.primaryText : pal.text, r);
 }
 
-// Grafico dos ultimos 7 dias (barras empilhadas por sessao) +
-// select Exportar, abaixo do ranking.
+// Grafico do periodo selecionado (barras empilhadas por sessao),
+// select de periodo no titulo e select Exportar abaixo do ranking.
 static void DrawRankingChart(Graphics& g, const RectF& card, float s,
                              const Palette& pal) {
     float ms = SessModalScale(s), ratio = ms / s;
@@ -2073,18 +2193,18 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
         g.DrawLine(&pen, hx, sectionY + 4 * ms,
                    card.GetRight() - 18 * ms, sectionY + 4 * ms);
     }
-    DrawTextIn(g, T(L"Last 7 days", L"Últimos 7 dias"),
+    // title follows the selected period; the select sits at the
+    // right end of this row (drawn at the end of this function)
+    RectF periodBtn = SessRankingPeriodRect(card, s);
+    DrawTextIn(g, SessChartPeriodLabel(g_chartPeriod),
                MakeFont(14.5f * ratio, true, true), pal.text,
-               RectF(hx, sectionY + 10 * ms, card.Width - 36 * ms,
-                     24 * ms),
+               RectF(hx, sectionY + 10 * ms,
+                     periodBtn.X - hx - 8 * ms, 24 * ms),
                StringAlignmentNear);
-    auto week = SessWeekSegments();
-    long long totals[7] = {};
+    auto bars = SessChartBars();
+    int nb = (int)bars.size();
     long long maxMs = 0;
-    for (int d = 0; d < 7; ++d) {
-        for (long long v : week[d]) totals[d] += v;
-        maxMs = std::max(maxMs, totals[d]);
-    }
+    for (const auto& b : bars) maxMs = std::max(maxMs, b.total);
     RectF plot(hx, sectionY + 40 * ms, card.Width - 36 * ms, 96 * ms);
     float baseY = plot.GetBottom() - 2 * ms;
     float topY = plot.Y + 18 * ms; // espaco p/ rotulos de valor
@@ -2104,36 +2224,34 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
         Color(255, 255, 126, 182), Color(255, 77, 208, 216),
         Color(255, 245, 215, 110), Color(255, 156, 204, 101)};
     int tallest = 0;
-    for (int d = 1; d < 7; ++d)
-        if (totals[d] > totals[tallest]) tallest = d;
-    static const wchar_t* kDayEn[7] = {L"Sun", L"Mon", L"Tue", L"Wed",
-                                       L"Thu", L"Fri", L"Sat"};
-    static const wchar_t* kDayPt[7] = {L"Dom", L"Seg", L"Ter", L"Qua",
-                                       L"Qui", L"Sex", L"Sáb"};
-    std::string keys[7]; int wdays[7];
-    SessWeekDays(keys, wdays);
-    float slotW = plot.Width / 7;
+    for (int d = 1; d < nb; ++d)
+        if (bars[d].total > bars[tallest].total) tallest = d;
+    float slotW = plot.Width / (float)nb;
+    // 30 daily bars come out thin on their own; wider periods cap
+    // at the old 7-day bar width
     float barW = std::min(34 * ms, slotW * 0.58f);
+    float barR = std::min(4 * ms, barW / 2);
     Font* fVal = MakeFont(11 * ratio, true);
-    Font* fDay = MakeFont(11 * ratio, false);
-    Font* fDaySemi = MakeFont(11 * ratio, true);
-    for (int d = 0; d < 7; ++d) {
+    Font* fDay = MakeFont(nb > 13 ? 10 * ratio : 11 * ratio, false);
+    Font* fDaySemi = MakeFont(nb > 13 ? 10 * ratio : 11 * ratio, true);
+    for (int d = 0; d < nb; ++d) {
         float cx = plot.X + slotW * (d + 0.5f);
         float x = cx - barW / 2;
-        bool isToday = d == 6;
-        if (totals[d] > 0 && maxMs > 0) {
-            float totalH = (baseY - topY) * (float)totals[d] / (float)maxMs;
+        bool isToday = bars[d].current; // current day/week/month
+        if (bars[d].total > 0 && maxMs > 0) {
+            float totalH = (baseY - topY) * (float)bars[d].total /
+                           (float)maxMs;
             RectF bar(x, baseY - totalH, barW, totalH);
             GraphicsState st = g.Save();
             GraphicsPath clip;
-            RoundRectPath(clip, bar, 4 * ms);
-            clip.AddRectangle(RectF(x, baseY - 4 * ms, barW, 4 * ms));
+            RoundRectPath(clip, bar, barR);
+            clip.AddRectangle(RectF(x, baseY - barR, barW, barR));
             g.SetClip(&clip);
             float y = baseY;
             for (size_t i = 0; i < g_sessions.size(); ++i) {
-                long long v = week[d][i];
+                long long v = bars[d].segs[i];
                 if (v <= 0) continue;
-                float segH = totalH * (float)v / (float)totals[d];
+                float segH = totalH * (float)v / (float)bars[d].total;
                 Color c = i == 0 ? pal.green : kSeg[i % 8];
                 if (!g_dark && i != 0)
                     c = Color(255, (BYTE)(c.GetR() * 0.82f),
@@ -2144,27 +2262,31 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
                 y -= segH;
             }
             g.Restore(st);
-            if (isToday) { // hoje destacado com contorno verde
+            if (isToday) { // periodo atual destacado com contorno verde
                 GraphicsPath outline;
-                RoundRectPath(outline, bar, 4 * ms);
+                RoundRectPath(outline, bar, barR);
                 Pen pen(pal.green, 1.6f * ms);
                 g.DrawPath(&pen, &outline);
             }
-            if (d == tallest || isToday)
-                DrawTextIn(g, SessChartFormatMs(totals[d]), fVal,
+            if (d == tallest || isToday) {
+                float vw = std::max(slotW, 46 * ms);
+                DrawTextIn(g, SessChartFormatMs(bars[d].total), fVal,
                            isToday ? pal.green : pal.secondary,
-                           RectF(cx - slotW / 2, bar.Y - 19 * ms, slotW,
+                           RectF(cx - vw / 2, bar.Y - 19 * ms, vw,
                                  17 * ms));
+            }
         } else { // dia zerado: marquinha na base
             Color tick = pal.tertiary;
             tick = Color(110, tick.GetR(), tick.GetG(), tick.GetB());
             FillRound(g, RectF(x, baseY - 2.5f * ms, barW, 2.5f * ms),
                       1.25f * ms, tick);
         }
-        DrawTextIn(g, g_pt ? kDayPt[wdays[d]] : kDayEn[wdays[d]],
-                   isToday ? fDaySemi : fDay,
-                   isToday ? pal.green : pal.tertiary,
-                   RectF(cx - slotW / 2, baseY + 4 * ms, slotW, 17 * ms));
+        if (bars[d].showLabel) {
+            float lw = std::max(slotW, 40 * ms);
+            DrawTextIn(g, bars[d].label, isToday ? fDaySemi : fDay,
+                       isToday ? pal.green : pal.tertiary,
+                       RectF(cx - lw / 2, baseY + 4 * ms, lw, 17 * ms));
+        }
     }
     // select Exportar abaixo do grafico (abre para cima, ver menu)
     RectF btn = SessRankingExportRect(card, s);
@@ -2206,6 +2328,61 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
                icy + 2.5f * ms * dir);
     g.DrawLine(&pen, chx, icy + 2.5f * ms * dir, chx + 4 * ms,
                icy - 2 * ms * dir);
+    // period select (title row): label + chevron, menu opens below
+    bool phov = g_sessHoverKind == 16 || g_chartPeriodOpen;
+    FillRound(g, periodBtn, periodBtn.Height / 2,
+              phov ? pal.hoverBg : pal.surface);
+    StrokeRound(g, periodBtn, periodBtn.Height / 2, pal.border);
+    Font* fPeriod = MakeFont(11.5f * ratio, true);
+    DrawTextIn(g, SessChartPeriodLabel(g_chartPeriod), fPeriod,
+               phov ? pal.text : pal.secondary,
+               RectF(periodBtn.X + 12 * ms, periodBtn.Y,
+                     periodBtn.Width - 32 * ms, periodBtn.Height),
+               StringAlignmentNear);
+    float pcx = periodBtn.GetRight() - 14 * ms;
+    float pcy = periodBtn.Y + periodBtn.Height / 2;
+    float pdir = g_chartPeriodOpen ? -1.0f : 1.0f;
+    Pen ppen(phov ? pal.text : pal.secondary, 1.4f * ms);
+    ppen.SetStartCap(LineCapRound); ppen.SetEndCap(LineCapRound);
+    ppen.SetLineJoin(LineJoinRound);
+    g.DrawLine(&ppen, pcx - 4 * ms, pcy - 2 * ms * pdir, pcx,
+               pcy + 2.5f * ms * pdir);
+    g.DrawLine(&ppen, pcx, pcy + 2.5f * ms * pdir, pcx + 4 * ms,
+               pcy - 2 * ms * pdir);
+}
+// Period select dropdown (4 options), drawn over the chart, after
+// the Export menu so it wins where they overlap.
+static void DrawRankingPeriodMenu(Graphics& g, const RectF& card, float s,
+                                  const Palette& pal) {
+    if (!g_chartPeriodOpen) return;
+    float ms = SessModalScale(s), ratio = ms / s;
+    RectF menu = SessRankingPeriodMenuRect(card, s);
+    FillRound(g, RectF(menu.X, menu.Y + 4 * ms, menu.Width, menu.Height),
+              12 * ms, Color(90, 0, 0, 0));
+    FillRound(g, menu, 12 * ms, pal.surface);
+    StrokeRound(g, menu, 12 * ms, pal.border);
+    for (int i = 0; i < 4; ++i) {
+        RectF item = SessRankingPeriodItemRect(card, s, i);
+        bool hov = g_sessHoverKind == 17 && g_sessHoverIdx == i;
+        bool sel = i == g_chartPeriod;
+        if (hov) FillRound(g, item, 8 * ms, pal.hoverBg);
+        if (sel) { // check mark on the active period
+            float cx = item.X + 15 * ms, cy = item.Y + item.Height / 2;
+            Pen pen(pal.green, 1.8f * ms);
+            pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
+            pen.SetLineJoin(LineJoinRound);
+            g.DrawLine(&pen, cx - 4.5f * ms, cy, cx - 1.5f * ms,
+                       cy + 3.5f * ms);
+            g.DrawLine(&pen, cx - 1.5f * ms, cy + 3.5f * ms,
+                       cx + 5 * ms, cy - 4 * ms);
+        }
+        DrawTextIn(g, SessChartPeriodLabel(i),
+                   MakeFont(12 * ratio, sel),
+                   sel || hov ? pal.text : pal.secondary,
+                   RectF(item.X + 28 * ms, item.Y,
+                         item.Width - 28 * ms, item.Height),
+                   StringAlignmentNear);
+    }
 }
 // Export select dropdown (single CSV option), drawn over the chart.
 static void DrawRankingExportMenu(Graphics& g, const RectF& card, float s,
@@ -2306,6 +2483,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
                        StringAlignmentCenter, StringAlignmentNear);
             DrawRankingChart(g, card, s, pal);
             DrawRankingExportMenu(g, card, s, pal);
+            DrawRankingPeriodMenu(g, card, s, pal);
             return;
         }
         std::vector<int> order = SessRankingOrder();
@@ -2396,6 +2574,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
         }
         DrawRankingChart(g, card, s, pal);
         DrawRankingExportMenu(g, card, s, pal);
+        DrawRankingPeriodMenu(g, card, s, pal);
         return;
     }
     if (g_sessUi == SESS_EDIT) {
@@ -2529,7 +2708,8 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
 }
 // kinds: 1 pill, 2 row(idx), 3 rename, 4 trash, 5 new, 6 confirm,
 // 8 question, 10 cancel, 11 delete, 12 close, 13 ranking,
-// 14 Export select toggle, 15 CSV option
+// 14 Export select toggle, 15 CSV option, 16 period select toggle,
+// 17 period option (idx = period)
 static void SessHit(const Layout& L, float s, float x, float y, int& kind,
                     int& idx) {
     kind = 0; idx = -2;
@@ -2557,9 +2737,17 @@ static void SessHit(const Layout& L, float s, float x, float y, int& kind,
     if (g_sessUi == SESS_RANKING) {
         float ms = SessModalScale(s);
         RectF card = SessRankingCard(s);
+        if (g_chartPeriodOpen) {
+            for (int i = 0; i < 4; ++i)
+                if (Inside(SessRankingPeriodItemRect(card, s, i), x, y)) {
+                    kind = 17; idx = i; return;
+                }
+        }
         if (g_rankingExportOpen && !g_sessions.empty() &&
             Inside(SessRankingExportItemRect(card, s), x, y))
             kind = 15;
+        else if (Inside(SessRankingPeriodRect(card, s), x, y))
+            kind = 16;
         else if (!g_sessions.empty() &&
                  Inside(SessRankingExportRect(card, s), x, y))
             kind = 14;
@@ -4257,6 +4445,7 @@ static void DoButton(int id) {
             SessSync();
             g_rankScroll = 0;
             g_rankingExportOpen = false;
+            g_chartPeriodOpen = false;
             g_sessUi = SESS_RANKING;
             InvalidateRect(g_hwnd, nullptr, FALSE);
             break;
@@ -4604,6 +4793,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int delta = GET_WHEEL_DELTA_WPARAM(wp);
             if (g_sessUi == SESS_RANKING) {
                 g_rankingExportOpen = false;
+                g_chartPeriodOpen = false;
                 int maxScroll = std::max(
                     0, (int)g_sessions.size() -
                            SessRankingVisible(g_scale));
@@ -4681,13 +4871,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (g_sessUi != SESS_NONE) {
                 if (wp == VK_ESCAPE) {
-                    if (g_sessUi == SESS_RANKING && g_rankingExportOpen) {
+                    if (g_sessUi == SESS_RANKING &&
+                        (g_rankingExportOpen || g_chartPeriodOpen)) {
                         g_rankingExportOpen = false;
+                        g_chartPeriodOpen = false;
                     } else if (g_sessUi == SESS_INFO)
                         g_sessUi = g_sessReturnUi;
                     else if (g_sessUi == SESS_DELETE)
                         g_sessUi = SESS_DROPDOWN;
-                    else { g_sessUi = SESS_NONE; g_rankingExportOpen = false; }
+                    else { g_sessUi = SESS_NONE; g_rankingExportOpen = false; g_chartPeriodOpen = false; }
                     InvalidateRect(hwnd, nullptr, FALSE);
                 } else if (wp == VK_RETURN) {
                     if (g_sessUi == SESS_DELETE) SessHandleClick(11, -2);

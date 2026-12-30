@@ -413,6 +413,28 @@ public:
         m_sessUi = SESS_RANKING;
         update();
     }
+    void setDemoRankingPeriod(int period) {
+        // ranking screenshot in a longer period: seed a deterministic
+        // year of history behind the seeded week (demo only)
+        setDemoRanking();
+        m_chartPeriod = std::clamp(period, 0, 3);
+        for (size_t i = 0; i < m_sessions.size(); ++i) {
+            Session& se = m_sessions[i];
+            for (int ago = 7; ago < 365; ++ago) {
+                if ((ago + int(i) * 3) % 5 == 0) continue; // rest days
+                int v = (ago * 37 + int(i) * 53) % 90;
+                double recent = double(365 - ago) / 365.0;
+                qint64 minutes = qint64((25 + v) * (0.35 + 0.65 * recent))
+                                 - qint64(i) * 18;
+                if (minutes <= 0) continue;
+                qint64 ms = minutes * 60 * 1000;
+                se.days[QDate::currentDate().addDays(-ago)
+                            .toString(Qt::ISODate)] = ms;
+                se.totalMs += ms;
+            }
+        }
+        update();
+    }
     void setDemoRankingEmpty() {
         m_sessions.clear();
         m_activeSession = -1;
@@ -542,7 +564,53 @@ public:
             check(sessSessionsCsv().startsWith(QString::fromUtf8(
                       "Data;Sessão;Tempo;Inícios\n")),
                   "sessions CSV header PT");
+            // chart period aggregation: 30d daily, 3m weekly (13),
+            // 1y monthly (12); a 400-day-old entry is outside all
+            m_sessions[1].days[key(400)] = 5LL * 3600 * 1000;
+            auto bucketTotal = [](const std::vector<qint64>& segs) {
+                qint64 t = 0;
+                for (qint64 v : segs) t += v;
+                return t;
+            };
+            std::vector<QDate> starts;
+            auto d30 = sessChartSegments(1, &starts);
+            check(d30.size() == 30 &&
+                      starts.size() == 30 &&
+                      starts[29] == QDate::currentDate() &&
+                      bucketTotal(d30[29]) ==
+                          (2LL * 3600 + 30 * 60) * 1000 &&
+                      bucketTotal(d30[23]) == 30LL * 60 * 1000 &&
+                      bucketTotal(d30[22]) == 9LL * 3600 * 1000 &&
+                      d30[29][0] == 2LL * 3600 * 1000 &&
+                      d30[29][1] == 30LL * 60 * 1000,
+                  "chart 30 days aggregation");
+            auto w13 = sessChartSegments(2, &starts);
+            check(w13.size() == 13 &&
+                      bucketTotal(w13[12]) ==
+                          (4LL * 3600 + 45 * 60) * 1000 &&
+                      bucketTotal(w13[11]) == 9LL * 3600 * 1000,
+                  "chart 3 months weekly aggregation");
+            auto m12 = sessChartSegments(3, &starts);
+            qint64 yearSum = 0;
+            for (const auto& segs : m12) yearSum += bucketTotal(segs);
+            QDate today = QDate::currentDate();
+            check(m12.size() == 12 &&
+                      starts[11] == QDate(today.year(), today.month(), 1) &&
+                      yearSum == (13LL * 3600 + 45 * 60) * 1000 &&
+                      m12[11][0] >= 2LL * 3600 * 1000 &&
+                      m12[11][1] >= 30LL * 60 * 1000,
+                  "chart 1 year monthly aggregation");
+            check(sessChartPeriodLabel(1) ==
+                      QString::fromUtf8("Últimos 30 dias") &&
+                      sessChartPeriodLabel(3) ==
+                      QString::fromUtf8("Último 1 ano"),
+                  "chart period labels PT");
             m_pt = false;
+            check(sessChartPeriodLabel(0) ==
+                      QStringLiteral("Last 7 days") &&
+                      sessChartPeriodLabel(2) ==
+                      QStringLiteral("Last 3 months"),
+                  "chart period labels EN");
         }
         m_sessions.clear();
         Session a; a.name = QString::fromUtf8("Matemática");
@@ -1183,6 +1251,27 @@ protected:
                QRectF(opt.x() + 12 * cs, opt.y(), opt.width() - 12 * cs,
                       opt.height()),
                Qt::AlignLeft);
+    }
+    void drawPeriodMenu(QPainter& g, const Palette& pal, qreal s) {
+        if (!m_periodMenu || m_sessUi != SESS_RANKING) return;
+        qreal cs = sessRankingScale(s);
+        QRectF menu = rankingPeriodMenuRect(s);
+        fillRound(g, menu.translated(0, 4 * cs), 10 * cs,
+                  QColor(0, 0, 0, 90));
+        fillRound(g, menu, 10 * cs, pal.surface);
+        strokeRound(g, menu, 10 * cs, pal.border);
+        for (int i = 0; i < 4; ++i) {
+            QRectF opt = rankingPeriodOptionRect(s, i);
+            bool hov = m_sessHoverKind == 17 && m_sessHoverIdx == i;
+            bool cur = i == m_chartPeriod;
+            if (hov) fillRound(g, opt, 7 * cs, pal.hoverBg);
+            textIn(g, sessChartPeriodLabel(i), font(12.5 * cs, cur),
+                   cur ? pal.green
+                       : hov ? pal.text : pal.secondary,
+                   QRectF(opt.x() + 12 * cs, opt.y(),
+                          opt.width() - 12 * cs, opt.height()),
+                   Qt::AlignLeft);
+        }
     }
     void paintEvent(QPaintEvent* e) override {
         // Fast path: mode transition animates two pre-rendered frames
@@ -1839,6 +1928,7 @@ protected:
         if (m_sessUi != SESS_NONE)
             paintSessionUi(g, L, pal, s, fBtn, fSmall, fSmallSemi, fRow, fRowSemi);
         drawExportMenu(g, pal, s);
+        drawPeriodMenu(g, pal, s);
         if (m_soundOpen) paintSoundModal(g, L, pal, s, fSmall, fRow, fRowSemi);
         if (m_alarmRinging && m_flashPhase) {
             g.setPen(QPen(pal.red, 3));
@@ -2365,22 +2455,87 @@ protected:
                       sessRankingSectionY(card, s, cs) + 164 * cs, bw,
                       36 * cs);
     }
-    // Last 7 days, today rightmost: [day][session] ms, stacked.
-    // Live unsynced stretch lands in today's active-session segment.
-    std::vector<std::vector<qint64>> sessWeekSegments() const {
-        std::vector<std::vector<qint64>> week(
-            7, std::vector<qint64>(m_sessions.size(), 0));
+    // Chart period select: right end of the chart title row.
+    QRectF sessRankingPeriodRect(const QRectF& card, qreal s,
+                                 qreal cs) const {
+        qreal bw = std::min(154 * cs, card.width() - 36 * cs);
+        return QRectF(card.right() - 18 * cs - bw,
+                      sessRankingSectionY(card, s, cs) + 7 * cs, bw,
+                      29 * cs);
+    }
+    // Period dropdown: 4 options opening downward over the chart,
+    // fully inside the ranking card.
+    QRectF rankingPeriodMenuRect(qreal s) const {
+        qreal cs = sessRankingScale(s);
+        QRectF btn = sessRankingPeriodRect(sessRankingCard(s), s, cs);
+        return QRectF(btn.x(), btn.bottom() + 6 * cs, btn.width(),
+                      (4 * 32 + 8) * cs);
+    }
+    QRectF rankingPeriodOptionRect(qreal s, int idx) const {
+        qreal cs = sessRankingScale(s);
+        QRectF menu = rankingPeriodMenuRect(s);
+        return QRectF(menu.x() + 4 * cs,
+                      menu.y() + (4 + idx * 32) * cs,
+                      menu.width() - 8 * cs, 32 * cs);
+    }
+    QString sessChartPeriodLabel(int period) const {
+        switch (std::clamp(period, 0, 3)) {
+            case 1: return T("Last 30 days", "Últimos 30 dias");
+            case 2: return T("Last 3 months", "Últimos 3 meses");
+            case 3: return T("Last 1 year", "Último 1 ano");
+            default: return T("Last 7 days", "Últimos 7 dias");
+        }
+    }
+    // Chart buckets for a period, current bucket rightmost:
+    // [bucket][session] ms, stacked by session. 7/30 days are daily
+    // buckets, 3 months is 13 weekly buckets (91 days ending today),
+    // 1 year is 12 calendar-month buckets (current month last).
+    // Live unsynced stretch lands in the current bucket.
+    std::vector<std::vector<qint64>> sessChartSegments(
+            int period, std::vector<QDate>* starts = nullptr) const {
+        period = std::clamp(period, 0, 3);
+        int n = period == 1 ? 30 : period == 2 ? 13 : period == 3 ? 12 : 7;
         QDate today = QDate::currentDate();
-        for (int d = 0; d < 7; ++d) {
-            QString key = today.addDays(d - 6).toString(Qt::ISODate);
-            for (size_t i = 0; i < m_sessions.size(); ++i)
-                week[size_t(d)][i] = m_sessions[i].days.value(key, 0);
+        std::vector<QDate> bucketStarts;
+        bucketStarts.resize(size_t(n));
+        QDate firstMonth(today.year(), today.month(), 1);
+        firstMonth = firstMonth.addMonths(-11);
+        QDate rangeStart = period == 2 ? today.addDays(-90)
+                                       : today.addDays(-(n - 1));
+        for (int b = 0; b < n; ++b)
+            bucketStarts[size_t(b)] =
+                period == 3 ? firstMonth.addMonths(b)
+                : period == 2 ? rangeStart.addDays(b * 7)
+                              : rangeStart.addDays(b);
+        if (starts) *starts = bucketStarts;
+        std::vector<std::vector<qint64>> buckets(
+            size_t(n), std::vector<qint64>(m_sessions.size(), 0));
+        for (size_t i = 0; i < m_sessions.size(); ++i) {
+            for (auto it = m_sessions[i].days.constBegin();
+                 it != m_sessions[i].days.constEnd(); ++it) {
+                QDate date = QDate::fromString(it.key(), Qt::ISODate);
+                if (!date.isValid() || date > today) continue;
+                int b;
+                if (period == 3)
+                    b = (date.year() * 12 + date.month()) -
+                        (firstMonth.year() * 12 + firstMonth.month());
+                else if (period == 2) {
+                    qint64 diff = rangeStart.daysTo(date);
+                    b = diff < 0 ? -1 : int(diff / 7);
+                } else
+                    b = int(rangeStart.daysTo(date));
+                if (b >= 0 && b < n) buckets[size_t(b)][i] += it.value();
+            }
         }
         if (m_activeSession >= 0 &&
             m_activeSession < int(m_sessions.size()))
-            week[6][size_t(m_activeSession)] +=
+            buckets[size_t(n - 1)][size_t(m_activeSession)] +=
                 sessLiveExtraMs(m_activeSession);
-        return week;
+        return buckets;
+    }
+    // Last 7 days, today rightmost (period 0 of the chart above).
+    std::vector<std::vector<qint64>> sessWeekSegments() const {
+        return sessChartSegments(0);
     }
     static QString sessChartFormatMs(qint64 ms) { // compact h/m label
         qint64 mins = ms / 60000;
@@ -2659,26 +2814,49 @@ protected:
         textIn(g, label, fBtn, primary ? pal.primaryText : pal.text, r);
     }
 
-    // Last-7-days stacked bars + Export select, below the ranking.
+    // Stacked bars for the selected period + period select +
+    // Export select, below the ranking.
     void drawRankingChart(QPainter& g, const QRectF& card, qreal s,
                           qreal cs, const Palette& pal) {
         qreal hx = card.x() + 18 * cs;
         qreal sectionY = sessRankingSectionY(card, s, cs);
-        // divider + chart title (Chakra Petch, titles only)
+        // divider + chart title (Chakra Petch, titles only); the
+        // title follows the selected period
         g.setPen(QPen(pal.border, 1 * cs));
         g.drawLine(QPointF(hx, sectionY + 4 * cs),
                    QPointF(card.right() - 18 * cs, sectionY + 4 * cs));
-        textIn(g, T("Last 7 days", "Últimos 7 dias"),
+        QRectF periodBtn = sessRankingPeriodRect(card, s, cs);
+        textIn(g, sessChartPeriodLabel(m_chartPeriod),
                titleFont(14.5 * cs), pal.text,
-               QRectF(hx, sectionY + 10 * cs, card.width() - 36 * cs,
-                      24 * cs),
+               QRectF(hx, sectionY + 10 * cs,
+                      periodBtn.x() - hx - 8 * cs, 24 * cs),
                Qt::AlignLeft);
-        auto week = sessWeekSegments();
-        qint64 totals[7] = {};
+        // period select (dropdown: 7d / 30d / 3 months / 1 year)
+        {
+            bool hov = m_sessHoverKind == 16 || m_periodMenu;
+            fillRound(g, periodBtn, periodBtn.height() / 2,
+                      hov ? pal.hoverBg : pal.surface);
+            strokeRound(g, periodBtn, periodBtn.height() / 2,
+                        pal.border);
+            QColor fg = hov ? pal.text : pal.secondary;
+            textIn(g, sessChartPeriodLabel(m_chartPeriod),
+                   font(12 * cs, true), fg,
+                   QRectF(periodBtn.x() + 12 * cs, periodBtn.y(),
+                          periodBtn.width() - 36 * cs,
+                          periodBtn.height()),
+                   Qt::AlignLeft);
+            drawChevronDown(
+                g, QPointF(periodBtn.right() - 15 * cs,
+                           periodBtn.center().y()), cs, fg);
+        }
+        std::vector<QDate> starts;
+        auto buckets = sessChartSegments(m_chartPeriod, &starts);
+        int n = int(buckets.size());
+        std::vector<qint64> totals(size_t(n), 0);
         qint64 maxMs = 0;
-        for (int d = 0; d < 7; ++d) {
-            for (qint64 v : week[size_t(d)]) totals[d] += v;
-            maxMs = std::max(maxMs, totals[d]);
+        for (int d = 0; d < n; ++d) {
+            for (qint64 v : buckets[size_t(d)]) totals[size_t(d)] += v;
+            maxMs = std::max(maxMs, totals[size_t(d)]);
         }
         QRectF plot(hx, sectionY + 40 * cs, card.width() - 36 * cs,
                     96 * cs);
@@ -2699,24 +2877,31 @@ protected:
             QColor(255, 126, 182), QColor(77, 208, 216),
             QColor(245, 215, 110), QColor(156, 204, 101)};
         int tallest = 0;
-        for (int d = 1; d < 7; ++d)
-            if (totals[d] > totals[tallest]) tallest = d;
+        for (int d = 1; d < n; ++d)
+            if (totals[size_t(d)] > totals[size_t(tallest)]) tallest = d;
         static const char* kDayEn[7] = {"Sun", "Mon", "Tue", "Wed",
                                         "Thu", "Fri", "Sat"};
         static const char* kDayPt[7] = {"Dom", "Seg", "Ter", "Qua",
                                         "Qui", "Sex", "Sáb"};
-        QDate today = QDate::currentDate();
-        qreal slotW = plot.width() / 7;
-        qreal barW = std::min(34 * cs, slotW * 0.58);
+        static const char* kMonthEn[12] = {"J", "F", "M", "A", "M", "J",
+                                           "J", "A", "S", "O", "N", "D"};
+        static const char* kMonthPt[12] = {"J", "F", "M", "A", "M", "J",
+                                           "J", "A", "S", "O", "N", "D"};
+        qreal slotW = plot.width() / n;
+        // 30 daily bars stay thinner; weekly/monthly a bit wider
+        qreal barW = m_chartPeriod == 1
+                         ? slotW * 0.62
+                         : std::min(34 * cs, slotW * 0.62);
         QFont fVal = font(11 * cs, true);
         QFont fDay = font(11 * cs, false);
         QFont fDaySemi = font(11 * cs, true);
-        for (int d = 0; d < 7; ++d) {
+        for (int d = 0; d < n; ++d) {
             qreal cx = plot.x() + slotW * (d + 0.5);
             qreal x = cx - barW / 2;
-            bool isToday = d == 6;
-            if (totals[d] > 0 && maxMs > 0) {
-                qreal totalH = (baseY - topY) * qreal(totals[d]) / maxMs;
+            bool isCurrent = d == n - 1; // today / this week / month
+            qint64 total = totals[size_t(d)];
+            if (total > 0 && maxMs > 0) {
+                qreal totalH = (baseY - topY) * qreal(total) / maxMs;
                 qreal y = baseY;
                 // stacked segments, session order bottom -> top;
                 // clip to rounded-top bar shape
@@ -2727,9 +2912,9 @@ protected:
                 clip.addRect(QRectF(x, baseY - 4 * cs, barW, 4 * cs));
                 g.setClipPath(clip);
                 for (size_t i = 0; i < m_sessions.size(); ++i) {
-                    qint64 v = week[size_t(d)][i];
+                    qint64 v = buckets[size_t(d)][i];
                     if (v <= 0) continue;
-                    qreal segH = totalH * qreal(v) / qreal(totals[d]);
+                    qreal segH = totalH * qreal(v) / qreal(total);
                     QColor c = kSeg[i % 8];
                     if (!m_dark) c = c.darker(118);
                     if (i == 0) c = pal.green;
@@ -2737,31 +2922,56 @@ protected:
                     y -= segH;
                 }
                 g.restore();
-                if (isToday) { // today highlighted with green outline
+                if (isCurrent) { // current period: green outline
                     QPainterPath outline;
                     outline.addRoundedRect(bar, 4 * cs, 4 * cs);
                     g.setPen(QPen(pal.green, 1.6 * cs));
                     g.setBrush(Qt::NoBrush);
                     g.drawPath(outline);
                 }
-                if (d == tallest || isToday)
-                    textIn(g, sessChartFormatMs(totals[d]), fVal,
-                           isToday ? pal.green : pal.secondary,
-                           QRectF(cx - slotW / 2, bar.y() - 19 * cs,
-                                  slotW, 17 * cs));
-            } else { // zero day: small baseline tick
+                if (d == tallest || isCurrent) {
+                    qreal lw = std::max(slotW, 46 * cs);
+                    qreal lx = std::clamp(cx - lw / 2, plot.x(),
+                                          plot.right() - lw);
+                    textIn(g, sessChartFormatMs(total), fVal,
+                           isCurrent ? pal.green : pal.secondary,
+                           QRectF(lx, bar.y() - 19 * cs, lw, 17 * cs));
+                }
+            } else { // zero bucket: small baseline tick
                 QColor tick = pal.tertiary;
                 tick.setAlpha(110);
                 fillRound(g, QRectF(x, baseY - 2.5 * cs, barW, 2.5 * cs),
                           1.25 * cs, tick);
             }
-            int dow = today.addDays(d - 6).dayOfWeek() % 7; // 0=Sun
-            textIn(g, m_pt ? QString::fromUtf8(kDayPt[dow])
-                           : QString::fromLatin1(kDayEn[dow]),
-                   isToday ? fDaySemi : fDay,
-                   isToday ? pal.green : pal.tertiary,
-                   QRectF(cx - slotW / 2, baseY + 4 * cs, slotW,
-                          17 * cs));
+            // x labels per period: weekday (7d), day number every
+            // ~5 days (30d), week start d/M every other bar (3m),
+            // month initial (1y)
+            QString xLabel;
+            bool showLabel = true;
+            if (m_chartPeriod == 0) {
+                int dow = starts[size_t(d)].dayOfWeek() % 7; // 0=Sun
+                xLabel = m_pt ? QString::fromUtf8(kDayPt[dow])
+                              : QString::fromLatin1(kDayEn[dow]);
+            } else if (m_chartPeriod == 1) {
+                showLabel = d % 5 == 0 || isCurrent;
+                xLabel = QString::number(starts[size_t(d)].day());
+            } else if (m_chartPeriod == 2) {
+                showLabel = d % 2 == 0;
+                xLabel = starts[size_t(d)].toString(
+                    QStringLiteral("d/M"));
+            } else {
+                int mon = starts[size_t(d)].month() - 1;
+                xLabel = QString::fromLatin1(
+                    m_pt ? kMonthPt[mon] : kMonthEn[mon]);
+            }
+            if (showLabel) {
+                qreal lw = std::max(slotW, 30 * cs);
+                qreal lx = std::clamp(cx - lw / 2, plot.x(),
+                                      plot.right() - lw);
+                textIn(g, xLabel, isCurrent ? fDaySemi : fDay,
+                       isCurrent ? pal.green : pal.tertiary,
+                       QRectF(lx, baseY + 4 * cs, lw, 17 * cs));
+            }
         }
         // Export select below the chart (dropdown: CSV)
         QRectF btn = sessRankingExportRect(card, s, cs);
@@ -3124,7 +3334,8 @@ protected:
     // hit kinds: 1 pill, 2 row(idx), 3 rename, 4 trash, 5 new,
     // 6 confirm, 8 question, 10 cancel,
     // 11 delete-confirm, 12 close-info, 13 close-ranking,
-    // 14 Export select, 15 Export dropdown "CSV" option
+    // 14 Export select, 15 Export dropdown "CSV" option,
+    // 16 chart period select, 17 period option (idx = period)
     void sessHit(const Layout& L, qreal s, const QPointF& p, int& kind,
                  int& idx) const {
         kind = 0; idx = -2;
@@ -3151,11 +3362,19 @@ protected:
         if (m_sessUi == SESS_RANKING) {
             qreal cs = sessRankingScale(s);
             QRectF card = sessRankingCard(s);
+            if (m_periodMenu) {
+                for (int i = 0; i < 4; ++i)
+                    if (rankingPeriodOptionRect(s, i).contains(p)) {
+                        kind = 17; idx = i; return;
+                    }
+            }
             if (m_exportMenu && rankingExportOptionRect(s).contains(p))
                 kind = 15;
             else if (QRectF(card.right() - 46 * cs, card.y() + 12 * cs,
                             30 * cs, 30 * cs).contains(p))
                 kind = 13;
+            else if (sessRankingPeriodRect(card, s, cs).contains(p))
+                kind = 16;
             else if (!m_sessions.empty() &&
                      sessRankingExportRect(card, s, cs).contains(p))
                 kind = 14;
@@ -3260,12 +3479,26 @@ protected:
                 if (kind == 12) m_sessUi = m_sessReturnUi;
                 break;
             case SESS_RANKING:
-                if (kind == 13) { m_exportMenu = false; m_sessUi = SESS_NONE; }
-                else if (kind == 14) m_exportMenu = !m_exportMenu;
-                else if (kind == 15) {
+                if (kind == 13) {
+                    m_exportMenu = false; m_periodMenu = false;
+                    m_sessUi = SESS_NONE;
+                } else if (kind == 14) {
+                    m_periodMenu = false;
+                    m_exportMenu = !m_exportMenu;
+                } else if (kind == 15) {
                     m_exportMenu = false;
                     exportSessionsCsv();
-                } else if (m_exportMenu) m_exportMenu = false; // outside
+                } else if (kind == 16) {
+                    m_exportMenu = false;
+                    m_periodMenu = !m_periodMenu;
+                } else if (kind == 17) {
+                    m_periodMenu = false;
+                    m_chartPeriod = std::clamp(idx, 0, 3);
+                    saveState(); // persist chartPeriod choice
+                } else if (m_exportMenu || m_periodMenu) {
+                    m_exportMenu = false; // outside click closes menus
+                    m_periodMenu = false;
+                }
                 break;
             default: break;
         }
@@ -3407,6 +3640,7 @@ protected:
         out += QString("pomoRemaining=%1\n").arg(pomoRemainingMs());
         out += QString("pomoRunning=%1\n").arg(m_pomoRunning ? 1 : 0);
         out += QString("sessionAsk=%1\n").arg(m_sessionAsk ? 1 : 0);
+        out += QString("chartPeriod=%1\n").arg(m_chartPeriod);
         out += "sessionActive=" +
                (m_activeSession >= 0
                     ? sessEncode(m_sessions[m_activeSession].name)
@@ -3486,6 +3720,8 @@ protected:
             else if (key == "alarmCustomName")
                 m_alarmCustomName = sessDecode(val);
             else if (key == "sessionAsk") m_sessionAsk = val.toInt() != 0;
+            else if (key == "chartPeriod")
+                m_chartPeriod = std::clamp(val.toInt(), 0, 3);
             else if (key == "sessionActive") activeName = sessDecode(val);
             else if (key == "session") {
                 Session se;
@@ -3874,7 +4110,7 @@ protected:
         return 1 - q * q * q;
     }
     void setMode(int mode) {
-        m_exportMenu = false;
+        m_exportMenu = false; m_periodMenu = false;
         m_copyHoverIdx = -1;
         if (mode != m_mode && isVisible() && !isMinimized()) {
             // Pre-render old + new frames ONCE; animation frames are
@@ -4120,20 +4356,20 @@ protected:
     void doButton(int id) {
         switch (id) {
             case BTN_SESSION_PILL:
-                m_exportMenu = false;
+                m_exportMenu = false; m_periodMenu = false;
                 sessSync();
                 m_sessScroll = 0;
                 m_sessUi = SESS_DROPDOWN;
                 update();
                 break;
             case BTN_SESSION_INFO:
-                m_exportMenu = false;
+                m_exportMenu = false; m_periodMenu = false;
                 m_sessReturnUi = SESS_NONE;
                 m_sessUi = SESS_INFO;
                 update();
                 break;
             case BTN_RANKING:
-                m_exportMenu = false;
+                m_exportMenu = false; m_periodMenu = false;
                 sessSync();
                 m_sessScroll = 0;
                 m_sessUi = SESS_RANKING;
@@ -4263,9 +4499,10 @@ protected:
                 if (!card.contains(e->position()))
                     kind = 12;
             }
-            if (m_sessUi == SESS_RANKING && kind == 0 && !m_exportMenu) {
+            if (m_sessUi == SESS_RANKING && kind == 0 && !m_exportMenu &&
+                !m_periodMenu) {
                 // click outside the ranking card closes it (an open
-                // Export dropdown closes first, in sessHandleClick)
+                // dropdown closes first, in sessHandleClick)
                 QRectF card = sessRankingCard(scale());
                 if (!card.contains(e->position()))
                     kind = 13;
@@ -4402,8 +4639,10 @@ protected:
         }
         if (m_sessUi != SESS_NONE) {
             if (e->key() == Qt::Key_Escape) {
-                if (m_sessUi == SESS_RANKING && m_exportMenu)
-                    m_exportMenu = false;
+                if (m_sessUi == SESS_RANKING &&
+                    (m_exportMenu || m_periodMenu)) {
+                    m_exportMenu = false; m_periodMenu = false;
+                }
                 else if (m_sessUi == SESS_INFO) m_sessUi = m_sessReturnUi;
                 else if (m_sessUi == SESS_DELETE) m_sessUi = SESS_DROPDOWN;
                 else m_sessUi = SESS_NONE;
@@ -4539,6 +4778,8 @@ private:
     int m_hover = BTN_NONE, m_pressed = BTN_NONE;
     int m_copyHoverIdx = -1, m_pressedCopyIdx = -1, m_copiedIdx = -1;
     bool m_exportMenu = false; // ranking Export dropdown open
+    bool m_periodMenu = false; // ranking chart period dropdown open
+    int m_chartPeriod = 0; // 0=7 days, 1=30 days, 2=3 months, 3=1 year
     QSize m_savedSize, m_preFullSize;
     bool m_preFullMaximized = false;
     bool m_demoMaximized = false; // screenshot checks only
@@ -4644,6 +4885,15 @@ int main(int argc, char* argv[]) {
         } else if (args[shotIdx + 1].startsWith(
                        QStringLiteral("ranking-empty"))) {
             w.setDemoRankingEmpty();
+        } else if (args[shotIdx + 1].startsWith(
+                       QStringLiteral("ranking-30d"))) {
+            w.setDemoRankingPeriod(1);
+        } else if (args[shotIdx + 1].startsWith(
+                       QStringLiteral("ranking-3m"))) {
+            w.setDemoRankingPeriod(2);
+        } else if (args[shotIdx + 1].startsWith(
+                       QStringLiteral("ranking-1y"))) {
+            w.setDemoRankingPeriod(3);
         } else if (args[shotIdx + 1].startsWith(QStringLiteral("ranking"))) {
             if (args[shotIdx + 1].endsWith("-light")) w.setDemoLight();
             w.setDemoRanking();
