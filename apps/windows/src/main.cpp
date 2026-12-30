@@ -503,6 +503,8 @@ static int g_sessReturnUi = SESS_NONE;
 static int g_editIdx = -1, g_deleteIdx = -1;
 static std::wstring g_editText, g_editErrorText;
 static bool g_editError = false;
+static int g_editCaret = 0, g_editAnchor = 0;
+static bool g_editBlink = true, g_editDragging = false;
 static int g_sessScroll = 0;
 static int g_rankScroll = 0;
 static int g_sessHoverKind = 0, g_sessHoverIdx = -2;
@@ -1058,12 +1060,68 @@ static std::string SessSessionsCsv() {
     }
     return out;
 }
+static RectF EditInputRect(float s) {
+    RectF card = SessCardRect(400, 216, s);
+    return RectF(card.X + 24 * s, card.Y + 58 * s,
+                 card.Width - 48 * s, 46 * s);
+}
+static int EditSelStart() { return std::min(g_editAnchor, g_editCaret); }
+static int EditSelEnd() { return std::max(g_editAnchor, g_editCaret); }
+static void EditBlinkReset() {
+    g_editBlink = true;
+    if (g_hwnd) SetTimer(g_hwnd, 5, 530, nullptr);
+}
+static void EditSetCaret(int pos, bool extend) {
+    g_editCaret = std::clamp(pos, 0, (int)g_editText.size());
+    if (!extend) g_editAnchor = g_editCaret;
+    EditBlinkReset();
+    SessInvalidate();
+}
+static bool EditDeleteSelection() {
+    if (g_editAnchor == g_editCaret) return false;
+    int a = EditSelStart(), b = EditSelEnd();
+    g_editText.erase(a, b - a);
+    g_editCaret = g_editAnchor = a;
+    return true;
+}
+static void EditInsert(const std::wstring& raw) {
+    std::wstring clean;
+    for (wchar_t c : raw)
+        if (c >= 32 && c != 127) clean += c;
+    if (clean.empty()) return;
+    EditDeleteSelection();
+    int room = 40 - (int)g_editText.size();
+    if (room <= 0) return;
+    clean = clean.substr(0, room);
+    g_editText.insert(g_editCaret, clean);
+    g_editCaret += (int)clean.size();
+    g_editAnchor = g_editCaret;
+    g_editError = false;
+    EditBlinkReset();
+    SessInvalidate();
+}
+static std::wstring EditClipboardText() {
+    std::wstring out;
+    if (!OpenClipboard(g_hwnd)) return out;
+    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    if (h) {
+        const wchar_t* s = (const wchar_t*)GlobalLock(h);
+        if (s) {
+            out = s;
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    return out;
+}
 static void SessOpenEdit(int idx, int returnUi) {
     g_editIdx = idx;
     g_editText = idx >= 0 ? g_sessions[idx].name : L"";
+    g_editCaret = g_editAnchor = (int)g_editText.size();
     g_editError = false;
     g_sessReturnUi = returnUi;
     g_sessUi = SESS_EDIT;
+    EditBlinkReset();
     SessInvalidate();
 }
 static void SessConfirmEdit() {
@@ -1991,6 +2049,26 @@ static SizeF Measure(Graphics& g, const std::wstring& text, Font* font) {
     RectF bounds;
     g.MeasureString(text.c_str(), -1, font, PointF(0, 0), &bounds);
     return SizeF(bounds.Width, bounds.Height);
+}
+static int EditPosAt(float x) {
+    float s = g_scale;
+    RectF input = EditInputRect(s);
+    Graphics g(g_hwnd);
+    Font* f = MakeFont(13.5f, false);
+    float textX = input.X + 14 * s;
+    float avail = input.Width - 28 * s;
+    float caretW = Measure(g, g_editText.substr(0, g_editCaret), f).Width;
+    float offset = caretW > avail - 4 * s ? caretW - avail + 4 * s : 0;
+    float rel = x - textX + offset;
+    int best = 0;
+    float bestDist = 1e9f;
+    for (int i = 0; i <= (int)g_editText.size(); ++i) {
+        float w = Measure(g, g_editText.substr(0, i), f).Width;
+        float d = fabsf(w - rel);
+        if (d < bestDist) { bestDist = d; best = i; }
+    }
+    delete f;
+    return best;
 }
 static float MeasureWrappedHeight(Graphics& g, const std::wstring& text,
                                   Font* font, float width) {
@@ -3096,23 +3174,43 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
         RectF input(hx, card.Y + 58 * s, card.Width - 48 * s, 46 * s);
         FillRound(g, input, 10 * s, pal.bg);
         StrokeRound(g, input, 10 * s, g_editError ? pal.red : pal.text, 1.4f);
-        std::wstring shown = g_editText.empty()
+        bool empty = g_editText.empty();
+        std::wstring shown = empty
             ? T(L"Session name, e.g. Mathematics",
                 L"Nome da sessão, ex.: Matemática")
             : g_editText;
-        DrawTextIn(g, shown, fRow, g_editText.empty() ? pal.tertiary : pal.text,
-                   RectF(input.X + 14 * s, input.Y, input.Width - 28 * s,
-                         input.Height),
-                   StringAlignmentNear);
-        if (!g_editText.empty()) {
-            float cx = input.X + 14 * s + Measure(g, g_editText, fRow).Width;
-            if (cx < input.GetRight() - 10 * s) {
-                Pen pen(pal.text, 1.6f * s);
-                float cy = input.Y + input.Height / 2;
-                g.DrawLine(&pen, cx + 2 * s, cy - 10 * s, cx + 2 * s,
-                           cy + 10 * s);
-            }
+        float textX = input.X + 14 * s;
+        float avail = input.Width - 28 * s;
+        float caretW = empty ? 0
+            : Measure(g, g_editText.substr(0, g_editCaret), fRow).Width;
+        float offset = caretW > avail - 4 * s
+                           ? caretW - avail + 4 * s : 0;
+        GraphicsState clipState = g.Save();
+        g.SetClip(RectF(input.X + 6 * s, input.Y + 2 * s,
+                        input.Width - 12 * s, input.Height - 4 * s));
+        if (!empty && g_editAnchor != g_editCaret) {
+            float x1 = textX - offset +
+                Measure(g, g_editText.substr(0, EditSelStart()), fRow).Width;
+            float x2 = textX - offset +
+                Measure(g, g_editText.substr(0, EditSelEnd()), fRow).Width;
+            Color sel = pal.green;
+            sel = Color(g_dark ? 90 : 70, sel.GetR(), sel.GetG(), sel.GetB());
+            SolidBrush brush(sel);
+            g.FillRectangle(&brush, x1, input.Y + 8 * s, x2 - x1,
+                            input.Height - 16 * s);
         }
+        DrawTextIn(g, shown, fRow, empty ? pal.tertiary : pal.text,
+                   RectF(textX - offset, input.Y,
+                         avail + offset + 200 * s, input.Height),
+                   StringAlignmentNear);
+        if (g_editBlink) {
+            Pen pen(pal.text, 1.6f * s);
+            float cy = input.Y + input.Height / 2;
+            float cx = textX - offset + caretW;
+            g.DrawLine(&pen, cx + 1 * s, cy - 11 * s, cx + 1 * s,
+                       cy + 11 * s);
+        }
+        g.Restore(clipState);
         if (g_editError)
             DrawTextIn(g, g_editErrorText, fSmall, pal.red,
                        RectF(hx, card.Y + 110 * s, card.Width - 48 * s, 18 * s),
@@ -5472,6 +5570,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             Paint(hwnd);
             return 0;
         case WM_TIMER:
+            if (wp == 5) {
+                if (g_sessUi == SESS_EDIT) {
+                    g_editBlink = !g_editBlink;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else KillTimer(hwnd, 5);
+                return 0;
+            }
             if (wp == 4) {
                 KillTimer(hwnd, 4);
                 if (EpochMs() >= g_markerCopiedUntilMs)
@@ -5588,6 +5693,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             float x = (float)GET_X_LPARAM(lp), y = (float)GET_Y_LPARAM(lp);
             RECT rc; GetClientRect(hwnd, &rc);
             Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
+            if (g_editDragging && (wp & MK_LBUTTON)) {
+                EditSetCaret(EditPosAt(x), true);
+                SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
+                return 0;
+            }
             if (g_sessUi != SESS_NONE) {
                 g_markerCopyHover = -1;
                 int kind, idx;
@@ -5605,8 +5715,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
                 SetCursor(LoadCursorW(nullptr,
-                    (kind != 0 || winHit != BTN_NONE ||
-                     (g_sessUi == SESS_RANKING && g_chartTipBar >= 0))
+                    (g_sessUi == SESS_EDIT &&
+                     Inside(EditInputRect(g_scale), x, y))
+                        ? IDC_IBEAM
+                    : (kind != 0 || winHit != BTN_NONE ||
+                       (g_sessUi == SESS_RANKING && g_chartTipBar >= 0))
                         ? IDC_HAND : IDC_ARROW));
                 if (!g_trackingMouse) {
                     TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
@@ -5692,6 +5805,19 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (g_sessUi == SESS_RANKING && kind == 0)
 
                     SessChartTipUpdate(g_scale, x, y, true);
+                if (g_sessUi == SESS_EDIT &&
+                    Inside(EditInputRect(g_scale), x, y)) {
+                    int pos = EditPosAt(x);
+                    if (!(GetKeyState(VK_SHIFT) & 0x8000))
+                        g_editAnchor = pos;
+                    g_editCaret = pos;
+                    g_editDragging = true;
+                    SetCapture(hwnd);
+                    EditBlinkReset();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    SetFocus(hwnd);
+                    return 0;
+                }
                 SessHandleClick(kind, idx);
                 SetFocus(hwnd);
                 return 0;
@@ -5753,6 +5879,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_LBUTTONUP: {
+            if (g_editDragging) {
+                g_editDragging = false;
+                ReleaseCapture();
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             float x = (float)GET_X_LPARAM(lp), y = (float)GET_Y_LPARAM(lp);
             RECT rc; GetClientRect(hwnd, &rc);
             Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
@@ -5774,6 +5906,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_LBUTTONDBLCLK: {
+            if (g_sessUi == SESS_EDIT) {
+                float x = (float)GET_X_LPARAM(lp),
+                      y = (float)GET_Y_LPARAM(lp);
+                if (Inside(EditInputRect(g_scale), x, y)) {
+                    g_editAnchor = 0;
+                    EditSetCaret((int)g_editText.size(), true);
+                }
+                return 0;
+            }
             if (g_mini) {
                 float x = (float)GET_X_LPARAM(lp),
                       y = (float)GET_Y_LPARAM(lp);
@@ -5877,22 +6018,62 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_CHAR: {
             if (g_sessUi == SESS_EDIT && wp >= 32 && wp != 127 &&
                 !(GetKeyState(VK_CONTROL) & 0x8000)) {
-                if (g_editText.size() < 40) g_editText += (wchar_t)wp;
-                g_editError = false;
-                InvalidateRect(hwnd, nullptr, FALSE);
+                EditInsert(std::wstring(1, (wchar_t)wp));
             }
             return 0;
         }
         case WM_KEYDOWN: {
             if (g_sessUi == SESS_EDIT) {
+                bool ctrl = GetKeyState(VK_CONTROL) & 0x8000;
+                bool shift = GetKeyState(VK_SHIFT) & 0x8000;
                 if (wp == VK_ESCAPE) {
                     g_sessUi = g_sessReturnUi;
                     InvalidateRect(hwnd, nullptr, FALSE);
                 } else if (wp == VK_RETURN) {
                     SessConfirmEdit();
+                } else if (ctrl && wp == 'A') {
+                    g_editAnchor = 0;
+                    EditSetCaret((int)g_editText.size(), true);
+                } else if (ctrl && (wp == 'C' || wp == 'X')) {
+                    if (g_editAnchor != g_editCaret) {
+                        CopyTextToClipboard(g_editText.substr(
+                            EditSelStart(), EditSelEnd() - EditSelStart()));
+                        if (wp == 'X') {
+                            EditDeleteSelection();
+                            g_editError = false;
+                            EditBlinkReset();
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                        }
+                    }
+                } else if (ctrl && wp == 'V') {
+                    EditInsert(EditClipboardText());
+                } else if (wp == VK_LEFT) {
+                    if (!shift && g_editAnchor != g_editCaret)
+                        EditSetCaret(EditSelStart(), false);
+                    else EditSetCaret(g_editCaret - 1, shift);
+                } else if (wp == VK_RIGHT) {
+                    if (!shift && g_editAnchor != g_editCaret)
+                        EditSetCaret(EditSelEnd(), false);
+                    else EditSetCaret(g_editCaret + 1, shift);
+                } else if (wp == VK_HOME) {
+                    EditSetCaret(0, shift);
+                } else if (wp == VK_END) {
+                    EditSetCaret((int)g_editText.size(), shift);
                 } else if (wp == VK_BACK) {
-                    if (!g_editText.empty()) g_editText.pop_back();
+                    if (!EditDeleteSelection() && g_editCaret > 0) {
+                        g_editText.erase(g_editCaret - 1, 1);
+                        --g_editCaret;
+                        g_editAnchor = g_editCaret;
+                    }
                     g_editError = false;
+                    EditBlinkReset();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else if (wp == VK_DELETE) {
+                    if (!EditDeleteSelection() &&
+                        g_editCaret < (int)g_editText.size())
+                        g_editText.erase(g_editCaret, 1);
+                    g_editError = false;
+                    EditBlinkReset();
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
                 return 0;
