@@ -212,6 +212,10 @@ public:
             m_dark = true; m_pt = false; m_helpOpen = false;
             m_accumMs = 754321; m_running = false;
             m_laps = {61230, 121450, 179980, 243210};
+            m_lapSessions = {QStringLiteral("Biologia"),
+                             QStringLiteral("Biologia"),
+                             QString::fromUtf8("Matemática"),
+                             QStringLiteral("*")};
             m_timerDurationMs = m_timerRemainingMs = 25LL * 60 * 1000;
             m_timerRunning = false; m_timerFinished = false;
             m_pomoPhase = PHASE_FOCUS; m_pomoCycle = 2;
@@ -415,6 +419,10 @@ public:
                   qPrintable(sessFormatMs(se.totalMs)),
                   (long long)se.days.size());
         qInfo("active=%d ask=%d", m_activeSession, m_sessionAsk ? 1 : 0);
+        for (size_t i = 0; i < m_laps.size(); ++i)
+            qInfo("marker %d total=%lld session=%s", int(i) + 1,
+                  (long long)m_laps[i],
+                  qPrintable(markerSessionLabel(int(i))));
     }
     // dev check: counting / switching / free / pomodoro-break logic,
     // starts counter, h/m/s formatting, no day pruning, old-format parse
@@ -586,13 +594,32 @@ public:
         check(m_sessions[0].starts == startsBefore,
               "restart does not increment starts");
         addLap();
-        m_laps.clear(); // clear laps
+        m_laps.clear(); m_lapSessions.clear(); // clear laps
         m_running = false; sessSync();
         qint64 totalBefore = m_sessions[0].totalMs;
         resetAll();
         check(m_sessions[0].totalMs == totalBefore &&
                   m_sessions[0].starts == startsBefore,
               "reset/lap/clear never clear session time");
+        // markers record the session active at mark time
+        m_laps.clear(); m_lapSessions.clear();
+        m_running = false; m_accumMs = 60000;
+        selectSession(1); addLap();          // Biologia
+        selectSession(0); m_accumMs = 120000; addLap(); // Matemática
+        selectSession(-1); m_accumMs = 180000; addLap(); // Free
+        check(markerSessionLabel(0) == QStringLiteral("Biologia") &&
+                  markerSessionLabel(1) ==
+                      QString::fromUtf8("Matemática") &&
+                  markerSessionLabel(2) == QStringLiteral("Free"),
+              "marker records session at mark time");
+        // old markers (no stored session) stay blank, indexes align
+        m_laps = {1000}; m_lapSessions.clear();
+        selectSession(0); m_accumMs = 2000; addLap();
+        check(markerSessionLabel(0).isEmpty() &&
+                  markerSessionLabel(1) ==
+                      QString::fromUtf8("Matemática"),
+              "old marker has no session label");
+        m_laps.clear(); m_lapSessions.clear(); m_accumMs = 0;
         saveState();
         printSessions();
         if (failures > 0)
@@ -1714,6 +1741,31 @@ protected:
                     textIn(g, FormatFull(lapMs), fRowSemi, pal.text,
                            QRectF(L.lapsCard.x() + 70 * s, y, 120 * s, rowH),
                            Qt::AlignLeft);
+                    // session active when this marker was made,
+                    // italic and muted, elided before the total
+                    {
+                        QString sess = markerSessionLabel(i);
+                        if (!sess.isEmpty()) {
+                            QFont fSess = font(13.5 * s, false);
+                            fSess.setItalic(true);
+                            qreal totalW =
+                                textWidth(g, FormatFull(m_laps[i]), fRow);
+                            qreal sessX = L.lapsCard.x() + 84 * s +
+                                textWidth(g, FormatFull(lapMs), fRowSemi);
+                            qreal sessRight = L.lapsCard.right() -
+                                              52 * s - totalW - 18 * s;
+                            qreal sessW = sessRight - sessX;
+                            if (sessW > 24 * s) {
+                                QString shown =
+                                    QFontMetricsF(fSess, g.device())
+                                        .elidedText(sess, Qt::ElideRight,
+                                                    sessW);
+                                textIn(g, shown, fSess, pal.secondary,
+                                       QRectF(sessX, y, sessW, rowH),
+                                       Qt::AlignLeft);
+                            }
+                        }
+                    }
                     textIn(g, FormatFull(m_laps[i]), fRow, pal.secondary,
                            QRectF(L.lapsCard.right() - 162 * s, y, 110 * s, rowH),
                            Qt::AlignRight);
@@ -2220,6 +2272,13 @@ protected:
     QString activeSessionName() const {
         return m_activeSession >= 0 ? m_sessions[m_activeSession].name
                                     : T("Free", "Livre");
+    }
+    // Session recorded when marker i was made ("" for old markers).
+    QString markerSessionLabel(int i) const {
+        if (i < 0 || i >= int(m_lapSessions.size())) return QString();
+        const QString& v = m_lapSessions[size_t(i)];
+        if (v == QStringLiteral("*")) return T("Free", "Livre");
+        return v;
     }
 
     // session UI geometry (dropdown / edit / delete / info)
@@ -3309,6 +3368,17 @@ protected:
             out += QString::number(m_laps[i]);
         }
         out += "\n";
+        // lapSessions=<name|*|,...> parallel to laps ("*" = Free,
+        // empty = marker recorded before sessions were stored)
+        out += "lapSessions=";
+        for (size_t i = 0; i < m_laps.size(); ++i) {
+            if (i) out += ",";
+            if (i < m_lapSessions.size()) {
+                const QString& v = m_lapSessions[i];
+                out += v == QStringLiteral("*") ? v : sessEncode(v);
+            }
+        }
+        out += "\n";
         f.write(out.toUtf8());
         f.commit();  // atomic: never corrupts state mid-write
     }
@@ -3361,6 +3431,13 @@ protected:
             else if (key == "laps" && !val.isEmpty()) {
                 for (const QString& item : val.split(','))
                     if (!item.isEmpty()) m_laps.push_back(item.toLongLong());
+            }
+            else if (key == "lapSessions") {
+                m_lapSessions.clear();
+                for (const QString& item : val.split(','))
+                    m_lapSessions.push_back(
+                        item == QStringLiteral("*") ? item
+                                                    : sessDecode(item));
             } else if (key == "win") {
                 QStringList p = val.split(',');
                 if (p.size() == 2) {
@@ -3851,7 +3928,15 @@ protected:
         // A duplicate time (paused mark twice) is recorded as-is.
         qint64 now = elapsedMs();
         if (now <= 0) return;
+        // pad old markers (no session stored) so indexes stay aligned
+        while (m_lapSessions.size() < m_laps.size())
+            m_lapSessions.push_back(QString());
         m_laps.push_back(now);
+        m_lapSessions.push_back(
+            m_activeSession >= 0 &&
+                    m_activeSession < int(m_sessions.size())
+                ? m_sessions[m_activeSession].name
+                : QStringLiteral("*")); // Free
         m_scrollPx = 0;
         saveState();
         update();
@@ -3876,7 +3961,7 @@ protected:
             m_timerRunning = m_timerDurationMs > 0;
         } else {
             m_accumMs = 0;
-            m_laps.clear();
+            m_laps.clear(); m_lapSessions.clear();
             m_scrollPx = 0;
             m_copyHoverIdx = m_copiedIdx = -1;
             m_steadyStart = Clock::now();
@@ -3907,7 +3992,7 @@ protected:
         } else {
             m_running = false;
             m_accumMs = 0;
-            m_laps.clear();
+            m_laps.clear(); m_lapSessions.clear();
             m_scrollPx = 0;
             m_copyHoverIdx = m_copiedIdx = -1;
         }
@@ -4027,7 +4112,7 @@ protected:
             case BTN_RESTART: restart(); break;
             case BTN_RESET: resetAll(); break;
             case BTN_CLEAR_LAPS:
-                m_laps.clear(); m_scrollPx = 0;
+                m_laps.clear(); m_lapSessions.clear(); m_scrollPx = 0;
                 m_copyHoverIdx = m_copiedIdx = -1;
                 saveState(); update();
                 break;
@@ -4341,6 +4426,9 @@ private:
     qint64 m_accumMs = 0;
     Clock::time_point m_steadyStart;
     std::vector<qint64> m_laps;
+    // session active at each marker (parallel to m_laps): name,
+    // "*" = Free, empty = marker from before this feature
+    std::vector<QString> m_lapSessions;
     qreal m_scrollPx = 0;
     int m_mode = MODE_STOPWATCH;
     qint64 m_timerDurationMs = 25LL * 60 * 1000;

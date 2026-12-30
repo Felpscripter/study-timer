@@ -47,6 +47,9 @@ static bool g_alwaysTop = false;
 static long long g_accumMs = 0;                 // tempo acumulado (pausado)
 static Clock::time_point g_steadyStart;         // inicio do trecho atual
 static std::vector<long long> g_laps;           // tempos totais de cada volta
+// sessao ativa em cada marcador (paralelo a g_laps): nome,
+// L"*" = Livre, vazio = marcador antigo, sem sessao gravada
+static std::vector<std::wstring> g_lapSessions;
 static int g_markerCopyHover = -1;   // marker index under its copy icon
 static int g_markerCopyPressed = -1; // marker index pressed on its copy icon
 static int g_markerCopiedIdx = -1;   // check-flash feedback after copying
@@ -471,6 +474,13 @@ static std::wstring ActiveSessionName() {
     return g_activeSession >= 0 ? g_sessions[g_activeSession].name
                                 : T(L"Free", L"Livre");
 }
+// Session recorded when marker i was made (empty for old markers).
+static std::wstring MarkerSessionLabel(int i) {
+    if (i < 0 || i >= (int)g_lapSessions.size()) return L"";
+    const std::wstring& v = g_lapSessions[(size_t)i];
+    if (v == L"*") return T(L"Free", L"Livre");
+    return v;
+}
 static int SessListCount() { return (int)g_sessions.size() + 1; } // +Livre
 static RectF SessPanelRect(const RectF& pill, float s) {
     int rows = std::min(SessListCount() + 1, 7); // + "Nova sessao"
@@ -855,6 +865,17 @@ static void SaveState() {
         f << g_laps[i];
     }
     f << L"\n";
+    // lapSessions=<name|*|,...> parallel to laps ("*" = Free,
+    // empty = marker recorded before sessions were stored)
+    f << L"lapSessions=";
+    for (size_t i = 0; i < g_laps.size(); ++i) {
+        if (i) f << L",";
+        if (i < g_lapSessions.size()) {
+            const std::wstring& v = g_lapSessions[i];
+            f << (v == L"*" ? v : SessEncode(v));
+        }
+    }
+    f << L"\n";
     f.close();
     // escrita atomica: nunca corrompe o estado se o PC desligar no meio
     MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
@@ -957,6 +978,17 @@ static void LoadState() {
                 while (std::getline(ss, item, L',')) {
                     if (!item.empty()) g_laps.push_back(std::stoll(item));
                 }
+            }
+            else if (key == L"lapSessions") {
+                g_lapSessions.clear();
+                std::wstringstream ss(val);
+                std::wstring item;
+                // keep empty fields: they are old markers
+                while (std::getline(ss, item, L','))
+                    g_lapSessions.push_back(
+                        item == L"*" ? item : SessDecode(item));
+                if (!val.empty() && val.back() == L',')
+                    g_lapSessions.push_back(L"");
             } else if (key == L"win") {
                 std::wstringstream ss(val);
                 std::wstring item;
@@ -1406,18 +1438,19 @@ static void LoadEmbeddedFonts() {
     g_chakraLoaded = g_famChakra && g_famChakra->IsAvailable();
 }
 static Font* MakeFont(float size, bool semibold, bool title = false,
-                      bool medium = false) {
+                      bool medium = false, bool italic = false) {
     float px = size * g_scale;
     // cache: creating 9 GDI+ fonts per frame was pure overhead.
     // px rounded to 0.5 so hover-grow sizes share entries.
     struct FontEntry { float px; bool semi; bool title; bool medium;
-                       Font* font; };
+                       bool italic; Font* font; };
     static FontEntry cache[96];
     static int cacheCount = 0;
     float keyPx = floorf(px * 2.0f + 0.5f) / 2.0f;
     for (int i = 0; i < cacheCount; ++i)
         if (cache[i].px == keyPx && cache[i].semi == semibold &&
-            cache[i].title == title && cache[i].medium == medium)
+            cache[i].title == title && cache[i].medium == medium &&
+            cache[i].italic == italic)
             return cache[i].font;
     if (cacheCount >= 96) {
         for (int i = 0; i < cacheCount; ++i) delete cache[i].font;
@@ -1425,7 +1458,7 @@ static Font* MakeFont(float size, bool semibold, bool title = false,
     }
     Font* made = nullptr;
     auto finish = [&]() {
-        cache[cacheCount++] = {keyPx, semibold, title, medium, made};
+        cache[cacheCount++] = {keyPx, semibold, title, medium, italic, made};
         return made;
     };
     px = keyPx;
@@ -1449,7 +1482,8 @@ static Font* MakeFont(float size, bool semibold, bool title = false,
             return finish();
         }
         made = new Font(g_famPoppins, px,
-                        semibold ? FontStyleBold : FontStyleRegular,
+                        italic ? FontStyleItalic
+                        : semibold ? FontStyleBold : FontStyleRegular,
                         UnitPixel);
         return finish();
     }
@@ -1463,7 +1497,10 @@ static Font* MakeFont(float size, bool semibold, bool title = false,
         made = new Font(&base, px, FontStyleBold, UnitPixel); return finish();
     }
     FontFamily base(L"Segoe UI");
-    made = new Font(&base, px, FontStyleRegular, UnitPixel); return finish();
+    made = new Font(&base, px,
+                    italic ? FontStyleItalic : FontStyleRegular,
+                    UnitPixel);
+    return finish();
 }
 static void DrawTextIn(Graphics& g, const std::wstring& text, Font* font,
                        const Color& color, const RectF& rect,
@@ -3095,6 +3132,29 @@ static void Paint(HWND hwnd) {
                     DrawTextIn(g, FormatFull(lapMs), fRowSemi, pal.text,
                                RectF(L.lapsCard.X + 70 * s, y, 130 * s, rowH),
                                StringAlignmentNear);
+                    // session active when this marker was made,
+                    // italic and muted, elided before the total
+                    {
+                        std::wstring sess = MarkerSessionLabel(i);
+                        if (!sess.empty()) {
+                            Font* fSess = MakeFont(13.5f, false, false,
+                                                   false, true);
+                            float totalW =
+                                Measure(g, FormatFull(g_laps[i]), fRow)
+                                    .Width;
+                            float sessX = L.lapsCard.X + 84 * s +
+                                Measure(g, FormatFull(lapMs), fRowSemi)
+                                    .Width;
+                            float sessRight = L.lapsCard.GetRight() -
+                                              54 * s - totalW - 18 * s;
+                            float sessW = sessRight - sessX;
+                            if (sessW > 24 * s)
+                                DrawTextIn(g, sess, fSess, pal.secondary,
+                                           RectF(sessX, y, sessW, rowH),
+                                           StringAlignmentNear,
+                                           StringAlignmentCenter, true);
+                        }
+                    }
                     DrawTextIn(g, FormatFull(g_laps[i]), fRow, pal.secondary,
                                RectF(L.lapsCard.GetRight() - 164 * s, y,
                                      110 * s, rowH),
@@ -3982,7 +4042,15 @@ static void ToggleStartPause() {
 static void AddLap() {
     long long elapsed = ElapsedMs();
     if (elapsed <= 0) return; // paused marking allowed, even a duplicate
+    // pad old markers (no session stored) so indexes stay aligned
+    while (g_lapSessions.size() < g_laps.size())
+        g_lapSessions.push_back(L"");
     g_laps.push_back(elapsed);
+    g_lapSessions.push_back(
+        g_activeSession >= 0 &&
+                g_activeSession < (int)g_sessions.size()
+            ? g_sessions[g_activeSession].name
+            : std::wstring(L"*")); // Free
     g_scrollPx = 0;
     SaveState();
     InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -4011,7 +4079,7 @@ static void Restart() {
         return;
     }
     g_accumMs = 0;
-    g_laps.clear();
+    g_laps.clear(); g_lapSessions.clear();
     g_scrollPx = 0;
     g_markerCopyHover = g_markerCopyPressed = g_markerCopiedIdx = -1;
     g_steadyStart = Clock::now();
@@ -4045,7 +4113,7 @@ static void ResetAll() {
     }
     g_running = false;
     g_accumMs = 0;
-    g_laps.clear();
+    g_laps.clear(); g_lapSessions.clear();
     g_scrollPx = 0;
     g_markerCopyHover = g_markerCopyPressed = g_markerCopiedIdx = -1;
     RefreshTimer();
@@ -4208,7 +4276,7 @@ static void DoButton(int id) {
         case BTN_RESTART: Restart(); break;
         case BTN_RESET: ResetAll(); break;
         case BTN_CLEAR_LAPS:
-            g_laps.clear(); g_scrollPx = 0;
+            g_laps.clear(); g_lapSessions.clear(); g_scrollPx = 0;
             g_markerCopyHover = g_markerCopyPressed = g_markerCopiedIdx = -1;
             SaveState();
             InvalidateRect(g_hwnd, nullptr, FALSE);
