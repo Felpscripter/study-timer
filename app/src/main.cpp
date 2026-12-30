@@ -175,8 +175,8 @@ struct Layout {
     QRectF sessionPill, sessionInfoBtn, rankingBtn;
     QRectF themeBtn, pinBtn, minBtn, maxBtn, closeBtn, helpBtn, langBtn, githubLink;
     QRectF modeSeg, modeSwBtn, modeTimerBtn, modePomoBtn, ring;
-    QRectF lapBtn, mainBtn, restartBtn, skipBtn;
-    QRectF chipA, chipB; // secondary chips (chipB unused on stopwatch)
+    QRectF lapBtn, resetBtn, mainBtn, restartBtn, skipBtn;
+    QRectF chipA, chipB; // Alarm/Sound chips (timer/pomodoro only)
     QRectF lapsCard, clearLapsBtn, fieldRect[3], pomoFieldRect[2];
     QRectF soundCard, soundCloseBtn, soundAlarmRow, soundChooseBtn;
     QRectF soundRow[5], soundPlay[5], soundNoteRect;
@@ -710,6 +710,20 @@ protected:
             L.mainBtn = QRectF(x + sideW + gap, btnsY, mainW, bh);
             L.restartBtn = QRectF(L.mainBtn.right() + gap, btnsY, sideW, bh);
             L.skipBtn = QRectF(L.restartBtn.right() + gap, btnsY, sideW, bh);
+            L.resetBtn = QRectF(); // lapBtn is Reset here
+        } else if (m_mode == MODE_STOPWATCH) {
+            // Mark | Reset | Start | Restart in one row (Reset used
+            // to be a small chip below Start). Widths fit the 380px
+            // min window (scale 0.8) with PT labels.
+            qreal markW = 78 * s, resetW = 78 * s, mainW = 132 * s,
+                  restartW = 92 * s, gap = 8 * s;
+            qreal totalW = markW + resetW + mainW + restartW + gap * 3;
+            qreal x = (w - totalW) / 2;
+            L.lapBtn = QRectF(x, btnsY, markW, bh);
+            L.resetBtn = QRectF(L.lapBtn.right() + gap, btnsY, resetW, bh);
+            L.mainBtn = QRectF(L.resetBtn.right() + gap, btnsY, mainW, bh);
+            L.restartBtn = QRectF(L.mainBtn.right() + gap, btnsY, restartW, bh);
+            L.skipBtn = QRectF();
         } else {
             qreal mainW = 142 * s, sideW = 98 * s, gap = 10 * s;
             qreal x = (w - (sideW * 2 + mainW + gap * 2)) / 2;
@@ -717,15 +731,15 @@ protected:
             L.mainBtn = QRectF(x + sideW + gap, btnsY, mainW, bh);
             L.restartBtn = QRectF(x + sideW + gap + mainW + gap, btnsY, sideW, bh);
             L.skipBtn = QRectF();
+            L.resetBtn = QRectF(); // lapBtn is Reset here
         }
 
-        // secondary chips, centered: stopwatch Reset only (Export
-        // lives in the ranking modal); timer+pomodoro Alarm/Sound.
-        // Ctrl+C copies the current time; each marker row copies itself.
+        // secondary chips, centered: timer+pomodoro Alarm/Sound
+        // (Export lives in the ranking modal; stopwatch Reset is in
+        // the main row). Ctrl+C copies the current time.
         qreal linksY = btnsY + bh + 8 * s, linkH = 28 * s, linkGap = 8 * s;
         if (m_mode == MODE_STOPWATCH) {
-            L.chipA = QRectF((w - 92 * s) / 2, linksY, 92 * s, linkH);
-            L.chipB = QRectF();
+            L.chipA = L.chipB = QRectF();
         } else {
             qreal linksTotal = (112 + 96) * s + linkGap;
             qreal lx = (w - linksTotal) / 2;
@@ -733,7 +747,9 @@ protected:
             L.chipB = QRectF(L.chipA.right() + linkGap, linksY, 96 * s, linkH);
         }
 
-        qreal cardTop = linksY + linkH + 10 * s;
+        // no chip row on stopwatch: markers card moves up
+        qreal cardTop = m_mode == MODE_STOPWATCH ? btnsY + bh + 10 * s
+                                                 : linksY + linkH + 10 * s;
         qreal cardBottom = h - 48 * s;
         qreal cardW = std::min(w - L.pad * 2, 612 * s);
         L.lapsCard = QRectF((w - cardW) / 2, cardTop, cardW,
@@ -839,6 +855,7 @@ protected:
         if (in(L.modeTimerBtn)) return BTN_MODE_TIMER;
         if (in(L.modePomoBtn)) return BTN_MODE_POMO;
         if (in(L.mainBtn)) return BTN_MAIN;
+        if (m_mode == MODE_STOPWATCH && in(L.resetBtn)) return BTN_RESET;
         if (in(L.lapBtn)) return m_mode == MODE_STOPWATCH ? BTN_LAP : BTN_RESET;
         if (in(L.restartBtn)) return BTN_RESTART;
         if (m_mode == MODE_POMODORO) {
@@ -854,7 +871,6 @@ protected:
             if (in(L.chipA)) return BTN_ALARM_TOGGLE;
             if (in(L.chipB)) return BTN_SOUND;
         } else {
-            if (in(L.chipA)) return BTN_RESET;
             if (!m_laps.empty() && in(L.clearLapsBtn)) return BTN_CLEAR_LAPS;
         }
         if (in(L.githubLink)) return BTN_GITHUB;
@@ -871,7 +887,8 @@ protected:
                 if (m_mode == MODE_TIMER)
                     return m_alarmRinging || m_timerFinished ||
                            timerRemainingMs() != m_timerDurationMs;
-                return elapsedMs() > 0 || !m_laps.empty();
+                // stopwatch Reset only from 0.01s up (running/paused)
+                return elapsedMs() >= 10;
             case BTN_SOUND_PLAY4: // custom preview needs a chosen file
                 return customAvailable();
             case BTN_FIELD_H: case BTN_FIELD_M: case BTN_FIELD_S:
@@ -1559,6 +1576,7 @@ protected:
             drawButton(L.restartBtn, BTN_RESTART, T("Restart", "Reiniciar"), false);
         } else {
             drawButton(L.lapBtn, BTN_LAP, T("Mark", "Marcar"), false);
+            drawButton(L.resetBtn, BTN_RESET, T("Reset", "Zerar"), false);
             drawButton(L.mainBtn, BTN_MAIN,
                        m_running ? T("Pause", "Pausar")
                                  : (elapsed > 0 ? T("Resume", "Continuar")
@@ -1590,18 +1608,6 @@ protected:
                 drawBellIcon(g, ic, s, fg);
             } else if (id == BTN_SOUND) {
                 drawSpeakerIcon(g, ic, s, fg);
-            } else {
-                g.setPen(QPen(fg, 1.4 * s, Qt::SolidLine, Qt::RoundCap,
-                              Qt::RoundJoin));
-                g.setBrush(Qt::NoBrush);
-                g.save();
-                g.translate(ic);
-                g.scale(s, s);
-                // circular arrow (Reset)
-                g.drawArc(QRectF(-5.5, -5.5, 11, 11), 40 * 16, 290 * 16);
-                g.drawLine(QPointF(5.5, -4.5), QPointF(2.2, -5.2));
-                g.drawLine(QPointF(5.5, -4.5), QPointF(5.0, -1.2));
-                g.restore();
             }
             textIn(g, label, fSmall, fg,
                    QRectF(gx + 21 * s, r.y(), lw + 4, r.height()),
@@ -1614,9 +1620,7 @@ protected:
         if (m_mode == MODE_TIMER || m_mode == MODE_POMODORO) {
             drawLink(L.chipA, BTN_ALARM_TOGGLE, T("Alarm", "Alarme"));
             drawLink(L.chipB, BTN_SOUND, T("Sound", "Som"));
-        } else {
-            drawLink(L.chipA, BTN_RESET, T("Reset", "Zerar"));
-        }
+        } // stopwatch: no chip row, Reset is in the main row
 
         // bottom card
         if (m_mode == MODE_POMODORO) {
@@ -3796,6 +3800,9 @@ protected:
         else {
             Layout L = computeLayout();
             update(L.ring.adjusted(-6, -6, 6, 6).toAlignedRect());
+            // Reset undims once the stopwatch passes 0.01s
+            if (m_mode == MODE_STOPWATCH && elapsedMs() < 100)
+                update(L.resetBtn.adjusted(-4, -4, 4, 4).toAlignedRect());
         }
     }
     qreal transEase() const { // 0..1 ease-out cubic, 220 ms
@@ -4413,7 +4420,10 @@ protected:
             case Qt::Key_T: doButton(BTN_THEME); break;
             case Qt::Key_F11: toggleFullscreen(); break;
             case Qt::Key_Escape: if (isFullScreen()) toggleFullscreen(); break;
-            case Qt::Key_Delete: resetAll(); break;
+            case Qt::Key_Delete:
+                if (m_mode != MODE_STOPWATCH || elapsedMs() >= 10)
+                    resetAll();
+                break;
             case Qt::Key_C: if (ctrl) copyTime(); break;
             default: QWidget::keyPressEvent(e); break;
         }

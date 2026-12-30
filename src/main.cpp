@@ -1116,8 +1116,8 @@ struct Layout {
     RectF pomoInfoLink, pomoInfoCard, pomoInfoCloseBtn;
     RectF helpBtn, helpCard, helpCloseBtn, langBtn;
     RectF ring;
-    RectF lapBtn, mainBtn, restartBtn, skipBtn;
-    RectF chipLink[2]; // stopwatch: Reset only; timer/pomo: Alarm/Sound
+    RectF lapBtn, resetBtn, mainBtn, restartBtn, skipBtn;
+    RectF chipLink[2]; // timer/pomo only: Alarm/Sound chips
     RectF lapsCard, clearLapsBtn;
     RectF soundCard, soundCloseBtn, soundAlarmBtn;
     RectF soundRow[5], soundPlay[5], soundChooseBtn;
@@ -1176,6 +1176,20 @@ static Layout ComputeLayout(float w, float h) {
         L.mainBtn = RectF(x + sideW + gap, btnsY, mainW, bh);
         L.restartBtn = RectF(L.mainBtn.GetRight() + gap, btnsY, sideW, bh);
         L.skipBtn = RectF(L.restartBtn.GetRight() + gap, btnsY, sideW, bh);
+        L.resetBtn = RectF(0, 0, 0, 0); // lapBtn is Reset here
+    } else if (g_mode == MODE_STOPWATCH) {
+        // Mark | Reset | Start | Restart in one row (Reset used to
+        // be a small chip below Start). Widths fit the 380px min
+        // window (scale 0.8) with PT labels (Reiniciar/Continuar).
+        float markW = 78 * s, resetW = 78 * s, mainW = 132 * s,
+              restartW = 92 * s, gap = 8 * s;
+        float totalW = markW + resetW + mainW + restartW + gap * 3;
+        float x = (w - totalW) / 2.0f;
+        L.lapBtn = RectF(x, btnsY, markW, bh);
+        L.resetBtn = RectF(L.lapBtn.GetRight() + gap, btnsY, resetW, bh);
+        L.mainBtn = RectF(L.resetBtn.GetRight() + gap, btnsY, mainW, bh);
+        L.restartBtn = RectF(L.mainBtn.GetRight() + gap, btnsY, restartW, bh);
+        L.skipBtn = RectF(0, 0, 0, 0);
     } else {
         float mainW = 142 * s, sideW = 98 * s, gap = 10 * s;
         float totalW = sideW * 2 + mainW + gap * 2;
@@ -1184,22 +1198,24 @@ static Layout ComputeLayout(float w, float h) {
         L.mainBtn = RectF(x + sideW + gap, btnsY, mainW, bh);
         L.restartBtn = RectF(x + sideW + gap + mainW + gap, btnsY, sideW, bh);
         L.skipBtn = RectF(0, 0, 0, 0);
+        L.resetBtn = RectF(0, 0, 0, 0); // lapBtn is Reset here
     }
 
     float linksY = btnsY + bh + 8 * s, linkH = 28 * s, linkGap = 8 * s;
-    float linkW[2];
-    if (g_mode == MODE_STOPWATCH) { linkW[0] = 92; linkW[1] = 0; }
-    else { linkW[0] = 108; linkW[1] = 92; } // Alarm (bell+label+state), Sound
-    float linksTotal = (linkW[0] + linkW[1]) * s +
-                       (linkW[1] > 0 ? linkGap : 0.0f);
-    float lx = (w - linksTotal) / 2.0f; // Reset stays centered alone
-    L.chipLink[0] = RectF(lx, linksY, linkW[0] * s, linkH);
-    L.chipLink[1] = linkW[1] > 0
-        ? RectF(L.chipLink[0].GetRight() + linkGap, linksY,
-                linkW[1] * s, linkH)
-        : RectF(0, 0, 0, 0);
+    if (g_mode == MODE_STOPWATCH) {
+        L.chipLink[0] = L.chipLink[1] = RectF(0, 0, 0, 0);
+    } else { // Alarm (bell+label+state), Sound
+        float linkW[2] = {108, 92};
+        float linksTotal = (linkW[0] + linkW[1]) * s + linkGap;
+        float lx = (w - linksTotal) / 2.0f;
+        L.chipLink[0] = RectF(lx, linksY, linkW[0] * s, linkH);
+        L.chipLink[1] = RectF(L.chipLink[0].GetRight() + linkGap, linksY,
+                              linkW[1] * s, linkH);
+    }
 
-    float cardTop = linksY + linkH + 10 * s;
+    // no chip row on stopwatch: markers card moves up
+    float cardTop = g_mode == MODE_STOPWATCH ? btnsY + bh + 10 * s
+                                             : linksY + linkH + 10 * s;
     float cardBottom = h - 48 * s;
     float cardW = std::min(w - L.pad * 2, 612 * s);
     L.lapsCard = RectF((w - cardW) / 2.0f, cardTop, cardW,
@@ -1332,6 +1348,7 @@ static int HitButton(const Layout& L, float x, float y) {
     if (Inside(L.modeTimerBtn, x, y)) return BTN_MODE_TIMER;
     if (Inside(L.modePomoBtn, x, y)) return BTN_MODE_POMO;
     if (Inside(L.mainBtn, x, y)) return BTN_MAIN;
+    if (g_mode == MODE_STOPWATCH && Inside(L.resetBtn, x, y)) return BTN_RESET;
     if (Inside(L.lapBtn, x, y)) return g_mode == MODE_STOPWATCH ? BTN_LAP : BTN_RESET;
     if (Inside(L.restartBtn, x, y)) return BTN_RESTART;
     if (g_mode == MODE_POMODORO) {
@@ -1347,7 +1364,6 @@ static int HitButton(const Layout& L, float x, float y) {
         if (Inside(L.chipLink[0], x, y)) return BTN_ALARM_TOGGLE;
         if (Inside(L.chipLink[1], x, y)) return BTN_SOUND;
     } else {
-        if (Inside(L.chipLink[0], x, y)) return BTN_RESET;
         if (Inside(L.clearLapsBtn, x, y)) return BTN_CLEAR_LAPS;
         if (MarkerCopyHit(L, x, y) >= 0) return BTN_MARKER_COPY;
     }
@@ -1365,7 +1381,8 @@ static bool ButtonEnabled(int id) {
             if (g_mode == MODE_TIMER)
                 return g_alarmRinging || g_timerFinished ||
                        TimerRemainingMs() != g_timerDurationMs;
-            return ElapsedMs() > 0 || !g_laps.empty();
+            // stopwatch Reset only from 0.01s up (running or paused)
+            return ElapsedMs() >= 10;
         case BTN_CLEAR_LAPS: return !g_laps.empty();
         case BTN_MARKER_COPY: return true;
         case BTN_FIELD_H: case BTN_FIELD_M: case BTN_FIELD_S:
@@ -2944,6 +2961,7 @@ static void Paint(HWND hwnd) {
             drawButton(L.restartBtn, BTN_RESTART, T(L"Restart", L"Reiniciar"), false);
         } else {
             drawButton(L.lapBtn, BTN_LAP, T(L"Mark", L"Marcar"), false);
+            drawButton(L.resetBtn, BTN_RESET, T(L"Reset", L"Zerar"), false);
             drawButton(L.mainBtn, BTN_MAIN,
                        g_running ? T(L"Pause", L"Pausar") : (elapsed > 0 ? T(L"Resume", L"Continuar") : T(L"Start", L"Iniciar")), true);
             drawButton(L.restartBtn, BTN_RESTART, T(L"Restart", L"Reiniciar"), false);
@@ -2968,17 +2986,7 @@ static void Paint(HWND hwnd) {
             float groupW = 15 * s + 6 * s + lw + stateW;
             float gx = r.X + (r.Width - groupW) / 2;
             float icx = gx + 7.5f * s, icy = r.Y + r.Height / 2;
-            Pen pen(fg, 1.4f * s);
-            StyleIconPen(pen);
-            auto P = [&](float x, float y) {
-                return PointF(icx + x * s, icy + y * s);
-            };
-            if (id == BTN_RESET) {  // circular arrow
-                g.DrawArc(&pen, icx - 5.5f * s, icy - 5.5f * s,
-                          11 * s, 11 * s, -40.0f, 290.0f);
-                g.DrawLine(&pen, P(5.5f, -4.5f), P(2.2f, -5.2f));
-                g.DrawLine(&pen, P(5.5f, -4.5f), P(5.0f, -1.2f));
-            } else if (id == BTN_ALARM_TOGGLE) {
+            if (id == BTN_ALARM_TOGGLE) {
                 DrawBellIcon(g, icx, icy, s, fg);
             } else {  // speaker (sound picker)
                 DrawSpeakerIcon(g, icx, icy, s, fg);
@@ -2993,9 +3001,7 @@ static void Paint(HWND hwnd) {
         if (g_mode == MODE_TIMER || g_mode == MODE_POMODORO) {
             drawLink(L.chipLink[0], BTN_ALARM_TOGGLE, T(L"Alarm", L"Alarme"));
             drawLink(L.chipLink[1], BTN_SOUND, T(L"Sound", L"Som"));
-        } else { // stopwatch: Reset only, centered (no Export chip)
-            drawLink(L.chipLink[0], BTN_RESET, T(L"Reset", L"Zerar"));
-        }
+        } // stopwatch: no chip row, Reset is in the main row
 
         // ----- cartao inferior -----
         if (g_mode == MODE_POMODORO) {
@@ -4352,6 +4358,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 row.Union(row, row, L.mainBtn);
                 row.Union(row, row, L.restartBtn);
                 if (L.skipBtn.Width > 0) row.Union(row, row, L.skipBtn);
+                if (L.resetBtn.Width > 0) row.Union(row, row, L.resetBtn);
                 RECT dirty = {(LONG)row.X - 14, (LONG)row.Y - 14,
                               (LONG)row.GetRight() + 14,
                               (LONG)row.GetBottom() + 14};
@@ -4382,6 +4389,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     RECT dirty = {(LONG)L.ring.X - 4, (LONG)L.ring.Y - 4,
                                   (LONG)L.ring.GetRight() + 4, (LONG)L.ring.GetBottom() + 4};
                     InvalidateRect(hwnd, &dirty, FALSE);
+                    // Reset undims once the stopwatch passes 0.01s
+                    if (g_mode == MODE_STOPWATCH && ElapsedMs() < 100) {
+                        RECT rb = {(LONG)L.resetBtn.X - 4,
+                                   (LONG)L.resetBtn.Y - 4,
+                                   (LONG)L.resetBtn.GetRight() + 4,
+                                   (LONG)L.resetBtn.GetBottom() + 4};
+                        InvalidateRect(hwnd, &rb, FALSE);
+                    }
                 }
                 if ((g_sessUi == SESS_DROPDOWN ||
                      g_sessUi == SESS_RANKING) &&
@@ -4725,7 +4740,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case 'T': DoButton(BTN_THEME); break;
                 case VK_F11: ToggleFullscreen(); break;
                 case VK_ESCAPE: if (g_fullscreen) ToggleFullscreen(); break;
-                case VK_DELETE: ResetAll(); break;
+                case VK_DELETE:
+                    if (g_mode != MODE_STOPWATCH || ElapsedMs() >= 10)
+                        ResetAll();
+                    break;
                 case 'C': if (ctrl) CopyTime(); break;
             }
             return 0;
