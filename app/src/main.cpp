@@ -455,6 +455,32 @@ public:
         }
         update();
     }
+    void setDemoRankingMany() { // 10 sessions: scroll + wide list
+        static const char* kNames[] = {
+            "Matemática", "Biologia", "Português", "História",
+            "Geografia", "Física", "Química", "Inglês",
+            "Redação", "Informática"};
+        m_sessions.clear();
+        for (int i = 0; i < 10; ++i) {
+            Session se;
+            se.name = QString::fromUtf8(kNames[i]);
+            se.starts = 18 - i;
+            for (int d = 0; d < 7; ++d) {
+                int minutes = 150 - i * 14 - ((d * 17 + i * 29) % 55) -
+                              (d == 2 ? 40 : 0);
+                if (minutes <= 0) continue;
+                qint64 ms = qint64(minutes) * 60 * 1000;
+                se.days[QDate::currentDate().addDays(-(6 - d))
+                            .toString(Qt::ISODate)] = ms;
+                se.totalMs += ms;
+            }
+            m_sessions.push_back(se);
+        }
+        m_activeSession = 0;
+        m_sessScroll = 0;
+        m_sessUi = SESS_RANKING;
+        update();
+    }
     void setDemoRankingEmpty() {
         m_sessions.clear();
         m_activeSession = -1;
@@ -1463,13 +1489,13 @@ protected:
     }
     // Ranking Export dropdown: one "CSV" option opening DOWNWARD
     // below the Export button, inside the modal (the card grows
-    // by the menu height while it is open, see sessRankingHeight).
+    // by the menu height while it is open, see sessRankingGeom).
     // It never flips upward.
     QRectF rankingExportMenuRect(qreal s) const {
         qreal cs = sessRankingScale(s);
         QRectF btn = sessRankingExportRect(sessRankingCard(s), s, cs);
         return QRectF(btn.x(), btn.bottom() + 6 * cs, btn.width(),
-                      36 * cs);
+                      40 * cs);
     }
     QRectF rankingExportOptionRect(qreal s) const {
         qreal cs = sessRankingScale(s);
@@ -1487,7 +1513,7 @@ protected:
         QRectF opt = rankingExportOptionRect(s);
         bool hov = m_sessHoverKind == 15;
         if (hov) fillRound(g, opt, 7 * cs, pal.hoverBg);
-        textIn(g, QStringLiteral("CSV"), font(12.5 * cs, true),
+        textIn(g, QStringLiteral("CSV"), font(13 * cs, true),
                hov ? pal.text : pal.secondary,
                QRectF(opt.x() + 12 * cs, opt.y(), opt.width() - 12 * cs,
                       opt.height()),
@@ -1506,7 +1532,7 @@ protected:
             bool hov = m_sessHoverKind == 17 && m_sessHoverIdx == i;
             bool cur = i == m_chartPeriod;
             if (hov) fillRound(g, opt, 7 * cs, pal.hoverBg);
-            textIn(g, sessChartPeriodLabel(i), font(12.5 * cs, cur),
+            textIn(g, sessChartPeriodLabel(i), font(13 * cs, cur),
                    cur ? pal.green
                        : hov ? pal.text : pal.secondary,
                    QRectF(opt.x() + 12 * cs, opt.y(),
@@ -2760,45 +2786,138 @@ protected:
         qreal ch = std::min(hgt * s, height() - 40 * s);
         return QRectF((width() - cw) / 2, (height() - ch) / 2, cw, ch);
     }
-    // Ranking modal geometry (also scale-capped, scrolls if many).
-    // Below the list: Total row, period chart + Export select.
+    // Ranking modal geometry: wide/comfortable card (the app is
+    // windowed large/fullscreen, so no thin vertical tab). Card
+    // width min(920*cs, 90% of window), cs capped at 1.2. Two
+    // columns when the card is at least 720*cs wide: sessions +
+    // Total on the left, chart + Export on the right, vertical
+    // divider between; otherwise one stacked column. Header 84,
+    // padding 24, rows 62 pitch / 56 tall (all in cs units).
+    // Visible rows adapt to the window height (up to 7 wide,
+    // 5 single) and the list scrolls; the Total row stays fixed
+    // below the visible rows. Plot ~220 tall wide / ~150 single,
+    // shrinking only when the window height is tight.
     static qreal sessRankingScale(qreal s) {
         return std::min(s, qreal(1.2));
     }
-    static qreal sessRankingHeight(int vis, bool exportOpen = false) {
-        // header 72 + rows (or empty note) + Total row 58 when there
-        // are sessions + chart/export section 214; while the Export
-        // dropdown is open the card grows 42 (6 gap + 36 menu) so
-        // the menu opens downward inside the modal, never upward
-        // and never spilling over the backdrop.
-        return 72 + (vis > 0 ? vis * 54 + 58 : 54) + 214 +
-               (exportOpen ? 42 : 0);
+    struct SessRankingGeom {
+        qreal cs = 1;
+        bool twoCol = false;
+        int vis = 0;        // visible session rows (0 = empty)
+        qreal plotH = 150;  // cs units
+        qreal cardW = 0;    // px
+        qreal cardH = 0;    // cs units
+    };
+    SessRankingGeom sessRankingGeom(qreal s) const {
+        SessRankingGeom gm;
+        gm.cs = sessRankingScale(s);
+        gm.cardW = std::min(920 * gm.cs, width() * 0.90);
+        gm.twoCol = gm.cardW >= 720 * gm.cs;
+        const bool empty = m_sessions.empty();
+        const int maxVis = empty ? 0
+                                 : std::min(int(m_sessions.size()),
+                                            gm.twoCol ? 7 : 5);
+        const qreal avail = (height() - 32 * gm.cs) / gm.cs;
+        // chart block: title/period row 48 + plot + gap 16 +
+        // Export 40; list block: rows + Total slot 64
+        auto heightFor = [&](int vis, qreal plotH) {
+            const qreal chart = 48 + plotH + 16 + 40;
+            if (gm.twoCol) {
+                const qreal left = empty ? chart : vis * 62 + 64;
+                qreal base = 84 + std::max(left, chart) + 24;
+                if (m_exportMenu) {
+                    // Export menu opens downward inside the card:
+                    // grow only by what the spare room below the
+                    // (possibly centered) chart block cannot hold
+                    const qreal offset =
+                        std::max(qreal(0), (left - chart) / 2);
+                    base = std::max(base,
+                                    84 + offset + chart + 6 + 40 + 24);
+                }
+                return base;
+            }
+            return 84 + (empty ? 104 : vis * 62 + 64) + 10 + chart +
+                   24 + (m_exportMenu ? 46 : 0);
+        };
+        gm.vis = maxVis;
+        gm.plotH = gm.twoCol ? 220 : 150;
+        while (gm.vis > 1 && heightFor(gm.vis, gm.plotH) > avail + 0.5)
+            --gm.vis;
+        const qreal minPlot = gm.twoCol ? 140 : 96;
+        while (gm.plotH > minPlot &&
+               heightFor(gm.vis, gm.plotH) > avail + 0.5)
+            gm.plotH = std::max(minPlot, gm.plotH - 6);
+        gm.cardH = heightFor(gm.vis, gm.plotH);
+        const qreal maxH = (height() - 16 * gm.cs) / gm.cs;
+        if (gm.cardH > maxH) // extreme squeeze: never overflow
+            gm.cardH = std::max(qreal(240), maxH);
+        return gm;
     }
     int sessRankingVisible(qreal s) const {
-        if (m_sessions.empty()) return 0;
-        qreal cs = sessRankingScale(s);
-        int vis = std::min(int(m_sessions.size()), 6);
-        while (vis > 1 &&
-               sessRankingHeight(vis, m_exportMenu) * cs >
-                   height() - 32 * cs)
-            --vis;
-        return vis;
+        return sessRankingGeom(s).vis;
     }
     QRectF sessRankingCard(qreal s) const {
-        qreal cs = sessRankingScale(s);
-        return sessCardRect(
-            440,
-            sessRankingHeight(sessRankingVisible(s), m_exportMenu),
-            cs);
+        SessRankingGeom gm = sessRankingGeom(s);
+        qreal ch = gm.cardH * gm.cs;
+        return QRectF((width() - gm.cardW) / 2, (height() - ch) / 2,
+                      gm.cardW, ch);
     }
-    QRectF sessRankingRow(const QRectF& card, int row, qreal cs) const {
-        return QRectF(card.x() + 12 * cs,
-                      card.y() + 72 * cs + (row - m_sessScroll) * 54 * cs,
-                      card.width() - 24 * cs, 50 * cs);
+    QRectF sessRankingLeftCol(const QRectF& card, qreal s,
+                              qreal cs) const {
+        SessRankingGeom gm = sessRankingGeom(s);
+        qreal w = card.width() - 48 * cs;
+        if (gm.twoCol) {
+            qreal contentUnits = card.width() / cs - 48;
+            w = std::clamp(contentUnits * 0.46, qreal(300),
+                           qreal(430)) * cs;
+        }
+        return QRectF(card.x() + 24 * cs, card.y() + 84 * cs, w,
+                      card.height() - 108 * cs);
     }
-    qreal sessRankingSectionY(const QRectF& card, qreal s, qreal cs) const {
+    QRectF sessRankingRightCol(const QRectF& card, qreal s,
+                               qreal cs) const {
+        SessRankingGeom gm = sessRankingGeom(s);
+        if (!gm.twoCol) return sessRankingLeftCol(card, s, cs);
+        QRectF left = sessRankingLeftCol(card, s, cs);
+        qreal w = card.width() - 48 * cs - left.width() - 48 * cs;
+        return QRectF(card.right() - 24 * cs - w, left.y(), w,
+                      left.height());
+    }
+    QRectF sessRankingRow(const QRectF& card, int row, qreal s,
+                          qreal cs) const {
+        QRectF left = sessRankingLeftCol(card, s, cs);
+        return QRectF(left.x(),
+                      left.y() + (row - m_sessScroll) * 62 * cs,
+                      left.width(), 56 * cs);
+    }
+    // Total row: fixed below the visible list (left column)
+    QRectF sessRankingTotalRect(const QRectF& card, qreal s,
+                                qreal cs) const {
+        QRectF left = sessRankingLeftCol(card, s, cs);
         int vis = sessRankingVisible(s);
-        return card.y() + (72 + (vis > 0 ? vis * 54 + 58 : 54)) * cs;
+        return QRectF(left.x(), left.y() + (vis * 62 + 8) * cs,
+                      left.width(), 56 * cs);
+    }
+    QRectF sessRankingCloseRect(const QRectF& card, qreal cs) const {
+        return QRectF(card.right() - 58 * cs, card.y() + 18 * cs,
+                      34 * cs, 34 * cs);
+    }
+    // Top of the chart block (title/period row). Wide: centered
+    // in the right column when the list is taller. Single: below
+    // the list/empty note, with a 10-unit gap for the divider.
+    qreal sessRankingChartTop(const QRectF& card, qreal s,
+                              qreal cs) const {
+        SessRankingGeom gm = sessRankingGeom(s);
+        if (gm.twoCol) {
+            qreal chart = 48 + gm.plotH + 16 + 40;
+            qreal left = m_sessions.empty()
+                             ? chart
+                             : gm.vis * 62 + 64;
+            qreal offset = std::max(qreal(0), (left - chart) / 2);
+            return card.y() + (84 + offset) * cs;
+        }
+        qreal list = m_sessions.empty() ? 104 : gm.vis * 62 + 64;
+        return card.y() + (84 + list + 10) * cs;
     }
     // Grand totals for the ranking Total row: {all-time, today}
     // summed over every session, live stretch included so the row
@@ -2811,20 +2930,25 @@ protected:
         }
         return {total, today};
     }
+    // Export select: below the chart, centered in its column
     QRectF sessRankingExportRect(const QRectF& card, qreal s,
                                  qreal cs) const {
-        qreal bw = std::min(160 * cs, card.width() - 36 * cs);
-        return QRectF(card.center().x() - bw / 2,
-                      sessRankingSectionY(card, s, cs) + 164 * cs, bw,
-                      36 * cs);
+        SessRankingGeom gm = sessRankingGeom(s);
+        QRectF right = sessRankingRightCol(card, s, cs);
+        qreal bw = std::min(180 * cs, right.width());
+        return QRectF(right.center().x() - bw / 2,
+                      sessRankingChartTop(card, s, cs) +
+                          (48 + gm.plotH + 16) * cs,
+                      bw, 40 * cs);
     }
     // Chart period select: right end of the chart title row.
     QRectF sessRankingPeriodRect(const QRectF& card, qreal s,
                                  qreal cs) const {
-        qreal bw = std::min(154 * cs, card.width() - 36 * cs);
-        return QRectF(card.right() - 18 * cs - bw,
-                      sessRankingSectionY(card, s, cs) + 7 * cs, bw,
-                      29 * cs);
+        QRectF right = sessRankingRightCol(card, s, cs);
+        qreal bw = std::min(168 * cs, right.width() * 0.58);
+        return QRectF(right.right() - bw,
+                      sessRankingChartTop(card, s, cs) + 6 * cs, bw,
+                      32 * cs);
     }
     // Period dropdown: 4 options opening downward over the chart,
     // fully inside the ranking card.
@@ -2832,14 +2956,14 @@ protected:
         qreal cs = sessRankingScale(s);
         QRectF btn = sessRankingPeriodRect(sessRankingCard(s), s, cs);
         return QRectF(btn.x(), btn.bottom() + 6 * cs, btn.width(),
-                      (4 * 32 + 8) * cs);
+                      (4 * 34 + 8) * cs);
     }
     QRectF rankingPeriodOptionRect(qreal s, int idx) const {
         qreal cs = sessRankingScale(s);
         QRectF menu = rankingPeriodMenuRect(s);
         return QRectF(menu.x() + 4 * cs,
-                      menu.y() + (4 + idx * 32) * cs,
-                      menu.width() - 8 * cs, 32 * cs);
+                      menu.y() + (4 + idx * 34) * cs,
+                      menu.width() - 8 * cs, 34 * cs);
     }
     QString sessChartPeriodLabel(int period) const {
         switch (std::clamp(period, 0, 3)) {
@@ -3188,18 +3312,23 @@ protected:
     // Export select, below the ranking.
     void drawRankingChart(QPainter& g, const QRectF& card, qreal s,
                           qreal cs, const Palette& pal) {
-        qreal hx = card.x() + 18 * cs;
-        qreal sectionY = sessRankingSectionY(card, s, cs);
-        // divider + chart title (Chakra Petch, titles only); the
-        // title follows the selected period
-        g.setPen(QPen(pal.border, 1 * cs));
-        g.drawLine(QPointF(hx, sectionY + 4 * cs),
-                   QPointF(card.right() - 18 * cs, sectionY + 4 * cs));
+        SessRankingGeom gm = sessRankingGeom(s);
+        QRectF right = sessRankingRightCol(card, s, cs);
+        qreal hx = right.x();
+        qreal sectionY = sessRankingChartTop(card, s, cs);
+        // single column: divider above the chart (wide mode has
+        // the vertical column divider instead). Chart title
+        // (Chakra Petch, titles only) follows the selected period
+        if (!gm.twoCol) {
+            g.setPen(QPen(pal.border, 1 * cs));
+            g.drawLine(QPointF(hx, sectionY - 5 * cs),
+                       QPointF(right.right(), sectionY - 5 * cs));
+        }
         QRectF periodBtn = sessRankingPeriodRect(card, s, cs);
         textIn(g, sessChartPeriodLabel(m_chartPeriod),
-               titleFont(14.5 * cs), pal.text,
-               QRectF(hx, sectionY + 10 * cs,
-                      periodBtn.x() - hx - 8 * cs, 24 * cs),
+               titleFont(16 * cs), pal.text,
+               QRectF(hx, sectionY + 6 * cs,
+                      periodBtn.x() - hx - 10 * cs, 32 * cs),
                Qt::AlignLeft);
         // period select (dropdown: 7d / 30d / 3 months / 1 year)
         {
@@ -3210,7 +3339,7 @@ protected:
                         pal.border);
             QColor fg = hov ? pal.text : pal.secondary;
             textIn(g, sessChartPeriodLabel(m_chartPeriod),
-                   font(12 * cs, true), fg,
+                   font(12.5 * cs, true), fg,
                    QRectF(periodBtn.x() + 12 * cs, periodBtn.y(),
                           periodBtn.width() - 36 * cs,
                           periodBtn.height()),
@@ -3228,10 +3357,10 @@ protected:
             for (qint64 v : buckets[size_t(d)]) totals[size_t(d)] += v;
             maxMs = std::max(maxMs, totals[size_t(d)]);
         }
-        QRectF plot(hx, sectionY + 40 * cs, card.width() - 36 * cs,
-                    96 * cs);
-        qreal baseY = plot.bottom() - 2 * cs;
-        qreal topY = plot.y() + 18 * cs; // room for value labels
+        QRectF plot(hx, sectionY + 48 * cs, right.width(),
+                    gm.plotH * cs);
+        qreal baseY = plot.bottom() - 24 * cs; // room for x labels
+        qreal topY = plot.y() + 24 * cs; // room for value labels
         // subtle gridline at the max + baseline
         QColor grid = pal.border;
         grid.setAlpha(m_dark ? 110 : 160);
@@ -3269,10 +3398,10 @@ protected:
         // 30 daily bars stay thinner; weekly/monthly a bit wider
         qreal barW = m_chartPeriod == 1
                          ? slotW * 0.62
-                         : std::min(34 * cs, slotW * 0.62);
-        QFont fVal = font(11 * cs, true);
-        QFont fDay = font(11 * cs, false);
-        QFont fDaySemi = font(11 * cs, true);
+                         : std::min(44 * cs, slotW * 0.62);
+        QFont fVal = font(11.5 * cs, true);
+        QFont fDay = font(11.5 * cs, false);
+        QFont fDaySemi = font(11.5 * cs, true);
         for (int d = 0; d < n; ++d) {
             qreal cx = plot.x() + slotW * (d + 0.5);
             qreal x = cx - barW / 2;
@@ -3361,7 +3490,7 @@ protected:
         if (!enabled) border.setAlpha(110);
         strokeRound(g, btn, btn.height() / 2, border);
         QString label = T("Export", "Exportar");
-        QFont fChip = font(12 * cs, true);
+        QFont fChip = font(13 * cs, true);
         qreal lw = QFontMetricsF(fChip).horizontalAdvance(label);
         qreal groupW = 15 * cs + 6 * cs + lw + 16 * cs; // + chevron
         qreal gx = btn.x() + (btn.width() - groupW) / 2;
@@ -3431,39 +3560,54 @@ protected:
         // modal variants share the dim + card
         g.fillRect(rect(), QColor(0, 0, 0, 165));
         if (m_sessUi == SESS_RANKING) {
-            qreal cs = sessRankingScale(s);
-            QFont fTitleCs = titleFont(16.5 * cs);
-            QFont fRowCs = font(13.5 * cs, false);
-            QFont fRowSemiCs = font(13.5 * cs, true);
-            QFont fSmallCs = font(11.5 * cs, false);
+            SessRankingGeom gm = sessRankingGeom(s);
+            qreal cs = gm.cs;
+            QFont fTitleCs = titleFont(19 * cs);
+            QFont fRowCs = font(15 * cs, false);
+            QFont fRowSemiCs = font(15 * cs, true);
+            QFont fTotalSemiCs = font(16 * cs, true);
+            QFont fSmallCs = font(12.5 * cs, false);
             QRectF card = sessRankingCard(s);
-            fillRound(g, card, 16 * cs, pal.surface);
-            strokeRound(g, card, 16 * cs, pal.border);
-            qreal hx = card.x() + 18 * cs;
+            fillRound(g, card, 18 * cs, pal.surface);
+            strokeRound(g, card, 18 * cs, pal.border);
+            qreal hx = card.x() + 24 * cs;
             textIn(g, T("Session ranking", "Ranking de sessões"),
                    fTitleCs, pal.text,
-                   QRectF(hx, card.y() + 14 * cs, card.width() - 72 * cs,
-                          28 * cs), Qt::AlignLeft);
+                   QRectF(hx, card.y() + 16 * cs,
+                          card.width() - 96 * cs, 34 * cs),
+                   Qt::AlignLeft);
             textIn(g, T("Longest total time first",
                         "Maior tempo total primeiro"),
                    fSmallCs, pal.tertiary,
-                   QRectF(hx, card.y() + 42 * cs, card.width() - 36 * cs,
-                          20 * cs), Qt::AlignLeft);
-            QRectF closeBtn(card.right() - 46 * cs, card.y() + 12 * cs,
-                            30 * cs, 30 * cs);
+                   QRectF(hx, card.y() + 52 * cs,
+                          card.width() - 72 * cs, 22 * cs),
+                   Qt::AlignLeft);
+            QRectF closeBtn = sessRankingCloseRect(card, cs);
             if (m_sessHoverKind == 13)
-                fillRound(g, closeBtn, 7 * cs, pal.hoverBg);
+                fillRound(g, closeBtn, 8 * cs, pal.hoverBg);
             QPointF cc = closeBtn.center();
-            g.setPen(QPen(pal.secondary, 1.6 * cs, Qt::SolidLine,
+            g.setPen(QPen(pal.secondary, 1.7 * cs, Qt::SolidLine,
                           Qt::RoundCap));
-            g.drawLine(cc + QPointF(-5, -5) * cs, cc + QPointF(5, 5) * cs);
-            g.drawLine(cc + QPointF(5, -5) * cs, cc + QPointF(-5, 5) * cs);
+            g.drawLine(cc + QPointF(-5.5, -5.5) * cs,
+                       cc + QPointF(5.5, 5.5) * cs);
+            g.drawLine(cc + QPointF(5.5, -5.5) * cs,
+                       cc + QPointF(-5.5, 5.5) * cs);
+            QRectF left = sessRankingLeftCol(card, s, cs);
+            if (gm.twoCol) { // vertical divider between columns
+                QRectF right = sessRankingRightCol(card, s, cs);
+                qreal dx = (left.right() + right.x()) / 2;
+                g.setPen(QPen(pal.border, 1 * cs));
+                g.drawLine(QPointF(dx, left.y() + 2 * cs),
+                           QPointF(dx, card.bottom() - 24 * cs));
+            }
             if (m_sessions.empty()) {
+                QRectF note = gm.twoCol
+                                  ? left.adjusted(8 * cs, 0, -8 * cs, 0)
+                                  : QRectF(left.x(), left.y(),
+                                           left.width(), 104 * cs);
                 g.setFont(fRowCs);
                 g.setPen(pal.tertiary);
-                g.drawText(QRectF(hx, card.y() + 72 * cs,
-                                  card.width() - 36 * cs, 54 * cs),
-                           Qt::AlignCenter | Qt::TextWordWrap,
+                g.drawText(note, Qt::AlignCenter | Qt::TextWordWrap,
                            T("No sessions yet. Create one in the study "
                              "session pill above the modes.",
                              "Nenhuma sessão ainda. Crie uma no botão de "
@@ -3472,41 +3616,43 @@ protected:
                 return;
             }
             std::vector<int> order = sessRankingOrder();
-            int vis = sessRankingVisible(s);
+            int vis = gm.vis;
+            m_sessScroll = std::clamp(
+                m_sessScroll, 0,
+                std::max(0, int(order.size()) - vis));
             g.save();
-            g.setClipRect(QRectF(card.x() + 6 * cs, card.y() + 68 * cs,
-                                 card.width() - 12 * cs,
-                                 vis * 54 * cs + 8 * cs));
+            g.setClipRect(QRectF(left.x() - 4 * cs, left.y() - 4 * cs,
+                                 left.width() + 8 * cs,
+                                 vis * 62 * cs + 2 * cs));
             for (int row = 0; row < int(order.size()); ++row) {
-                QRectF r = sessRankingRow(card, row, cs);
-                if (r.bottom() < card.y() + 68 * cs ||
-                    r.y() > card.y() + 72 * cs + vis * 54 * cs) continue;
+                QRectF r = sessRankingRow(card, row, s, cs);
+                if (r.bottom() < left.y() ||
+                    r.y() > left.y() + vis * 62 * cs) continue;
                 int idx = order[row];
                 const Session& se = m_sessions[idx];
                 if (idx == m_activeSession) {
-                    fillRound(g, r, 10 * cs, pal.hoverBg);
-                    strokeRound(g, r, 10 * cs, pal.border);
+                    fillRound(g, r, 12 * cs, pal.hoverBg);
+                    strokeRound(g, r, 12 * cs, pal.border);
                 }
-                qreal tx = r.x() + 12 * cs;
+                qreal tx = r.x() + 14 * cs;
                 textIn(g, QString::asprintf("#%d", row + 1), fRowSemiCs,
                        row == 0 ? pal.text : pal.tertiary,
-                       QRectF(tx, r.y() + 4 * cs, 40 * cs, 22 * cs),
+                       QRectF(tx, r.y() + 7 * cs, 42 * cs, 24 * cs),
                        Qt::AlignLeft);
-                qreal nameX = tx + 42 * cs;
-                qreal totalW = 118 * cs;
+                qreal nameX = r.x() + 58 * cs;
+                qreal totalW = 132 * cs;
+                qreal nameW = std::max(
+                    qreal(0), r.right() - 14 * cs - totalW - nameX);
                 QFontMetricsF fm(fRowSemiCs);
-                QString elided = fm.elidedText(
-                    se.name, Qt::ElideRight,
-                    int(r.right() - 12 * cs - totalW - nameX));
+                QString elided = fm.elidedText(se.name, Qt::ElideRight,
+                                               int(nameW));
                 textIn(g, elided, fRowSemiCs, pal.text,
-                       QRectF(nameX, r.y() + 4 * cs,
-                              r.right() - 12 * cs - totalW - nameX,
-                              22 * cs),
+                       QRectF(nameX, r.y() + 7 * cs, nameW, 24 * cs),
                        Qt::AlignLeft);
                 textIn(g, sessFormatMs(sessDisplayTotalMs(idx)),
-                       fRowSemiCs, pal.text,
-                       QRectF(r.right() - 12 * cs - totalW,
-                              r.y() + 4 * cs, totalW, 22 * cs),
+                       fTotalSemiCs, pal.text,
+                       QRectF(r.right() - 14 * cs - totalW,
+                              r.y() + 6 * cs, totalW, 25 * cs),
                        Qt::AlignRight);
                 QString startsLabel =
                     se.starts == 1 ? T("1 start", "1 início")
@@ -3516,22 +3662,22 @@ protected:
                               sessFormatMs(sessDisplayTodayMs(idx)) +
                               QString::fromUtf8("  ·  ") + startsLabel,
                        fSmallCs, pal.secondary,
-                       QRectF(nameX, r.y() + 27 * cs,
-                              r.width() - 54 * cs, 18 * cs),
+                       QRectF(nameX, r.y() + 33 * cs,
+                              r.width() - 72 * cs, 20 * cs),
                        Qt::AlignLeft);
             }
             g.restore();
             if (int(order.size()) > vis) {
-                qreal trackH = vis * 54 * cs - 12 * cs;
+                qreal trackH = vis * 62 * cs - 12 * cs;
                 qreal thumbH = std::max(28 * cs,
                                         trackH * vis / order.size());
                 qreal maxScroll = int(order.size()) - vis;
-                qreal thumbY = card.y() + 72 * cs + 6 * cs +
+                qreal thumbY = left.y() + 6 * cs +
                                (trackH - thumbH) *
                                    (maxScroll > 0
                                         ? qreal(m_sessScroll) / maxScroll
                                         : 0);
-                fillRound(g, QRectF(card.right() - 7 * cs, thumbY,
+                fillRound(g, QRectF(left.right() + 10 * cs, thumbY,
                                     3.5 * cs, thumbH),
                           1.75 * cs, pal.border);
             }
@@ -3540,38 +3686,36 @@ protected:
             // Fixed under the visible list (scrolls never hide it)
             // and live: sums include the counting stretch.
             {
-                qreal slotY = card.y() + (72 + vis * 54) * cs;
+                qreal slotY = left.y() + vis * 62 * cs;
                 g.setPen(QPen(pal.border, 1 * cs));
-                g.drawLine(QPointF(hx, slotY + 2 * cs),
-                           QPointF(card.right() - 18 * cs,
-                                    slotY + 2 * cs));
-                QRectF r(card.x() + 12 * cs, slotY + 6 * cs,
-                         card.width() - 24 * cs, 50 * cs);
+                g.drawLine(QPointF(left.x(), slotY + 1 * cs),
+                           QPointF(left.right(), slotY + 1 * cs));
+                QRectF r = sessRankingTotalRect(card, s, cs);
                 QColor fill = pal.green;
                 fill.setAlpha(m_dark ? 30 : 34);
                 QColor border = pal.green;
                 border.setAlpha(150);
-                fillRound(g, r, 10 * cs, pal.surface);
-                fillRound(g, r, 10 * cs, fill);
-                strokeRound(g, r, 10 * cs, border);
+                fillRound(g, r, 12 * cs, pal.surface);
+                fillRound(g, r, 12 * cs, fill);
+                strokeRound(g, r, 12 * cs, border);
                 auto sums = sessRankingTotals();
-                qreal tx = r.x() + 12 * cs;
-                qreal totalW = 118 * cs;
+                qreal tx = r.x() + 14 * cs;
+                qreal totalW = 132 * cs;
                 textIn(g, T("Total", "Total"), fRowSemiCs, pal.text,
-                       QRectF(tx, r.y() + 4 * cs,
-                              r.right() - 12 * cs - totalW - tx,
-                              22 * cs),
+                       QRectF(tx, r.y() + 7 * cs,
+                              r.right() - 14 * cs - totalW - tx,
+                              24 * cs),
                        Qt::AlignLeft);
-                textIn(g, sessFormatMs(sums.first), fRowSemiCs,
+                textIn(g, sessFormatMs(sums.first), fTotalSemiCs,
                        pal.text,
-                       QRectF(r.right() - 12 * cs - totalW,
-                              r.y() + 4 * cs, totalW, 22 * cs),
+                       QRectF(r.right() - 14 * cs - totalW,
+                              r.y() + 6 * cs, totalW, 25 * cs),
                        Qt::AlignRight);
                 textIn(g, T("today ", "hoje ") +
                               sessFormatMs(sums.second),
                        fSmallCs, pal.secondary,
-                       QRectF(tx, r.y() + 27 * cs,
-                              r.width() - 24 * cs, 18 * cs),
+                       QRectF(tx, r.y() + 33 * cs,
+                              r.width() - 28 * cs, 20 * cs),
                        Qt::AlignLeft);
             }
             drawRankingChart(g, card, s, cs, pal);
@@ -3748,8 +3892,7 @@ protected:
             }
             if (m_exportMenu && rankingExportOptionRect(s).contains(p))
                 kind = 15;
-            else if (QRectF(card.right() - 46 * cs, card.y() + 12 * cs,
-                            30 * cs, 30 * cs).contains(p))
+            else if (sessRankingCloseRect(card, cs).contains(p))
                 kind = 13;
             else if (sessRankingPeriodRect(card, s, cs).contains(p))
                 kind = 16;
@@ -5302,6 +5445,9 @@ int main(int argc, char* argv[]) {
             if (args[shotIdx + 1].contains(QStringLiteral("-light")))
                 w.setDemoLight();
             w.setDemoRankingExport();
+        } else if (args[shotIdx + 1].startsWith(
+                       QStringLiteral("ranking-many"))) {
+            w.setDemoRankingMany();
         } else if (args[shotIdx + 1].startsWith(
                        QStringLiteral("ranking-empty"))) {
             w.setDemoRankingEmpty();

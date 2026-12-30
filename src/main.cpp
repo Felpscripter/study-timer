@@ -725,62 +725,157 @@ static std::vector<int> SessRankingOrder() {
     });
     return order;
 }
-// Below the list: Total row (56, only when sessions exist), then
-// the chart + Export select (section 214). The empty state keeps
-// its old height (no Total row). While the Export menu is open the
-// card grows 46 below the button so the downward menu fits inside
-// it; in a tight window SessRankingVisible trades a list row for
-// that space instead (the list scrolls).
-static float SessRankingHeight(int vis) {
-    return 52.0f + (vis > 0 ? vis * 54.0f - 4.0f + 56.0f : 64.0f) +
-           214.0f + (vis > 0 && g_rankingExportOpen ? 46.0f : 0.0f);
+// Wide, comfortable ranking card (all sizes in modal-scale units):
+// width min(920, 90% of the window), 24 padding, an 84 header
+// (title + subtitle), then either two columns -- sessions + Total
+// on the left, chart + Export on the right, split by a vertical
+// divider -- when the card is at least 720 wide, or one stacked
+// column (list, Total, chart, Export) in a narrower window.
+// Rows are 56 tall on a 62 pitch; up to 7 show in two columns
+// (6 stacked), fewer when the window is short, and the rest
+// scroll. The plot is ~220 tall in two columns (stretching toward
+// a tall list, capped at 320) and ~150 stacked, shrinking first
+// when height is tight. While the Export menu is open the card
+// grows just enough for the downward menu to stay inside it; in a
+// tight window the plot, then a list row, trades for that space.
+static float SessRankingCardWidth(float s) {
+    return std::min(920.0f * SessModalScale(s), g_layoutW * 0.90f);
+}
+static bool SessRankingTwoColWidth(float width, float s) {
+    return width >= 720.0f * SessModalScale(s);
+}
+static bool SessRankingTwoCol(const RectF& card, float s) {
+    return SessRankingTwoColWidth(card.Width, s);
+}
+// Left column content: visible rows + 10 gap + 56 Total row, or
+// the roomy empty-state block when there are no sessions.
+static float SessRankingLeftContentH(int vis) {
+    return vis > 0 ? vis * 62.0f + 60.0f : 132.0f;
+}
+// Right column content: 42 title row + plot + 16 gap + 40 Export.
+static float SessRankingHeightWithPlot(float s, int vis, float plotH) {
+    bool two = SessRankingTwoColWidth(SessRankingCardWidth(s), s);
+    float leftH = SessRankingLeftContentH(vis);
+    float rightH = plotH + 98.0f;
+    float base = 84.0f +
+                 (two ? std::max(leftH, rightH) : leftH + 18.0f + rightH) +
+                 24.0f;
+    if (vis > 0 && g_rankingExportOpen) {
+        // downward menu (6 gap + 46) plus 18 bottom padding must
+        // fit inside the card; grow only by what is missing
+        float sectionY = two ? 84.0f : 84.0f + leftH + 18.0f;
+        float exportBottom = sectionY + 42.0f + plotH + 16.0f + 40.0f;
+        base = std::max(base, exportBottom + 6.0f + 46.0f + 18.0f);
+    }
+    return base;
+}
+static float SessRankingPlotHeightFor(float s, int vis) {
+    bool two = SessRankingTwoColWidth(SessRankingCardWidth(s), s);
+    float desired =
+        two ? std::max(220.0f,
+                       std::min(320.0f,
+                                SessRankingLeftContentH(vis) - 98.0f))
+            : 150.0f;
+    float availMs = (g_layoutH - 32.0f * s) / SessModalScale(s);
+    float excess =
+        SessRankingHeightWithPlot(s, vis, desired) - availMs;
+    if (excess <= 0) return desired;
+    return std::max(two ? 150.0f : 96.0f, desired - excess);
+}
+static float SessRankingHeight(float s, int vis) {
+    return SessRankingHeightWithPlot(
+        s, vis, SessRankingPlotHeightFor(s, vis));
 }
 static int SessRankingVisible(float s) {
     if (g_sessions.empty()) return 0;
     float ms = SessModalScale(s);
-    int vis = std::min((int)g_sessions.size(), 6);
-    while (vis > 1 && SessRankingHeight(vis) * ms > g_layoutH - 32 * s)
+    bool two = SessRankingTwoColWidth(SessRankingCardWidth(s), s);
+    int vis = std::min((int)g_sessions.size(), two ? 7 : 6);
+    while (vis > 1 && SessRankingHeight(s, vis) * ms > g_layoutH - 32 * s)
         --vis;
     return vis;
 }
 static RectF SessRankingCard(float s) {
-    return SessCardRectScaled(440, SessRankingHeight(SessRankingVisible(s)),
-                              SessModalScale(s), s);
+    float ms = SessModalScale(s);
+    float cw = SessRankingCardWidth(s);
+    float ch = std::min(SessRankingHeight(s, SessRankingVisible(s)) * ms,
+                        g_layoutH - 32.0f * s);
+    return RectF((g_layoutW - cw) / 2, (g_layoutH - ch) / 2, cw, ch);
+}
+static RectF SessRankingCloseRect(const RectF& card, float s) {
+    float ms = SessModalScale(s);
+    return RectF(card.GetRight() - 24 * ms - 32 * ms, card.Y + 18 * ms,
+                 32 * ms, 32 * ms);
+}
+// Sessions column: full inner width stacked, 52% of it (leaving a
+// 32 divider gap) in two columns.
+static RectF SessRankingLeftRect(const RectF& card, float s) {
+    float ms = SessModalScale(s);
+    float innerW = card.Width - 48 * ms;
+    float w = SessRankingTwoCol(card, s) ? (innerW - 32 * ms) * 0.52f
+                                         : innerW;
+    return RectF(card.X + 24 * ms, card.Y + 84 * ms, w,
+                 SessRankingLeftContentH(SessRankingVisible(s)) * ms);
+}
+static float SessRankingSectionY(const RectF& card, float s) {
+    float ms = SessModalScale(s);
+    if (SessRankingTwoCol(card, s)) return card.Y + 84 * ms;
+    return card.Y +
+           (84.0f + SessRankingLeftContentH(SessRankingVisible(s)) +
+            18.0f) *
+               ms;
+}
+static float SessRankingPlotHeight(const RectF& card, float s) {
+    (void)card;
+    return SessRankingPlotHeightFor(s, SessRankingVisible(s));
+}
+// Chart column: beside the list in two columns, below it stacked.
+static RectF SessRankingRightRect(const RectF& card, float s) {
+    float ms = SessModalScale(s);
+    float sectionY = SessRankingSectionY(card, s);
+    float h = (SessRankingPlotHeight(card, s) + 98.0f) * ms;
+    if (SessRankingTwoCol(card, s)) {
+        float x = SessRankingLeftRect(card, s).GetRight() + 32 * ms;
+        return RectF(x, sectionY, card.GetRight() - 24 * ms - x, h);
+    }
+    return RectF(card.X + 24 * ms, sectionY, card.Width - 48 * ms, h);
+}
+static RectF SessRankingPlotRect(const RectF& card, float s) {
+    float ms = SessModalScale(s);
+    RectF right = SessRankingRightRect(card, s);
+    return RectF(right.X, SessRankingSectionY(card, s) + 42 * ms,
+                 right.Width, SessRankingPlotHeight(card, s) * ms);
 }
 static RectF SessRankingRow(const RectF& card, int row, float s) {
     float ms = SessModalScale(s);
-    return RectF(card.X + 16 * ms,
-                 card.Y + 52 * ms + (row - g_rankScroll) * 54 * ms,
-                 card.Width - 32 * ms, 50 * ms);
+    RectF left = SessRankingLeftRect(card, s);
+    return RectF(left.X, left.Y + (row - g_rankScroll) * 62 * ms,
+                 left.Width, 56 * ms);
 }
 // Pinned below the visible rows (never scrolls away): the sum of
 // every session, even the ones below the scroll fold.
 static RectF SessRankingTotalRect(const RectF& card, float s) {
     float ms = SessModalScale(s);
+    RectF left = SessRankingLeftRect(card, s);
     int vis = SessRankingVisible(s);
-    return RectF(card.X + 16 * ms, card.Y + (vis * 54.0f + 56.0f) * ms,
-                 card.Width - 32 * ms, 44 * ms);
-}
-static float SessRankingSectionY(const RectF& card, float s) {
-    float ms = SessModalScale(s);
-    int vis = SessRankingVisible(s);
-    return card.Y +
-           (52.0f + (vis > 0 ? vis * 54.0f - 4.0f + 56.0f : 64.0f)) * ms;
+    return RectF(left.X, left.Y + (vis * 62.0f + 4.0f) * ms, left.Width,
+                 56 * ms);
 }
 static RectF SessRankingExportRect(const RectF& card, float s) {
     float ms = SessModalScale(s);
-    float bw = std::min(156 * ms, card.Width - 36 * ms);
-    return RectF(card.X + (card.Width - bw) / 2,
-                 SessRankingSectionY(card, s) + 164 * ms, bw, 36 * ms);
+    RectF right = SessRankingRightRect(card, s);
+    float bw = std::min(184 * ms, right.Width);
+    return RectF(right.X + (right.Width - bw) / 2,
+                 SessRankingSectionY(card, s) +
+                     (42.0f + SessRankingPlotHeight(card, s) + 16.0f) * ms,
+                 bw, 40 * ms);
 }
-// The select opens downward, below the button; the card grows by
-// 46 while it is open (see SessRankingHeight), so the 40-tall menu
-// plus its 6 gap and the 14 bottom padding fit inside the card.
+// The select opens downward, below the button, inside the card
+// (see SessRankingHeightWithPlot for the growth that fits it).
 static RectF SessRankingExportMenuRect(const RectF& card, float s) {
     float ms = SessModalScale(s);
     RectF btn = SessRankingExportRect(card, s);
-    float mh = 40 * ms;
-    return RectF(btn.X, btn.GetBottom() + 6 * ms, btn.Width, mh);
+    return RectF(btn.X, btn.GetBottom() + 6 * ms, btn.Width, 46 * ms);
 }
 static RectF SessRankingExportItemRect(const RectF& card, float s) {
     float ms = SessModalScale(s);
@@ -792,20 +887,21 @@ static RectF SessRankingExportItemRect(const RectF& card, float s) {
 // (over the plot, drawn last).
 static RectF SessRankingPeriodRect(const RectF& card, float s) {
     float ms = SessModalScale(s);
-    float bw = std::min(150 * ms, card.Width - 36 * ms);
-    return RectF(card.GetRight() - 18 * ms - bw,
-                 SessRankingSectionY(card, s) + 8 * ms, bw, 26 * ms);
+    RectF right = SessRankingRightRect(card, s);
+    float bw = std::min(156 * ms, right.Width);
+    return RectF(right.GetRight() - bw, SessRankingSectionY(card, s), bw,
+                 30 * ms);
 }
 static RectF SessRankingPeriodMenuRect(const RectF& card, float s) {
     float ms = SessModalScale(s);
     RectF btn = SessRankingPeriodRect(card, s);
-    return RectF(btn.X, btn.GetBottom() + 6 * ms, btn.Width, 136 * ms);
+    return RectF(btn.X, btn.GetBottom() + 6 * ms, btn.Width, 152 * ms);
 }
 static RectF SessRankingPeriodItemRect(const RectF& card, float s, int i) {
     float ms = SessModalScale(s);
     RectF menu = SessRankingPeriodMenuRect(card, s);
-    return RectF(menu.X + 4 * ms, menu.Y + 4 * ms + i * 32 * ms,
-                 menu.Width - 8 * ms, 32 * ms);
+    return RectF(menu.X + 4 * ms, menu.Y + 4 * ms + i * 36 * ms,
+                 menu.Width - 8 * ms, 36 * ms);
 }
 static const wchar_t* SessChartPeriodLabel(int period) {
     switch (period) {
@@ -2426,28 +2522,35 @@ static void DrawSessButton(Graphics& g, const RectF& r,
 static void DrawRankingChart(Graphics& g, const RectF& card, float s,
                              const Palette& pal) {
     float ms = SessModalScale(s), ratio = ms / s;
-    float hx = card.X + 18 * ms;
+    RectF right = SessRankingRightRect(card, s);
+    float hx = right.X;
     float sectionY = SessRankingSectionY(card, s);
     {
         Pen pen(pal.border, 1.0f * ms);
-        g.DrawLine(&pen, hx, sectionY + 4 * ms,
-                   card.GetRight() - 18 * ms, sectionY + 4 * ms);
+        if (SessRankingTwoCol(card, s)) {
+            // vertical divider between list and chart columns
+            float dx = SessRankingLeftRect(card, s).GetRight() + 16 * ms;
+            g.DrawLine(&pen, dx, card.Y + 92 * ms, dx,
+                       card.GetBottom() - 24 * ms);
+        } else {
+            g.DrawLine(&pen, hx, sectionY - 10 * ms, right.GetRight(),
+                       sectionY - 10 * ms);
+        }
     }
     // title follows the selected period; the select sits at the
     // right end of this row (drawn at the end of this function)
     RectF periodBtn = SessRankingPeriodRect(card, s);
     DrawTextIn(g, SessChartPeriodLabel(g_chartPeriod),
-               MakeFont(14.5f * ratio, true, true), pal.text,
-               RectF(hx, sectionY + 10 * ms,
-                     periodBtn.X - hx - 8 * ms, 24 * ms),
+               MakeFont(15.5f * ratio, true, true), pal.text,
+               RectF(hx, sectionY, periodBtn.X - hx - 10 * ms, 30 * ms),
                StringAlignmentNear);
     auto bars = SessChartBars();
     int nb = (int)bars.size();
     long long maxMs = 0;
     for (const auto& b : bars) maxMs = std::max(maxMs, b.total);
-    RectF plot(hx, sectionY + 40 * ms, card.Width - 36 * ms, 96 * ms);
-    float baseY = plot.GetBottom() - 2 * ms;
-    float topY = plot.Y + 18 * ms; // espaco p/ rotulos de valor
+    RectF plot = SessRankingPlotRect(card, s);
+    float baseY = plot.GetBottom() - 24 * ms; // axis labels below
+    float topY = plot.Y + 20 * ms; // espaco p/ rotulos de valor
     {
         Color grid = pal.border;
         grid = Color(g_dark ? 110 : 160, grid.GetR(), grid.GetG(),
@@ -2468,12 +2571,13 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
         if (bars[d].total > bars[tallest].total) tallest = d;
     float slotW = plot.Width / (float)nb;
     // 30 daily bars come out thin on their own; wider periods cap
-    // at the old 7-day bar width
-    float barW = std::min(34 * ms, slotW * 0.58f);
-    float barR = std::min(4 * ms, barW / 2);
-    Font* fVal = MakeFont(11 * ratio, true);
-    Font* fDay = MakeFont(nb > 13 ? 10 * ratio : 11 * ratio, false);
-    Font* fDaySemi = MakeFont(nb > 13 ? 10 * ratio : 11 * ratio, true);
+    // at a comfortable bar width for the wide plot
+    float barW = std::min(42 * ms, slotW * 0.58f);
+    float barR = std::min(5 * ms, barW / 2);
+    Font* fVal = MakeFont(12 * ratio, true);
+    Font* fDay = MakeFont(nb > 13 ? 10.5f * ratio : 11.5f * ratio, false);
+    Font* fDaySemi =
+        MakeFont(nb > 13 ? 10.5f * ratio : 11.5f * ratio, true);
     for (int d = 0; d < nb; ++d) {
         float cx = plot.X + slotW * (d + 0.5f);
         float x = cx - barW / 2;
@@ -2509,11 +2613,11 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
                 g.DrawPath(&pen, &outline);
             }
             if (d == tallest || isToday) {
-                float vw = std::max(slotW, 46 * ms);
+                float vw = std::max(slotW, 52 * ms);
                 DrawTextIn(g, SessChartFormatMs(bars[d].total), fVal,
                            isToday ? pal.green : pal.secondary,
-                           RectF(cx - vw / 2, bar.Y - 19 * ms, vw,
-                                 17 * ms));
+                           RectF(cx - vw / 2, bar.Y - 20 * ms, vw,
+                                 18 * ms));
             }
         } else { // dia zerado: marquinha na base
             Color tick = pal.tertiary;
@@ -2522,10 +2626,10 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
                       1.25f * ms, tick);
         }
         if (bars[d].showLabel) {
-            float lw = std::max(slotW, 40 * ms);
+            float lw = std::max(slotW, 44 * ms);
             DrawTextIn(g, bars[d].label, isToday ? fDaySemi : fDay,
                        isToday ? pal.green : pal.tertiary,
-                       RectF(cx - lw / 2, baseY + 4 * ms, lw, 17 * ms));
+                       RectF(cx - lw / 2, baseY + 5 * ms, lw, 18 * ms));
         }
     }
     // select Exportar abaixo do grafico (abre para baixo, ver menu)
@@ -2538,14 +2642,14 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
         border = Color(110, border.GetR(), border.GetG(), border.GetB());
     StrokeRound(g, btn, btn.Height / 2, border);
     std::wstring label = T(L"Export", L"Exportar");
-    Font* fChip = MakeFont(12 * ratio, true);
+    Font* fChip = MakeFont(13 * ratio, true);
     float lw = Measure(g, label, fChip).Width;
-    float groupW = 15 * ms + 6 * ms + lw + 6 * ms + 10 * ms; // + chevron
+    float groupW = 16 * ms + 7 * ms + lw + 7 * ms + 10 * ms; // + chevron
     float gx = btn.X + (btn.Width - groupW) / 2;
     Color fg = !enabled ? Color(110, pal.tertiary.GetR(),
                                 pal.tertiary.GetG(), pal.tertiary.GetB())
                         : hov ? pal.text : pal.secondary;
-    float icx = gx + 7.5f * ms, icy = btn.Y + btn.Height / 2;
+    float icx = gx + 8 * ms, icy = btn.Y + btn.Height / 2;
     Pen pen(fg, 1.4f * ms);
     pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
     pen.SetLineJoin(LineJoinRound);
@@ -2559,10 +2663,10 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
     g.DrawLine(&pen, P(-6, 6), P(6, 6));
     g.DrawLine(&pen, P(6, 6), P(6, 3));
     DrawTextIn(g, label, fChip, fg,
-               RectF(gx + 21 * ms, btn.Y, lw + 4, btn.Height),
+               RectF(gx + 23 * ms, btn.Y, lw + 4, btn.Height),
                StringAlignmentNear);
     // chevron always points down: the menu opens below the button
-    float chx = gx + 21 * ms + lw + 11 * ms;
+    float chx = gx + 23 * ms + lw + 12 * ms;
     float dir = 1.0f;
     g.DrawLine(&pen, chx - 4 * ms, icy - 2 * ms * dir, chx,
                icy + 2.5f * ms * dir);
@@ -2573,7 +2677,7 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
     FillRound(g, periodBtn, periodBtn.Height / 2,
               phov ? pal.hoverBg : pal.surface);
     StrokeRound(g, periodBtn, periodBtn.Height / 2, pal.border);
-    Font* fPeriod = MakeFont(11.5f * ratio, true);
+    Font* fPeriod = MakeFont(12 * ratio, true);
     DrawTextIn(g, SessChartPeriodLabel(g_chartPeriod), fPeriod,
                phov ? pal.text : pal.secondary,
                RectF(periodBtn.X + 12 * ms, periodBtn.Y,
@@ -2617,7 +2721,7 @@ static void DrawRankingPeriodMenu(Graphics& g, const RectF& card, float s,
                        cx + 5 * ms, cy - 4 * ms);
         }
         DrawTextIn(g, SessChartPeriodLabel(i),
-                   MakeFont(12 * ratio, sel),
+                   MakeFont(12.5f * ratio, sel),
                    sel || hov ? pal.text : pal.secondary,
                    RectF(item.X + 28 * ms, item.Y,
                          item.Width - 28 * ms, item.Height),
@@ -2638,9 +2742,9 @@ static void DrawRankingExportMenu(Graphics& g, const RectF& card, float s,
     RectF item = SessRankingExportItemRect(card, s);
     bool hov = g_sessHoverKind == 15;
     if (hov) FillRound(g, item, 8 * ms, pal.hoverBg);
-    DrawTextIn(g, L"CSV", MakeFont(12.5f * ratio, true),
+    DrawTextIn(g, L"CSV", MakeFont(13 * ratio, true),
                hov ? pal.text : pal.secondary,
-               RectF(item.X + 12 * ms, item.Y, item.Width - 12 * ms,
+               RectF(item.X + 14 * ms, item.Y, item.Width - 14 * ms,
                      item.Height),
                StringAlignmentNear);
 }
@@ -2687,40 +2791,50 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
     g.FillRectangle(&dim, 0.0f, 0.0f, w, h);
     if (g_sessUi == SESS_RANKING) {
         float ms = SessModalScale(s), ratio = ms / s;
-        Font* fTitleM = MakeFont(16.5f * ratio, true, true);
-        Font* fRowSemiM = MakeFont(13.5f * ratio, true);
-        Font* fSmallM = MakeFont(11 * ratio, false);
+        Font* fTitleM = MakeFont(21 * ratio, true, true);
+        Font* fSubM = MakeFont(12.5f * ratio, false);
+        Font* fRowSemiM = MakeFont(15 * ratio, true);
+        Font* fTotalM = MakeFont(16 * ratio, true);
+        Font* fSmallM = MakeFont(11.5f * ratio, false);
         RectF card = SessRankingCard(s);
-        FillRound(g, card, 16 * ms, pal.surface);
-        StrokeRound(g, card, 16 * ms, pal.border);
-        float hx = card.X + 18 * ms;
+        FillRound(g, card, 18 * ms, pal.surface);
+        StrokeRound(g, card, 18 * ms, pal.border);
+        float hx = card.X + 24 * ms;
         DrawTextIn(g, T(L"Session ranking", L"Ranking de sessões"), fTitleM,
                    pal.text,
-                   RectF(hx, card.Y + 10 * ms, card.Width - 76 * ms, 28 * ms),
+                   RectF(hx, card.Y + 16 * ms, card.Width - 104 * ms,
+                         34 * ms),
                    StringAlignmentNear);
-        RectF closeBtn(card.GetRight() - 46 * ms, card.Y + 10 * ms, 28 * ms,
-                       28 * ms);
+        DrawTextIn(g,
+                   T(L"Longest total time first",
+                     L"Maior tempo total primeiro"),
+                   fSubM, pal.secondary,
+                   RectF(hx, card.Y + 50 * ms, card.Width - 104 * ms,
+                         22 * ms),
+                   StringAlignmentNear);
+        RectF closeBtn = SessRankingCloseRect(card, s);
         if (g_sessHoverKind == 12)
-            FillRound(g, closeBtn, 7 * ms, pal.hoverBg);
+            FillRound(g, closeBtn, 8 * ms, pal.hoverBg);
         {
             float cx = closeBtn.X + closeBtn.Width / 2;
             float cy = closeBtn.Y + closeBtn.Height / 2;
-            Pen pen(pal.secondary, 1.6f * ms);
+            Pen pen(pal.secondary, 1.7f * ms);
             pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
-            g.DrawLine(&pen, cx - 5 * ms, cy - 5 * ms, cx + 5 * ms,
-                       cy + 5 * ms);
-            g.DrawLine(&pen, cx + 5 * ms, cy - 5 * ms, cx - 5 * ms,
-                       cy + 5 * ms);
+            g.DrawLine(&pen, cx - 6 * ms, cy - 6 * ms, cx + 6 * ms,
+                       cy + 6 * ms);
+            g.DrawLine(&pen, cx + 6 * ms, cy - 6 * ms, cx - 6 * ms,
+                       cy + 6 * ms);
         }
         if (g_sessions.empty()) {
+            RectF left = SessRankingLeftRect(card, s);
             DrawTextIn(g,
                        T(L"No sessions yet. Create a session to start "
                          L"ranking your study time.",
                          L"Nenhuma sessão ainda. Crie uma sessão para "
                          L"começar o ranking do seu tempo de estudo."),
-                       MakeFont(13.5f * ratio, false), pal.secondary,
-                       RectF(hx, card.Y + 52 * ms, card.Width - 36 * ms,
-                             64 * ms),
+                       MakeFont(14.5f * ratio, false), pal.secondary,
+                       RectF(left.X + 12 * ms, left.Y + 20 * ms,
+                             left.Width - 24 * ms, 96 * ms),
                        StringAlignmentCenter, StringAlignmentNear);
             DrawRankingChart(g, card, s, pal);
             DrawRankingExportMenu(g, card, s, pal);
@@ -2731,53 +2845,57 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
         int vis = SessRankingVisible(s);
         g_rankScroll = std::max(
             0, std::min(g_rankScroll, (int)order.size() - vis));
+        RectF left = SessRankingLeftRect(card, s);
         GraphicsState st = g.Save();
-        g.SetClip(RectF(card.X + 8 * ms, card.Y + 48 * ms,
-                        card.Width - 16 * ms, vis * 54 * ms + 4 * ms));
+        g.SetClip(RectF(left.X - 4 * ms, left.Y - 4 * ms,
+                        left.Width + 8 * ms,
+                        (vis * 62.0f - 6.0f) * ms + 8 * ms));
         for (int row = 0; row < (int)order.size(); ++row) {
             RectF r = SessRankingRow(card, row, s);
-            if (r.GetBottom() < card.Y + 52 * ms ||
-                r.Y > card.Y + 52 * ms + vis * 54 * ms) continue;
+            if (r.GetBottom() < left.Y ||
+                r.Y > left.Y + (vis * 62.0f - 6.0f) * ms) continue;
             int idx = order[row];
             const Session& se = g_sessions[idx];
             if (idx == g_activeSession) {
-                FillRound(g, r, 10 * ms, pal.hoverBg);
-                StrokeRound(g, r, 10 * ms, pal.border);
+                FillRound(g, r, 12 * ms, pal.hoverBg);
+                StrokeRound(g, r, 12 * ms, pal.border);
             }
             wchar_t pos[16];
             swprintf(pos, 16, L"#%d", row + 1);
             DrawTextIn(g, pos, fRowSemiM,
-                       row == 0 ? pal.text : pal.tertiary,
-                       RectF(r.X + 12 * ms, r.Y, 36 * ms, r.Height),
+                       row == 0 ? pal.green : pal.tertiary,
+                       RectF(r.X + 14 * ms, r.Y + 6 * ms, 46 * ms,
+                             25 * ms),
                        StringAlignmentNear);
             DrawTextIn(g, se.name, fRowSemiM, pal.text,
-                       RectF(r.X + 48 * ms, r.Y + 4 * ms,
-                             r.Width - 48 * ms - 124 * ms, 22 * ms),
+                       RectF(r.X + 60 * ms, r.Y + 6 * ms,
+                             r.Width - 60 * ms - 148 * ms, 25 * ms),
                        StringAlignmentNear);
-            DrawTextIn(g, SessFormatMs(SessDisplayTotalMs(idx)), fRowSemiM, pal.text,
-                       RectF(r.GetRight() - 124 * ms, r.Y + 4 * ms,
-                             112 * ms, 22 * ms),
+            DrawTextIn(g, SessFormatMs(SessDisplayTotalMs(idx)), fTotalM,
+                       pal.text,
+                       RectF(r.GetRight() - 148 * ms, r.Y + 6 * ms,
+                             134 * ms, 25 * ms),
                        StringAlignmentFar);
             DrawTextIn(g,
                        std::wstring(T(L"today ", L"hoje ")) +
                            SessFormatMs(SessDisplayTodayMs(idx)) + L"  ·  " +
                            SessStartsText(se.starts),
                        fSmallM, pal.tertiary,
-                       RectF(r.X + 48 * ms, r.Y + 27 * ms,
-                             r.Width - 60 * ms, 18 * ms),
+                       RectF(r.X + 60 * ms, r.Y + 32 * ms,
+                             r.Width - 74 * ms, 19 * ms),
                        StringAlignmentNear);
         }
         g.Restore(st);
         if ((int)order.size() > vis) { // indicador de rolagem
-            float trackY = card.Y + 52 * ms;
-            float trackH = vis * 54 * ms - 4 * ms;
+            float trackY = left.Y;
+            float trackH = (vis * 62.0f - 6.0f) * ms;
             float thumbH = trackH * vis / (float)order.size();
             float thumbY = trackY + (trackH - thumbH) * g_rankScroll /
                                         (float)(order.size() - vis);
-            FillRound(g, RectF(card.GetRight() - 11 * ms, trackY, 4 * ms,
+            FillRound(g, RectF(left.GetRight() + 6 * ms, trackY, 4 * ms,
                                trackH),
                       2 * ms, pal.track);
-            FillRound(g, RectF(card.GetRight() - 11 * ms, thumbY, 4 * ms,
+            FillRound(g, RectF(left.GetRight() + 6 * ms, thumbY, 4 * ms,
                                thumbH),
                       2 * ms, pal.tertiary);
         }
@@ -2791,28 +2909,28 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
             }
             RectF tr = SessRankingTotalRect(card, s);
             Pen divider(pal.border, 1.0f * ms);
-            g.DrawLine(&divider, tr.X, tr.Y - 4 * ms, tr.GetRight(),
-                       tr.Y - 4 * ms);
-            FillRound(g, tr, 10 * ms, pal.hoverBg);
-            StrokeRound(g, tr, 10 * ms, pal.border);
-            FillRound(g, RectF(tr.X + 8 * ms, tr.Y + 9 * ms, 3 * ms,
-                               tr.Height - 18 * ms),
+            g.DrawLine(&divider, tr.X, tr.Y - 5 * ms, tr.GetRight(),
+                       tr.Y - 5 * ms);
+            FillRound(g, tr, 12 * ms, pal.hoverBg);
+            StrokeRound(g, tr, 12 * ms, pal.border);
+            FillRound(g, RectF(tr.X + 9 * ms, tr.Y + 10 * ms, 3 * ms,
+                               tr.Height - 20 * ms),
                       1.5f * ms, pal.green);
             DrawTextIn(g, T(L"Total", L"Total"), fRowSemiM, pal.text,
-                       RectF(tr.X + 20 * ms, tr.Y + 2 * ms,
-                             tr.Width - 20 * ms - 124 * ms, 22 * ms),
+                       RectF(tr.X + 22 * ms, tr.Y + 6 * ms,
+                             tr.Width - 22 * ms - 148 * ms, 25 * ms),
                        StringAlignmentNear);
-            DrawTextIn(g, SessFormatMs(sumTotal), fRowSemiM, pal.text,
-                       RectF(tr.GetRight() - 124 * ms, tr.Y + 2 * ms,
-                             112 * ms, 22 * ms),
+            DrawTextIn(g, SessFormatMs(sumTotal), fTotalM, pal.text,
+                       RectF(tr.GetRight() - 148 * ms, tr.Y + 6 * ms,
+                             134 * ms, 25 * ms),
                        StringAlignmentFar);
             DrawTextIn(g,
                        std::wstring(T(L"today ", L"hoje ")) +
                            SessFormatMs(sumToday) + L"  ·  " +
                            SessStartsText(sumStarts),
                        fSmallM, pal.secondary,
-                       RectF(tr.X + 20 * ms, tr.Y + 24 * ms,
-                             tr.Width - 32 * ms, 18 * ms),
+                       RectF(tr.X + 22 * ms, tr.Y + 32 * ms,
+                             tr.Width - 36 * ms, 19 * ms),
                        StringAlignmentNear);
         }
         DrawRankingChart(g, card, s, pal);
@@ -2978,7 +3096,6 @@ static void SessHit(const Layout& L, float s, float x, float y, int& kind,
         return;
     }
     if (g_sessUi == SESS_RANKING) {
-        float ms = SessModalScale(s);
         RectF card = SessRankingCard(s);
         if (g_chartPeriodOpen) {
             for (int i = 0; i < 4; ++i)
@@ -2994,8 +3111,7 @@ static void SessHit(const Layout& L, float s, float x, float y, int& kind,
         else if (!g_sessions.empty() &&
                  Inside(SessRankingExportRect(card, s), x, y))
             kind = 14;
-        else if (Inside(RectF(card.GetRight() - 46 * ms, card.Y + 10 * ms,
-                              28 * ms, 28 * ms), x, y) ||
+        else if (Inside(SessRankingCloseRect(card, s), x, y) ||
                  !Inside(card, x, y))
             kind = 12; // X ou clique fora fecha
         return;
