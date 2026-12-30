@@ -1726,8 +1726,12 @@ static Layout ComputeLayout(float w, float h) {
                                L.pomoFieldRect[0].GetBottom() + 32 * s,
                                30 * s, 30 * s);
         L.pomoInfoCard = PomoInfoCardRect(s);
-        L.pomoInfoCloseBtn = RectF(L.pomoInfoCard.GetRight() - 44 * s,
-                                   L.pomoInfoCard.Y + 10 * s, 34 * s, 30 * s);
+        {
+            float hs = std::min(s, g_baseScale * 1.25f);
+            L.pomoInfoCloseBtn = RectF(L.pomoInfoCard.GetRight() - 52 * hs,
+                                       L.pomoInfoCard.Y + 18 * hs,
+                                       34 * hs, 30 * hs);
+        }
 
         float hs = std::min(s, g_baseScale * 1.25f);
         float helpW = std::min(880 * hs, w * 0.90f);
@@ -2139,47 +2143,52 @@ static std::vector<std::pair<int, std::wstring>> PomoInfoItems() {
               L"não regra.")}};
 }
 static float SessInfoContentH(float cardW, float s) {
-    if (!g_hwnd) return 392 * s;
+    float hs = std::min(s, g_baseScale * 1.25f);
+    if (!g_hwnd) return 392 * hs;
     Graphics g(g_hwnd);
-    Font* f = MakeFont(13.5f, false);
-    float h = 62 * s + 24 * s;
+    Font* f = MakeFont(13.5f * hs / s, false);
+    float h = 86 * hs + 28 * hs;
     for (const std::wstring& b : SessInfoBullets())
-        h += MeasureWrappedHeight(g, b, f, cardW - 64 * s) + 12 * s;
-    return h - 12 * s;
+        h += MeasureWrappedHeight(g, b, f, cardW - 86 * hs) + 14 * hs;
+    return h - 14 * hs;
 }
 static RectF SessInfoCardRect(float s) {
-    float cw = std::min({400 * s, g_layoutW * 0.90f, g_layoutW - 32 * s});
+    float hs = std::min(s, g_baseScale * 1.25f);
+    float cw = std::min({760 * hs, g_layoutW * 0.90f, g_layoutW - 32 * hs});
     float ch = std::min(SessInfoContentH(cw, s), g_layoutH * 0.90f);
     return RectF((g_layoutW - cw) / 2, (g_layoutH - ch) / 2, cw, ch);
 }
 static float PomoInfoContentH(float cardW, float s) {
-    if (!g_hwnd) return 470 * s;
+    float hs = std::min(s, g_baseScale * 1.25f);
+    if (!g_hwnd) return 470 * hs;
     Graphics g(g_hwnd);
-    Font* f = MakeFont(13.5f, false);
-    float h = 62 * s + 24 * s;
+    Font* f = MakeFont(13.5f * hs / s, false);
+    float h = 86 * hs + 28 * hs;
     for (const auto& item : PomoInfoItems()) {
-        if (item.first == 1) h += 6 * s + 28 * s;
+        if (item.first == 1) h += 12 * hs + 36 * hs;
         else h += MeasureWrappedHeight(g, item.second, f,
-                                       cardW - 64 * s) + 10 * s;
+                                       cardW - 86 * hs) + 14 * hs;
     }
-    return h - 10 * s;
+    return h - 14 * hs;
 }
 static RectF PomoInfoCardRect(float s) {
-    float cw = std::min({392 * s, g_layoutW * 0.90f, g_layoutW - 32 * s});
+    float hs = std::min(s, g_baseScale * 1.25f);
+    float cw = std::min({760 * hs, g_layoutW * 0.90f, g_layoutW - 32 * hs});
     float ch = std::min(PomoInfoContentH(cw, s), g_layoutH * 0.90f);
     return RectF((g_layoutW - cw) / 2, (g_layoutH - ch) / 2, cw, ch);
 }
 static void DrawInfoScrollbar(Graphics& g, const RectF& card, float s,
                               const Palette& pal, float contentH,
                               float scroll) {
+    float hs = std::min(s, g_baseScale * 1.25f);
     float maxScroll = contentH - card.Height;
     if (maxScroll <= 0) return;
-    float trackH = card.Height - 76 * s;
-    float thumbH = std::max(28 * s, trackH * card.Height / contentH);
-    float thumbY = card.Y + 58 * s +
+    float trackH = card.Height - 104 * hs;
+    float thumbH = std::max(28 * hs, trackH * card.Height / contentH);
+    float thumbY = card.Y + 88 * hs +
                    (trackH - thumbH) * (scroll / maxScroll);
-    FillRound(g, RectF(card.GetRight() - 10 * s, thumbY, 3.5f * s, thumbH),
-              1.75f * s, pal.border);
+    FillRound(g, RectF(card.GetRight() - 12 * hs, thumbY, 4 * hs, thumbH),
+              2 * hs, pal.tertiary);
 }
 
 static void DrawSun(Graphics& g, float cx, float cy, float r, const Color& c) {
@@ -3357,39 +3366,48 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
     }
     if (g_sessUi == SESS_INFO) {
         RectF card = SessInfoCardRect(s);
-        FillRound(g, card, 16 * s, pal.surface);
-        StrokeRound(g, card, 16 * s, pal.border);
-        float hx = card.X + 24 * s, hw = card.Width - 48 * s;
+        float hs = std::min(s, g_baseScale * 1.25f);
+        float k = hs / s;
+        FillRound(g, card, 16 * hs, pal.surface);
+        StrokeRound(g, card, 16 * hs, pal.border);
+        float pad = 34 * hs;
+        float hx = card.X + pad, hw = card.Width - pad * 2;
         DrawTextIn(g, T(L"What are sessions?", L"Para que servem as sessões?"),
-                   MakeFont(16, true, true), pal.text,
-                   RectF(hx, card.Y + 16 * s, hw - 40 * s, 30 * s),
+                   MakeFont(21 * k, true, true), pal.text,
+                   RectF(hx, card.Y + 22 * hs, hw - 50 * hs, 34 * hs),
                    StringAlignmentNear);
-        RectF closeBtn(card.GetRight() - 52 * s, card.Y + 14 * s, 32 * s, 32 * s);
-        if (g_sessHoverKind == 12) FillRound(g, closeBtn, 7 * s, pal.hoverBg);
+        RectF closeBtn(card.GetRight() - 52 * hs, card.Y + 18 * hs,
+                       34 * hs, 30 * hs);
+        if (g_sessHoverKind == 12) FillRound(g, closeBtn, 7 * hs, pal.hoverBg);
         float cx = closeBtn.X + closeBtn.Width / 2;
         float cy = closeBtn.Y + closeBtn.Height / 2;
-        Pen pen(pal.secondary, 1.6f * s);
+        Pen pen(pal.secondary, 1.6f * hs);
         pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
-        g.DrawLine(&pen, cx - 5 * s, cy - 5 * s, cx + 5 * s, cy + 5 * s);
-        g.DrawLine(&pen, cx + 5 * s, cy - 5 * s, cx - 5 * s, cy + 5 * s);
+        g.DrawLine(&pen, cx - 5 * hs, cy - 5 * hs, cx + 5 * hs, cy + 5 * hs);
+        g.DrawLine(&pen, cx + 5 * hs, cy - 5 * hs, cx - 5 * hs, cy + 5 * hs);
+        {
+            Pen div(pal.border, 1.0f);
+            g.DrawLine(&div, hx, card.Y + 70 * hs, hx + hw, card.Y + 70 * hs);
+        }
         float contentH = SessInfoContentH(card.Width, s);
         float maxScroll = std::max(0.0f, contentH - card.Height);
         g_infoScroll = std::clamp(g_infoScroll, 0.0f, maxScroll);
-        float y = card.Y + 62 * s - g_infoScroll;
+        float y = card.Y + 86 * hs - g_infoScroll;
         GraphicsState clipState = g.Save();
-        g.SetClip(RectF(card.X + 4 * s, card.Y + 52 * s,
-                        card.Width - 8 * s, card.Height - 64 * s));
+        g.SetClip(RectF(card.X + 4 * hs, card.Y + 78 * hs,
+                        card.Width - 8 * hs, card.Height - 90 * hs));
+        Font* fBody = MakeFont(13.5f * k, false);
         for (const std::wstring& text : SessInfoBullets()) {
-            SolidBrush dotBrush(pal.text);
-            float dotR = 2.2f * s;
-            g.FillEllipse(&dotBrush, hx + 3 * s - dotR, y + 8 * s - dotR,
+            SolidBrush dotBrush(pal.green);
+            float dotR = 2.2f * hs;
+            g.FillEllipse(&dotBrush, hx + 3 * hs - dotR, y + 8 * hs - dotR,
                           dotR * 2, dotR * 2);
-            float textW = hw - 16 * s;
-            float textH = MeasureWrappedHeight(g, text, fRow, textW);
-            DrawTextIn(g, text, fRow, pal.secondary,
-                       RectF(hx + 16 * s, y, textW, textH + 4 * s),
+            float textW = hw - 18 * hs;
+            float textH = MeasureWrappedHeight(g, text, fBody, textW);
+            DrawTextIn(g, text, fBody, pal.secondary,
+                       RectF(hx + 18 * hs, y, textW, textH + 4 * hs),
                        StringAlignmentNear, StringAlignmentNear);
-            y += textH + 12 * s;
+            y += textH + 14 * hs;
         }
         g.Restore(clipState);
         DrawInfoScrollbar(g, card, s, pal, contentH, g_infoScroll);
@@ -3456,8 +3474,9 @@ static void SessHit(const Layout& L, float s, float x, float y, int& kind,
     }
     if (g_sessUi == SESS_INFO) {
         RectF card = SessInfoCardRect(s);
-        if (Inside(RectF(card.GetRight() - 52 * s, card.Y + 14 * s, 32 * s,
-                         32 * s), x, y)) kind = 12;
+        float hs = std::min(s, g_baseScale * 1.25f);
+        if (Inside(RectF(card.GetRight() - 52 * hs, card.Y + 18 * hs, 34 * hs,
+                         30 * hs), x, y)) kind = 12;
         return;
     }
 }
@@ -4500,57 +4519,69 @@ static void Paint(HWND hwnd) {
         }
 
         if (g_pomoInfoOpen) {
+            float hs = std::min(s, g_baseScale * 1.25f);
+            float k = hs / s;
             SolidBrush dim(Color(165, 0, 0, 0));
             g.FillRectangle(&dim, 0, 0, w, h);
-            FillRound(g, L.pomoInfoCard, 16 * s, pal.surface);
-            StrokeRound(g, L.pomoInfoCard, 16 * s, pal.border);
-            float hx = L.pomoInfoCard.X + 24 * s;
-            float hw = L.pomoInfoCard.Width - 48 * s;
-            float y = L.pomoInfoCard.Y + 16 * s;
+            FillRound(g, L.pomoInfoCard, 16 * hs, pal.surface);
+            StrokeRound(g, L.pomoInfoCard, 16 * hs, pal.border);
+            float pad = 34 * hs;
+            float hx = L.pomoInfoCard.X + pad;
+            float hw = L.pomoInfoCard.Width - pad * 2;
+            float y = L.pomoInfoCard.Y + 22 * hs;
             DrawTextIn(g, T(L"What is Pomodoro?", L"O que é Pomodoro?"),
-                       MakeFont(16, true, true),
-                       pal.text, RectF(hx, y, hw - 40 * s, 30 * s),
+                       MakeFont(21 * k, true, true),
+                       pal.text, RectF(hx, y, hw - 50 * hs, 34 * hs),
                        StringAlignmentNear);
             {
                 bool hov = g_hoverBtn == BTN_POMO_INFO_CLOSE;
-                if (hov) FillRound(g, L.pomoInfoCloseBtn, 7 * s, pal.hoverBg);
+                if (hov) FillRound(g, L.pomoInfoCloseBtn, 7 * hs, pal.hoverBg);
                 float cx = L.pomoInfoCloseBtn.X + L.pomoInfoCloseBtn.Width / 2;
                 float cy = L.pomoInfoCloseBtn.Y + L.pomoInfoCloseBtn.Height / 2;
-                Pen pen(pal.secondary, 1.6f * s);
+                Pen pen(pal.secondary, 1.6f * hs);
                 pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
-                g.DrawLine(&pen, cx - 5 * s, cy - 5 * s, cx + 5 * s, cy + 5 * s);
-                g.DrawLine(&pen, cx + 5 * s, cy - 5 * s, cx - 5 * s, cy + 5 * s);
+                g.DrawLine(&pen, cx - 5 * hs, cy - 5 * hs, cx + 5 * hs, cy + 5 * hs);
+                g.DrawLine(&pen, cx + 5 * hs, cy - 5 * hs, cx - 5 * hs, cy + 5 * hs);
+            }
+            {
+                Pen pen(pal.border, 1.0f);
+                g.DrawLine(&pen, hx, L.pomoInfoCard.Y + 70 * hs,
+                           hx + hw, L.pomoInfoCard.Y + 70 * hs);
             }
             float contentH = PomoInfoContentH(L.pomoInfoCard.Width, s);
             float maxScroll = std::max(0.0f,
                                        contentH - L.pomoInfoCard.Height);
             g_pomoInfoScroll = std::clamp(g_pomoInfoScroll, 0.0f, maxScroll);
-            y += 46 * s - g_pomoInfoScroll;
+            y = L.pomoInfoCard.Y + 86 * hs - g_pomoInfoScroll;
             GraphicsState clipState = g.Save();
-            g.SetClip(RectF(L.pomoInfoCard.X + 4 * s,
-                            L.pomoInfoCard.Y + 52 * s,
-                            L.pomoInfoCard.Width - 8 * s,
-                            L.pomoInfoCard.Height - 64 * s));
+            g.SetClip(RectF(L.pomoInfoCard.X + 4 * hs,
+                            L.pomoInfoCard.Y + 78 * hs,
+                            L.pomoInfoCard.Width - 8 * hs,
+                            L.pomoInfoCard.Height - 90 * hs));
+            Font* fBody = MakeFont(13.5f * k, false);
             for (const auto& item : PomoInfoItems()) {
                 if (item.first == 1) {
-                    y += 6 * s;
-                    DrawTextIn(g, item.second, MakeFont(11.5f, true, true),
-                               pal.tertiary, RectF(hx, y, hw, 20 * s),
+                    y += 12 * hs;
+                    FillRound(g, RectF(hx, y + 3 * hs, 4 * hs, 16 * hs),
+                              2 * hs, pal.green);
+                    DrawTextIn(g, item.second, MakeFont(13.5f * k, true, true),
+                               pal.green,
+                               RectF(hx + 13 * hs, y, hw - 13 * hs, 24 * hs),
                                StringAlignmentNear);
-                    y += 28 * s;
+                    y += 36 * hs;
                     continue;
                 }
-                SolidBrush dotBrush(pal.text);
-                float dotR = 2.2f * s;
-                g.FillEllipse(&dotBrush, hx + 3 * s - dotR,
-                              y + 8 * s - dotR, dotR * 2, dotR * 2);
-                float textW = hw - 16 * s;
-                float textH = MeasureWrappedHeight(g, item.second, fRow,
+                SolidBrush dotBrush(pal.green);
+                float dotR = 2.2f * hs;
+                g.FillEllipse(&dotBrush, hx + 3 * hs - dotR,
+                              y + 8 * hs - dotR, dotR * 2, dotR * 2);
+                float textW = hw - 18 * hs;
+                float textH = MeasureWrappedHeight(g, item.second, fBody,
                                                    textW);
-                DrawTextIn(g, item.second, fRow, pal.secondary,
-                           RectF(hx + 16 * s, y, textW, textH + 4 * s),
+                DrawTextIn(g, item.second, fBody, pal.secondary,
+                           RectF(hx + 18 * hs, y, textW, textH + 4 * hs),
                            StringAlignmentNear, StringAlignmentNear);
-                y += textH + 10 * s;
+                y += textH + 14 * hs;
             }
             g.Restore(clipState);
             DrawInfoScrollbar(g, L.pomoInfoCard, s, pal, contentH,

@@ -1004,8 +1004,12 @@ protected:
                                 L.pomoFieldRect[0].bottom() + 32 * s,
                                 30 * s, 30 * s);
         L.pomoInfoCard = pomoInfoCardRect(s);
-        L.pomoInfoCloseBtn = QRectF(L.pomoInfoCard.right() - 44 * s,
-                                    L.pomoInfoCard.y() + 10 * s, 34 * s, 30 * s);
+        {
+            qreal hs = std::min(s, qreal(1.25));
+            L.pomoInfoCloseBtn = QRectF(L.pomoInfoCard.right() - 52 * hs,
+                                        L.pomoInfoCard.y() + 18 * hs,
+                                        34 * hs, 30 * hs);
+        }
 
         qreal hs = std::min(s, qreal(1.25));
         qreal helpW = std::min(880 * hs, w * 0.90);
@@ -2649,47 +2653,57 @@ protected:
 
     void paintPomoInfo(QPainter& g, const Layout& L, const Palette& pal,
                        qreal s, const QFont& fRow) {
+        (void)fRow;
+        qreal hs = std::min(s, qreal(1.25));
         g.fillRect(rect(), QColor(0, 0, 0, 165));
-        fillRound(g, L.pomoInfoCard, 16 * s, pal.surface);
-        strokeRound(g, L.pomoInfoCard, 16 * s, pal.border);
-        qreal hx = L.pomoInfoCard.x() + 24 * s;
-        qreal hw = L.pomoInfoCard.width() - 48 * s;
-        qreal y = L.pomoInfoCard.y() + 16 * s;
+        fillRound(g, L.pomoInfoCard, 16 * hs, pal.surface);
+        strokeRound(g, L.pomoInfoCard, 16 * hs, pal.border);
+        qreal pad = 34 * hs;
+        qreal hx = L.pomoInfoCard.x() + pad;
+        qreal hw = L.pomoInfoCard.width() - pad * 2;
+        qreal y = L.pomoInfoCard.y() + 22 * hs;
         textIn(g, T("What is Pomodoro?", "O que é Pomodoro?"),
-               titleFont(16 * s), pal.text,
-               QRectF(hx, y, hw - 40 * s, 30 * s), Qt::AlignLeft);
+               titleFont(21 * hs), pal.text,
+               QRectF(hx, y, hw - 50 * hs, 34 * hs), Qt::AlignLeft);
         if (m_hover == BTN_POMO_INFO_CLOSE)
-            fillRound(g, L.pomoInfoCloseBtn, 7 * s, pal.hoverBg);
+            fillRound(g, L.pomoInfoCloseBtn, 7 * hs, pal.hoverBg);
         QPointF c = L.pomoInfoCloseBtn.center();
-        g.setPen(QPen(pal.secondary, 1.6 * s, Qt::SolidLine, Qt::RoundCap));
-        g.drawLine(c + QPointF(-5, -5) * s, c + QPointF(5, 5) * s);
-        g.drawLine(c + QPointF(5, -5) * s, c + QPointF(-5, 5) * s);
+        g.setPen(QPen(pal.secondary, 1.6 * hs, Qt::SolidLine, Qt::RoundCap));
+        g.drawLine(c + QPointF(-5, -5) * hs, c + QPointF(5, 5) * hs);
+        g.drawLine(c + QPointF(5, -5) * hs, c + QPointF(-5, 5) * hs);
+        g.setPen(QPen(pal.border, 1));
+        g.drawLine(QPointF(hx, L.pomoInfoCard.y() + 70 * hs),
+                   QPointF(hx + hw, L.pomoInfoCard.y() + 70 * hs));
         qreal contentH = pomoInfoContentH(L.pomoInfoCard.width(), s);
         qreal maxScroll = std::max(qreal(0),
                                    contentH - L.pomoInfoCard.height());
         m_pomoInfoScroll = std::clamp(m_pomoInfoScroll, qreal(0), maxScroll);
-        y += 46 * s - m_pomoInfoScroll;
+        y = L.pomoInfoCard.y() + 86 * hs - m_pomoInfoScroll;
         g.save();
-        g.setClipRect(QRectF(L.pomoInfoCard.x() + 4 * s,
-                             L.pomoInfoCard.y() + 52 * s,
-                             L.pomoInfoCard.width() - 8 * s,
-                             L.pomoInfoCard.height() - 64 * s));
+        g.setClipRect(QRectF(L.pomoInfoCard.x() + 4 * hs,
+                             L.pomoInfoCard.y() + 78 * hs,
+                             L.pomoInfoCard.width() - 8 * hs,
+                             L.pomoInfoCard.height() - 90 * hs));
+        QFont fBody = font(13.5 * hs, false);
         for (const auto& item : pomoInfoItems()) {
             if (item.first == 1) {
-                y += 6 * s;
-                textIn(g, item.second, titleFont(11.5 * s), pal.tertiary,
-                       QRectF(hx, y, hw, 20 * s), Qt::AlignLeft);
-                y += 28 * s;
+                y += 12 * hs;
+                fillRound(g, QRectF(hx, y + 3 * hs, 4 * hs, 16 * hs),
+                          2 * hs, pal.green);
+                textIn(g, item.second, titleFont(13.5 * hs), pal.green,
+                       QRectF(hx + 13 * hs, y, hw - 13 * hs, 24 * hs),
+                       Qt::AlignLeft);
+                y += 36 * hs;
                 continue;
             }
-            g.setPen(Qt::NoPen); g.setBrush(pal.text);
-            g.drawEllipse(QPointF(hx + 3 * s, y + 8 * s), 2.2 * s, 2.2 * s);
-            QRectF r(hx + 16 * s, y, hw - 16 * s, 10000 * s);
-            QRectF used = QFontMetricsF(fRow, g.device()).boundingRect(
+            g.setPen(Qt::NoPen); g.setBrush(pal.green);
+            g.drawEllipse(QPointF(hx + 3 * hs, y + 8 * hs), 2.2 * hs, 2.2 * hs);
+            QRectF r(hx + 18 * hs, y, hw - 18 * hs, 10000 * hs);
+            QRectF used = QFontMetricsF(fBody, g.device()).boundingRect(
                 r, Qt::AlignLeft | Qt::TextWordWrap, item.second);
-            g.setFont(fRow); g.setPen(pal.secondary);
+            g.setFont(fBody); g.setPen(pal.secondary);
             g.drawText(r, Qt::AlignLeft | Qt::TextWordWrap, item.second);
-            y += used.height() + 10 * s;
+            y += used.height() + 14 * hs;
         }
         g.restore();
         drawInfoScrollbar(g, L.pomoInfoCard, s, pal, contentH,
@@ -3057,31 +3071,36 @@ protected:
                   "não regra.")}};
     }
     qreal wrappedH(const QString& text, qreal textW, qreal s) const {
-        QRectF r(0, 0, textW, 10000 * s);
-        return QFontMetricsF(font(13.5 * s, false)).boundingRect(
+        qreal hs = std::min(s, qreal(1.25));
+        QRectF r(0, 0, textW, 10000 * hs);
+        return QFontMetricsF(font(13.5 * hs, false)).boundingRect(
                    r, Qt::AlignLeft | Qt::TextWordWrap, text).height();
     }
     qreal sessInfoContentH(qreal cardW, qreal s) const {
-        qreal h = 62 * s + 24 * s;
+        qreal hs = std::min(s, qreal(1.25));
+        qreal h = 86 * hs + 28 * hs;
         for (const QString& b : sessInfoBullets())
-            h += wrappedH(b, cardW - 64 * s, s) + 12 * s;
-        return h - 12 * s;
+            h += wrappedH(b, cardW - 86 * hs, s) + 14 * hs;
+        return h - 14 * hs;
     }
     QRectF sessInfoCardRect(qreal s) const {
-        qreal cw = std::min({400 * s, width() * 0.90, width() - 32 * s});
+        qreal hs = std::min(s, qreal(1.25));
+        qreal cw = std::min({760 * hs, width() * 0.90, width() - 32 * hs});
         qreal ch = std::min(sessInfoContentH(cw, s), height() * 0.90);
         return QRectF((width() - cw) / 2, (height() - ch) / 2, cw, ch);
     }
     qreal pomoInfoContentH(qreal cardW, qreal s) const {
-        qreal h = 62 * s + 24 * s;
+        qreal hs = std::min(s, qreal(1.25));
+        qreal h = 86 * hs + 28 * hs;
         for (const auto& item : pomoInfoItems()) {
-            if (item.first == 1) h += 6 * s + 28 * s;
-            else h += wrappedH(item.second, cardW - 64 * s, s) + 10 * s;
+            if (item.first == 1) h += 12 * hs + 36 * hs;
+            else h += wrappedH(item.second, cardW - 86 * hs, s) + 14 * hs;
         }
-        return h - 10 * s;
+        return h - 14 * hs;
     }
     QRectF pomoInfoCardRect(qreal s) const {
-        qreal cw = std::min({392 * s, width() * 0.90, width() - 32 * s});
+        qreal hs = std::min(s, qreal(1.25));
+        qreal cw = std::min({760 * hs, width() * 0.90, width() - 32 * hs});
         qreal ch = std::min(pomoInfoContentH(cw, s), height() * 0.90);
         return QRectF((width() - cw) / 2, (height() - ch) / 2, cw, ch);
     }
@@ -3090,12 +3109,13 @@ protected:
                            qreal scroll) const {
         qreal maxScroll = contentH - card.height();
         if (maxScroll <= 0) return;
-        qreal trackH = card.height() - 76 * s;
-        qreal thumbH = std::max(28 * s, trackH * card.height() / contentH);
-        qreal thumbY = card.y() + 58 * s +
+        qreal hs = std::min(s, qreal(1.25));
+        qreal trackH = card.height() - 104 * hs;
+        qreal thumbH = std::max(28 * hs, trackH * card.height() / contentH);
+        qreal thumbY = card.y() + 88 * hs +
                        (trackH - thumbH) * (scroll / maxScroll);
-        fillRound(g, QRectF(card.right() - 10 * s, thumbY, 3.5 * s, thumbH),
-                  1.75 * s, pal.border);
+        fillRound(g, QRectF(card.right() - 12 * hs, thumbY, 4 * hs, thumbH),
+                  2 * hs, pal.tertiary);
     }
 
     static qreal sessRankingScale(qreal s) {
@@ -4269,39 +4289,45 @@ protected:
         }
         if (m_sessUi == SESS_INFO) {
             QRectF card = sessInfoCardRect(s);
-            fillRound(g, card, 16 * s, pal.surface);
-            strokeRound(g, card, 16 * s, pal.border);
-            qreal hx = card.x() + 24 * s, hw = card.width() - 48 * s;
+            qreal hs = std::min(s, qreal(1.25));
+            fillRound(g, card, 16 * hs, pal.surface);
+            strokeRound(g, card, 16 * hs, pal.border);
+            qreal pad = 34 * hs;
+            qreal hx = card.x() + pad, hw = card.width() - pad * 2;
             textIn(g, T("What are sessions?", "Para que servem as sessões?"),
-                   titleFont(16 * s), pal.text,
-                   QRectF(hx, card.y() + 16 * s, hw - 40 * s, 30 * s),
+                   titleFont(21 * hs), pal.text,
+                   QRectF(hx, card.y() + 22 * hs, hw - 50 * hs, 34 * hs),
                    Qt::AlignLeft);
-            QRectF closeBtn(card.right() - 52 * s, card.y() + 14 * s, 32 * s,
-                            32 * s);
+            QRectF closeBtn(card.right() - 52 * hs, card.y() + 18 * hs,
+                            34 * hs, 30 * hs);
             if (m_sessHoverKind == 12)
-                fillRound(g, closeBtn, 7 * s, pal.hoverBg);
+                fillRound(g, closeBtn, 7 * hs, pal.hoverBg);
             QPointF c = closeBtn.center();
-            g.setPen(QPen(pal.secondary, 1.6 * s, Qt::SolidLine, Qt::RoundCap));
-            g.drawLine(c + QPointF(-5, -5) * s, c + QPointF(5, 5) * s);
-            g.drawLine(c + QPointF(5, -5) * s, c + QPointF(-5, 5) * s);
+            g.setPen(QPen(pal.secondary, 1.6 * hs, Qt::SolidLine, Qt::RoundCap));
+            g.drawLine(c + QPointF(-5, -5) * hs, c + QPointF(5, 5) * hs);
+            g.drawLine(c + QPointF(5, -5) * hs, c + QPointF(-5, 5) * hs);
+            g.setPen(QPen(pal.border, 1));
+            g.drawLine(QPointF(hx, card.y() + 70 * hs),
+                       QPointF(hx + hw, card.y() + 70 * hs));
             qreal contentH = sessInfoContentH(card.width(), s);
             qreal maxScroll = std::max(qreal(0), contentH - card.height());
             m_infoScroll = std::clamp(m_infoScroll, qreal(0), maxScroll);
-            qreal y = card.y() + 62 * s - m_infoScroll;
+            qreal y = card.y() + 86 * hs - m_infoScroll;
             g.save();
-            g.setClipRect(QRectF(card.x() + 4 * s, card.y() + 52 * s,
-                                 card.width() - 8 * s,
-                                 card.height() - 64 * s));
+            g.setClipRect(QRectF(card.x() + 4 * hs, card.y() + 78 * hs,
+                                 card.width() - 8 * hs,
+                                 card.height() - 90 * hs));
+            QFont fBody = font(13.5 * hs, false);
             for (const QString& text : sessInfoBullets()) {
-                g.setPen(Qt::NoPen); g.setBrush(pal.text);
-                g.drawEllipse(QPointF(hx + 3 * s, y + 8 * s), 2.2 * s,
-                              2.2 * s);
-                QRectF r(hx + 16 * s, y, hw - 16 * s, 10000 * s);
-                QRectF used = QFontMetricsF(fRow, g.device()).boundingRect(
+                g.setPen(Qt::NoPen); g.setBrush(pal.green);
+                g.drawEllipse(QPointF(hx + 3 * hs, y + 8 * hs), 2.2 * hs,
+                              2.2 * hs);
+                QRectF r(hx + 18 * hs, y, hw - 18 * hs, 10000 * hs);
+                QRectF used = QFontMetricsF(fBody, g.device()).boundingRect(
                     r, Qt::AlignLeft | Qt::TextWordWrap, text);
-                g.setFont(fRow); g.setPen(pal.secondary);
+                g.setFont(fBody); g.setPen(pal.secondary);
                 g.drawText(r, Qt::AlignLeft | Qt::TextWordWrap, text);
-                y += used.height() + 12 * s;
+                y += used.height() + 14 * hs;
             }
             g.restore();
             drawInfoScrollbar(g, card, s, pal, contentH, m_infoScroll);
@@ -4367,8 +4393,9 @@ protected:
         }
         if (m_sessUi == SESS_INFO) {
             QRectF card = sessInfoCardRect(s);
-            if (QRectF(card.right() - 52 * s, card.y() + 14 * s, 32 * s,
-                       32 * s).contains(p)) kind = 12;
+            qreal hs = std::min(s, qreal(1.25));
+            if (QRectF(card.right() - 52 * hs, card.y() + 18 * hs, 34 * hs,
+                       30 * hs).contains(p)) kind = 12;
             return;
         }
     }
@@ -6509,8 +6536,11 @@ int main(int argc, char* argv[]) {
     if (shotIdx >= 0 && shotIdx + 2 < args.size()) {
 
         StudyTimer w(true);
-        if (args[shotIdx + 1].startsWith(QStringLiteral("pomodoro-info")))
-            w.setDemoPomoInfo(args[shotIdx + 1].endsWith(QStringLiteral("-pt")));
+        if (args[shotIdx + 1].startsWith(QStringLiteral("pomodoro-info"))) {
+            if (args[shotIdx + 1].contains(QStringLiteral("-light")))
+                w.setDemoLight();
+            w.setDemoPomoInfo(args[shotIdx + 1].contains(QStringLiteral("-pt")));
+        }
         else if (args[shotIdx + 1].startsWith(QStringLiteral("session-edit"))) { w.setDemoSessionEdit(); } else if (args[shotIdx + 1].startsWith(QStringLiteral("session-info"))) {
             if (args[shotIdx + 1].contains(QStringLiteral("-light")))
                 w.setDemoLight();
