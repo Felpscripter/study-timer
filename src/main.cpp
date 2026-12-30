@@ -47,6 +47,11 @@ static bool g_alwaysTop = false;
 static long long g_accumMs = 0;                 // tempo acumulado (pausado)
 static Clock::time_point g_steadyStart;         // inicio do trecho atual
 static std::vector<long long> g_laps;           // tempos totais de cada volta
+static int g_markerCopyHover = -1;   // marker index under its copy icon
+static int g_markerCopyPressed = -1; // marker index pressed on its copy icon
+static int g_markerCopiedIdx = -1;   // check-flash feedback after copying
+static long long g_markerCopiedUntilMs = 0;
+static bool g_rankingExportOpen = false; // Export select in ranking modal
 static float g_scale = 1.0f;                    // escala efetiva da interface
 static float g_baseScale = 1.0f;                // escala DPI do monitor
 static bool g_fullscreen = false;
@@ -125,7 +130,7 @@ static int g_memW = 0, g_memH = 0;
 
 enum BtnId {
     BTN_NONE = 0, BTN_THEME, BTN_PIN, BTN_MIN, BTN_CLOSE,
-    BTN_LAP, BTN_MAIN, BTN_RESTART, BTN_RESET, BTN_EXPORT, BTN_COPY,
+    BTN_LAP, BTN_MAIN, BTN_RESTART, BTN_RESET,
     BTN_CLEAR_LAPS, BTN_MAX, BTN_GITHUB,
     BTN_MODE_SW, BTN_MODE_TIMER, BTN_ALARM_TOGGLE, BTN_SOUND,
     BTN_FIELD_H, BTN_FIELD_M, BTN_FIELD_S, BTN_HELP, BTN_HELP_CLOSE, BTN_LANG,
@@ -135,7 +140,7 @@ enum BtnId {
     BTN_SOUND_ROW0, BTN_SOUND_ROW1, BTN_SOUND_ROW2, BTN_SOUND_ROW3,
     BTN_SOUND_ROW4,
     BTN_SOUND_PLAY0, BTN_SOUND_PLAY1, BTN_SOUND_PLAY2, BTN_SOUND_PLAY3,
-    BTN_SOUND_PLAY4
+    BTN_SOUND_PLAY4, BTN_MARKER_COPY
 };
 static bool g_helpOpen = false;
 static int g_hoverBtn = BTN_NONE;
@@ -222,6 +227,36 @@ static std::wstring FormatFull(long long ms) {
     std::wstring a, b;
     FormatParts(ms, a, b);
     return a + b;
+}
+static bool CopyTextToClipboard(const std::wstring& text) {
+    if (!OpenClipboard(g_hwnd)) return false;
+    EmptyClipboard();
+    size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    bool ok = false;
+    if (mem) {
+        void* dst = GlobalLock(mem);
+        if (dst) {
+            memcpy(dst, text.c_str(), bytes);
+            GlobalUnlock(mem);
+            ok = SetClipboardData(CF_UNICODETEXT, mem) != nullptr;
+            if (!ok) GlobalFree(mem);
+        } else GlobalFree(mem);
+    }
+    CloseClipboard();
+    return ok;
+}
+// Copies one marker's own duration (not the total) as HH:MM:SS.cs.
+static void CopyMarkerTime(int idx) {
+    if (idx < 0 || idx >= (int)g_laps.size()) return;
+    long long lapMs = g_laps[idx] - (idx ? g_laps[idx - 1] : 0);
+    if (!CopyTextToClipboard(FormatFull(lapMs))) return;
+    g_markerCopiedIdx = idx;
+    g_markerCopiedUntilMs = EpochMs() + 1000;
+    if (g_hwnd) {
+        SetTimer(g_hwnd, 4, 1000, nullptr); // clears the check flash
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+    }
 }
 
 static long long TimerRemainingMs() {
@@ -504,7 +539,7 @@ static std::vector<int> SessRankingOrder() {
     });
     return order;
 }
-// Below the list: last-7-days chart + Export CSV chip (section 214).
+// Below the list: last-7-days chart + Export select (section 214).
 static float SessRankingHeight(int vis) {
     return 52.0f + (vis > 0 ? vis * 54.0f - 4.0f : 64.0f) + 214.0f;
 }
@@ -533,9 +568,22 @@ static float SessRankingSectionY(const RectF& card, float s) {
 }
 static RectF SessRankingExportRect(const RectF& card, float s) {
     float ms = SessModalScale(s);
-    float bw = std::min(190 * ms, card.Width - 36 * ms);
+    float bw = std::min(156 * ms, card.Width - 36 * ms);
     return RectF(card.X + (card.Width - bw) / 2,
                  SessRankingSectionY(card, s) + 164 * ms, bw, 36 * ms);
+}
+// The select opens upward: the button sits near the card's bottom.
+static RectF SessRankingExportMenuRect(const RectF& card, float s) {
+    float ms = SessModalScale(s);
+    RectF btn = SessRankingExportRect(card, s);
+    float mh = 40 * ms;
+    return RectF(btn.X, btn.Y - 6 * ms - mh, btn.Width, mh);
+}
+static RectF SessRankingExportItemRect(const RectF& card, float s) {
+    float ms = SessModalScale(s);
+    RectF menu = SessRankingExportMenuRect(card, s);
+    return RectF(menu.X + 4 * ms, menu.Y + 4 * ms,
+                 menu.Width - 8 * ms, menu.Height - 8 * ms);
 }
 // Last 7 day keys + weekday (0=Sun), today last.
 static void SessWeekDays(std::string keys[7], int wdays[7]) {
@@ -702,7 +750,7 @@ static void SessHandleClick(int kind, int idx) {
             else if (kind == 3) SessOpenEdit(idx, SESS_DROPDOWN);
             else if (kind == 4) { g_deleteIdx = idx; g_sessUi = SESS_DELETE; }
             else if (kind == 5) SessOpenEdit(-1, SESS_DROPDOWN);
-            else if (kind == 13) { g_rankScroll = 0; g_sessUi = SESS_RANKING; }
+            else if (kind == 13) { g_rankScroll = 0; g_rankingExportOpen = false; g_sessUi = SESS_RANKING; }
             else g_sessUi = SESS_NONE; // clique fora fecha
             break;
         case SESS_STARTUP:
@@ -724,8 +772,14 @@ static void SessHandleClick(int kind, int idx) {
             if (kind == 12) g_sessUi = g_sessReturnUi;
             break;
         case SESS_RANKING:
-            if (kind == 12) g_sessUi = SESS_NONE; // X ou clique fora
-            else if (kind == 14) ExportSessionsCsv();
+            if (kind == 15) { // CSV option of the Export select
+                g_rankingExportOpen = false;
+                ExportSessionsCsv();
+            } else if (kind == 14) {
+                g_rankingExportOpen = !g_rankingExportOpen;
+            } else if (g_rankingExportOpen) {
+                g_rankingExportOpen = false; // click outside closes it only
+            } else if (kind == 12) g_sessUi = SESS_NONE; // X ou clique fora
             break;
         default: break;
     }
@@ -1065,8 +1119,8 @@ struct Layout {
     RectF helpBtn, helpCard, helpCloseBtn, langBtn;
     RectF ring;
     RectF lapBtn, mainBtn, restartBtn, skipBtn;
-    RectF chipLink[2]; // stopwatch: Reset/Export; timer/pomo: Alarm/Sound
-    RectF lapsCard, clearLapsBtn, lapsCopyBtn;
+    RectF chipLink[2]; // stopwatch: Reset only; timer/pomo: Alarm/Sound
+    RectF lapsCard, clearLapsBtn;
     RectF soundCard, soundCloseBtn, soundAlarmBtn;
     RectF soundRow[5], soundPlay[5], soundChooseBtn;
 };
@@ -1132,25 +1186,25 @@ static Layout ComputeLayout(float w, float h) {
 
     float linksY = btnsY + bh + 8 * s, linkH = 28 * s, linkGap = 8 * s;
     float linkW[2];
-    if (g_mode == MODE_STOPWATCH) { linkW[0] = 92; linkW[1] = 122; }
+    if (g_mode == MODE_STOPWATCH) { linkW[0] = 92; linkW[1] = 0; }
     else { linkW[0] = 108; linkW[1] = 92; } // Alarm (bell+label+state), Sound
-    float linksTotal = (linkW[0] + linkW[1]) * s + linkGap;
-    float lx = (w - linksTotal) / 2.0f;
+    float linksTotal = (linkW[0] + linkW[1]) * s +
+                       (linkW[1] > 0 ? linkGap : 0.0f);
+    float lx = (w - linksTotal) / 2.0f; // Reset stays centered alone
     L.chipLink[0] = RectF(lx, linksY, linkW[0] * s, linkH);
-    L.chipLink[1] = RectF(L.chipLink[0].GetRight() + linkGap, linksY,
-                          linkW[1] * s, linkH);
+    L.chipLink[1] = linkW[1] > 0
+        ? RectF(L.chipLink[0].GetRight() + linkGap, linksY,
+                linkW[1] * s, linkH)
+        : RectF(0, 0, 0, 0);
 
     float cardTop = linksY + linkH + 10 * s;
     float cardBottom = h - 48 * s;
     float cardW = std::min(w - L.pad * 2, 612 * s);
     L.lapsCard = RectF((w - cardW) / 2.0f, cardTop, cardW,
                        std::max(cardBottom - cardTop, 60 * s));
-    // clear (trash) over copy, both icon-only and right-aligned with
-    // the lap total-time column (its right edge is card right - 16s)
+    // clear (trash), icon-only at the header's right end
     L.clearLapsBtn = RectF(L.lapsCard.GetRight() - 48 * s, cardTop + 6 * s,
                            32 * s, 28 * s);
-    L.lapsCopyBtn = RectF(L.lapsCard.GetRight() - 48 * s, cardTop + 38 * s,
-                          32 * s, 28 * s);
     L.githubLink = RectF(w - L.pad - 112 * s, h - 34 * s, 112 * s, 24 * s);
     {
         float fieldW = 76 * s, fieldH = 54 * s, colonW = 18 * s;
@@ -1204,6 +1258,36 @@ static Layout ComputeLayout(float w, float h) {
 }
 static bool Inside(const RectF& r, float x, float y) {
     return x >= r.X && x <= r.GetRight() && y >= r.Y && y <= r.GetBottom();
+}
+// Markers panel geometry, shared by painting and hit-testing so the
+// per-row copy icon always matches what is on screen (scroll included).
+static float MarkerHeaderH(float s) { return 40 * s; }
+static float MarkerRowH(float s) { return 38 * s; }
+static RectF MarkerCopyRect(const Layout& L, float rowY) {
+    float s = g_scale;
+    return RectF(L.lapsCard.GetRight() - 46 * s, rowY + 4 * s,
+                 30 * s, 30 * s);
+}
+static int MarkerCopyHit(const Layout& L, float x, float y) {
+    if (g_mode != MODE_STOPWATCH || g_laps.empty()) return -1;
+    float s = g_scale;
+    float rowsTop = L.lapsCard.Y + MarkerHeaderH(s);
+    float rowsH = L.lapsCard.Height - MarkerHeaderH(s);
+    float rowH = MarkerRowH(s);
+    // only the visible (clipped) part of a row can be clicked
+    if (y < rowsTop || y > rowsTop + rowsH - 6 * s ||
+        x < L.lapsCard.X + 1 || x > L.lapsCard.GetRight() - 1)
+        return -1;
+    float contentH = rowH * (float)g_laps.size();
+    float maxScroll = std::max(0.0f, contentH - rowsH);
+    float scroll = std::max(0.0f, std::min(g_scrollPx, maxScroll));
+    for (int display = 0; display < (int)g_laps.size(); ++display) {
+        int i = (int)g_laps.size() - 1 - display; // newest first
+        float rowY = rowsTop + display * rowH - scroll;
+        if (rowY + rowH < rowsTop || rowY > rowsTop + rowsH) continue;
+        if (Inside(MarkerCopyRect(L, rowY), x, y)) return i;
+    }
+    return -1;
 }
 static int HitButton(const Layout& L, float x, float y) {
     if (g_sessUi != SESS_NONE) {
@@ -1261,16 +1345,15 @@ static int HitButton(const Layout& L, float x, float y) {
         if (Inside(L.chipLink[1], x, y)) return BTN_SOUND;
     } else {
         if (Inside(L.chipLink[0], x, y)) return BTN_RESET;
-        if (Inside(L.chipLink[1], x, y)) return BTN_EXPORT;
         if (Inside(L.clearLapsBtn, x, y)) return BTN_CLEAR_LAPS;
-        if (Inside(L.lapsCopyBtn, x, y)) return BTN_COPY;
+        if (MarkerCopyHit(L, x, y) >= 0) return BTN_MARKER_COPY;
     }
     if (Inside(L.githubLink, x, y)) return BTN_GITHUB;
     return BTN_NONE;
 }
 static bool ButtonEnabled(int id) {
     switch (id) {
-        case BTN_LAP: return g_running;
+        case BTN_LAP: return ElapsedMs() > 0; // marking while paused too
         case BTN_RESET:
             if (g_mode == MODE_POMODORO)
                 return g_pomoRunning || g_pomoPhase != PHASE_FOCUS ||
@@ -1280,9 +1363,8 @@ static bool ButtonEnabled(int id) {
                 return g_alarmRinging || g_timerFinished ||
                        TimerRemainingMs() != g_timerDurationMs;
             return ElapsedMs() > 0 || !g_laps.empty();
-        case BTN_EXPORT: return !g_laps.empty();
         case BTN_CLEAR_LAPS: return !g_laps.empty();
-        case BTN_COPY: return true; // laps-panel icon, copies stopwatch
+        case BTN_MARKER_COPY: return true;
         case BTN_FIELD_H: case BTN_FIELD_M: case BTN_FIELD_S:
             return !g_timerRunning && !g_alarmRinging;
         case BTN_POMO_FIELD_FOCUS: case BTN_POMO_FIELD_BREAK:
@@ -1405,11 +1487,14 @@ static Font* MakeFont(float size, bool semibold, bool title = false) {
 static void DrawTextIn(Graphics& g, const std::wstring& text, Font* font,
                        const Color& color, const RectF& rect,
                        StringAlignment horiz = StringAlignmentCenter,
-                       StringAlignment vert = StringAlignmentCenter) {
+                       StringAlignment vert = StringAlignmentCenter,
+                       bool singleLine = false) {
     StringFormat fmt;
     fmt.SetAlignment(horiz);
     fmt.SetLineAlignment(vert);
     fmt.SetTrimming(StringTrimmingEllipsisCharacter);
+    if (singleLine) // never wrap: overflow ends in an ellipsis
+        fmt.SetFormatFlags(StringFormatFlagsNoWrap);
     SolidBrush brush(color);
     g.DrawString(text.c_str(), -1, font, rect, &fmt, &brush);
 }
@@ -1520,6 +1605,14 @@ static void DrawCopyIcon(Graphics& g, float cx, float cy, float s,
     g.DrawLine(&pen, P(-3, -6), P(6, -6));
     g.DrawLine(&pen, P(6, -6), P(6, 3));
     g.DrawLine(&pen, P(6, 3), P(3, 3));
+}
+static void DrawCheckIcon(Graphics& g, float cx, float cy, float s,
+                          const Color& c) {
+    Pen pen(c, 2.0f * s); StyleIconPen(pen);
+    g.DrawLine(&pen, cx - 5.5f * s, cy + 0.5f * s, cx - 1.5f * s,
+               cy + 4.5f * s);
+    g.DrawLine(&pen, cx - 1.5f * s, cy + 4.5f * s, cx + 6 * s,
+               cy - 4.5f * s);
 }
 static void DrawTrashIcon(Graphics& g, float cx, float cy, float s,
                           const Color& c) {
@@ -1748,8 +1841,13 @@ static void DrawSessionPill(Graphics& g, const Layout& L, const Palette& pal,
     std::wstring label = std::wstring(T(L"Study session: ",
                                          L"Sessão de estudo: ")) +
                          ActiveSessionName();
+    // one line only, vertically centered between the fixed book icon
+    // and chevron; a long session name truncates with an ellipsis
+    // (the full name stays in the dropdown/modal)
     DrawTextIn(g, label, f, hov ? pal.text : pal.secondary,
-               RectF(r.X + 36 * s, r.Y, r.Width - 72 * s, r.Height));
+               RectF(r.X + 38 * s, r.Y, r.Width - 38 * s - 34 * s,
+                     r.Height),
+               StringAlignmentNear, StringAlignmentCenter, true);
     float cx = r.GetRight() - 20 * s, cy = r.Y + r.Height / 2;
     Pen pen(pal.secondary, 1.6f * s);
     pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
@@ -1763,10 +1861,21 @@ static void DrawRankingButton(Graphics& g, const Layout& L,
                               const Palette& pal, float s) {
     bool hov = g_hoverBtn == BTN_RANKING || g_sessUi == SESS_RANKING;
     RectF r = L.rankingBtn;
-    FillRound(g, r, r.Height / 2, hov ? pal.hoverBg : pal.surface);
-    StrokeRound(g, r, r.Height / 2, pal.border);
+    // faint green identity: ~14% green fill (pale in light theme),
+    // border and icon pulled toward the green accent but readable
+    auto mix = [](const Color& a, const Color& b, float k) {
+        return Color(255, (BYTE)(a.GetR() + (b.GetR() - a.GetR()) * k),
+                     (BYTE)(a.GetG() + (b.GetG() - a.GetG()) * k),
+                     (BYTE)(a.GetB() + (b.GetB() - a.GetB()) * k));
+    };
+    Color fill((BYTE)(g_dark ? (hov ? 46 : 36) : (hov ? 42 : 32)),
+               pal.green.GetR(), pal.green.GetG(), pal.green.GetB());
+    FillRound(g, r, r.Height / 2, fill);
+    StrokeRound(g, r, r.Height / 2,
+                mix(pal.border, pal.green, hov ? 0.45f : 0.32f));
     float cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2;
-    Pen pen(hov ? pal.text : pal.secondary, 1.6f * s);
+    Pen pen(hov ? pal.text : mix(pal.secondary, pal.green, 0.35f),
+            1.6f * s);
     pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
     pen.SetLineJoin(LineJoinRound);
     auto P = [&](float x, float y) { return PointF(cx + x * s, cy + y * s); };
@@ -1874,7 +1983,7 @@ static void DrawSessButton(Graphics& g, const RectF& r,
 }
 
 // Grafico dos ultimos 7 dias (barras empilhadas por sessao) +
-// chip Exportar CSV, abaixo do ranking.
+// select Exportar, abaixo do ranking.
 static void DrawRankingChart(Graphics& g, const RectF& card, float s,
                              const Palette& pal) {
     float ms = SessModalScale(s), ratio = ms / s;
@@ -1978,19 +2087,19 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
                    isToday ? pal.green : pal.tertiary,
                    RectF(cx - slotW / 2, baseY + 4 * ms, slotW, 17 * ms));
     }
-    // chip Exportar CSV abaixo do grafico
+    // select Exportar abaixo do grafico (abre para cima, ver menu)
     RectF btn = SessRankingExportRect(card, s);
     bool enabled = !g_sessions.empty();
-    bool hov = enabled && g_sessHoverKind == 14;
+    bool hov = enabled && (g_sessHoverKind == 14 || g_rankingExportOpen);
     FillRound(g, btn, btn.Height / 2, hov ? pal.hoverBg : pal.surface);
     Color border = pal.border;
     if (!enabled)
         border = Color(110, border.GetR(), border.GetG(), border.GetB());
     StrokeRound(g, btn, btn.Height / 2, border);
-    std::wstring label = T(L"Export CSV", L"Exportar CSV");
+    std::wstring label = T(L"Export", L"Exportar");
     Font* fChip = MakeFont(12 * ratio, true);
     float lw = Measure(g, label, fChip).Width;
-    float groupW = 15 * ms + 6 * ms + lw;
+    float groupW = 15 * ms + 6 * ms + lw + 6 * ms + 10 * ms; // + chevron
     float gx = btn.X + (btn.Width - groupW) / 2;
     Color fg = !enabled ? Color(110, pal.tertiary.GetR(),
                                 pal.tertiary.GetG(), pal.tertiary.GetB())
@@ -2010,6 +2119,32 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
     g.DrawLine(&pen, P(6, 6), P(6, 3));
     DrawTextIn(g, label, fChip, fg,
                RectF(gx + 21 * ms, btn.Y, lw + 4, btn.Height),
+               StringAlignmentNear);
+    // chevron: down when closed, up while the menu is open above
+    float chx = gx + 21 * ms + lw + 11 * ms;
+    float dir = g_rankingExportOpen ? -1.0f : 1.0f;
+    g.DrawLine(&pen, chx - 4 * ms, icy - 2 * ms * dir, chx,
+               icy + 2.5f * ms * dir);
+    g.DrawLine(&pen, chx, icy + 2.5f * ms * dir, chx + 4 * ms,
+               icy - 2 * ms * dir);
+}
+// Export select dropdown (single CSV option), drawn over the chart.
+static void DrawRankingExportMenu(Graphics& g, const RectF& card, float s,
+                                  const Palette& pal) {
+    if (!g_rankingExportOpen || g_sessions.empty()) return;
+    float ms = SessModalScale(s), ratio = ms / s;
+    RectF menu = SessRankingExportMenuRect(card, s);
+    FillRound(g, RectF(menu.X, menu.Y + 4 * ms, menu.Width, menu.Height),
+              12 * ms, Color(90, 0, 0, 0));
+    FillRound(g, menu, 12 * ms, pal.surface);
+    StrokeRound(g, menu, 12 * ms, pal.border);
+    RectF item = SessRankingExportItemRect(card, s);
+    bool hov = g_sessHoverKind == 15;
+    if (hov) FillRound(g, item, 8 * ms, pal.hoverBg);
+    DrawTextIn(g, L"CSV", MakeFont(12.5f * ratio, true),
+               hov ? pal.text : pal.secondary,
+               RectF(item.X + 12 * ms, item.Y, item.Width - 12 * ms,
+                     item.Height),
                StringAlignmentNear);
 }
 static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
@@ -2155,6 +2290,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
                              64 * ms),
                        StringAlignmentCenter, StringAlignmentNear);
             DrawRankingChart(g, card, s, pal);
+            DrawRankingExportMenu(g, card, s, pal);
             return;
         }
         std::vector<int> order = SessRankingOrder();
@@ -2210,6 +2346,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
                       2 * ms, pal.tertiary);
         }
         DrawRankingChart(g, card, s, pal);
+        DrawRankingExportMenu(g, card, s, pal);
         return;
     }
     if (g_sessUi == SESS_EDIT) {
@@ -2343,7 +2480,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
 }
 // kinds: 1 pill, 2 row(idx), 3 rename, 4 trash, 5 new, 6 confirm,
 // 8 question, 9 checkbox, 10 cancel, 11 delete, 12 close, 13 ranking,
-// 14 export sessions CSV
+// 14 Export select toggle, 15 CSV option
 static void SessHit(const Layout& L, float s, float x, float y, int& kind,
                     int& idx) {
     kind = 0; idx = -2;
@@ -2396,8 +2533,11 @@ static void SessHit(const Layout& L, float s, float x, float y, int& kind,
     if (g_sessUi == SESS_RANKING) {
         float ms = SessModalScale(s);
         RectF card = SessRankingCard(s);
-        if (!g_sessions.empty() &&
-            Inside(SessRankingExportRect(card, s), x, y))
+        if (g_rankingExportOpen && !g_sessions.empty() &&
+            Inside(SessRankingExportItemRect(card, s), x, y))
+            kind = 15;
+        else if (!g_sessions.empty() &&
+                 Inside(SessRankingExportRect(card, s), x, y))
             kind = 14;
         else if (Inside(RectF(card.GetRight() - 46 * ms, card.Y + 10 * ms,
                               28 * ms, 28 * ms), x, y) ||
@@ -2850,7 +2990,7 @@ static void Paint(HWND hwnd) {
         }
         }
 
-        // ----- acoes secundarias: dois chips sutis com icone -----
+        // ----- acoes secundarias: chips sutis com icone -----
         auto drawLink = [&](const RectF& r0, int id, const std::wstring& label) {
             bool enabled = ButtonEnabled(id);
             bool hov = g_hoverBtn == id && enabled;
@@ -2878,13 +3018,6 @@ static void Paint(HWND hwnd) {
                           11 * s, 11 * s, -40.0f, 290.0f);
                 g.DrawLine(&pen, P(5.5f, -4.5f), P(2.2f, -5.2f));
                 g.DrawLine(&pen, P(5.5f, -4.5f), P(5.0f, -1.2f));
-            } else if (id == BTN_EXPORT) {  // arrow down to tray
-                g.DrawLine(&pen, P(0, -6), P(0, 3));
-                g.DrawLine(&pen, P(-3.5f, 0), P(0, 3.5f));
-                g.DrawLine(&pen, P(3.5f, 0), P(0, 3.5f));
-                g.DrawLine(&pen, P(-6, 3), P(-6, 6));
-                g.DrawLine(&pen, P(-6, 6), P(6, 6));
-                g.DrawLine(&pen, P(6, 6), P(6, 3));
             } else if (id == BTN_ALARM_TOGGLE) {
                 DrawBellIcon(g, icx, icy, s, fg);
             } else {  // speaker (sound picker)
@@ -2900,9 +3033,8 @@ static void Paint(HWND hwnd) {
         if (g_mode == MODE_TIMER || g_mode == MODE_POMODORO) {
             drawLink(L.chipLink[0], BTN_ALARM_TOGGLE, T(L"Alarm", L"Alarme"));
             drawLink(L.chipLink[1], BTN_SOUND, T(L"Sound", L"Som"));
-        } else {
+        } else { // stopwatch: Reset only, centered (no Export chip)
             drawLink(L.chipLink[0], BTN_RESET, T(L"Reset", L"Zerar"));
-            drawLink(L.chipLink[1], BTN_EXPORT, T(L"Export CSV", L"Exportar CSV"));
         }
 
         // ----- cartao inferior -----
@@ -2977,9 +3109,7 @@ static void Paint(HWND hwnd) {
         } else {
             FillRound(g, L.lapsCard, 12 * s, pal.surface);
             StrokeRound(g, L.lapsCard, 12 * s, pal.border);
-            // taller header: clear (trash) icon over copy icon at the
-            // right, clear of the lap rows below the divider
-            float headerH = 72 * s;
+            float headerH = MarkerHeaderH(s);
             std::wstring markersTitle = T(L"MARKERS", L"MARCADORES");
             float markersTitleW = Measure(g, markersTitle, fSmallSemi).Width;
             DrawTextIn(g, markersTitle, fSmallSemi, pal.secondary,
@@ -3009,35 +3139,17 @@ static void Paint(HWND hwnd) {
                 DrawTrashIcon(g, r.X + r.Width / 2, r.Y + r.Height / 2, s,
                               trash);
             }
-            {
-                bool hov = g_hoverBtn == BTN_COPY;
-                RectF r = L.lapsCopyBtn;
-                if (g_pressedBtn == BTN_COPY) r.Y += 1 * s;
-                if (hov) FillRound(g, r, 7 * s, pal.hoverBg);
-                DrawCopyIcon(g, r.X + r.Width / 2, r.Y + r.Height / 2, s,
-                             hov ? pal.text : pal.secondary);
-            }
             Pen divPen(pal.border, 1.0f);
             g.DrawLine(&divPen, L.lapsCard.X + 1, L.lapsCard.Y + headerH,
                        L.lapsCard.GetRight() - 1, L.lapsCard.Y + headerH);
 
             float rowsTop = L.lapsCard.Y + headerH;
             float rowsH = L.lapsCard.Height - headerH;
-            float rowH = 38 * s;
+            float rowH = MarkerRowH(s);
             if (g_laps.empty()) {
                 DrawTextIn(g, T(L"No markers recorded yet.", L"Nenhum marcador registrado ainda."), fRow, pal.tertiary,
                            RectF(L.lapsCard.X, rowsTop, L.lapsCard.Width, rowsH));
             } else {
-                // melhor / pior volta
-                int bestIdx = -1, worstIdx = -1;
-                if (g_laps.size() >= 2) {
-                    long long best = LLONG_MAX, worst = LLONG_MIN;
-                    for (size_t i = 0; i < g_laps.size(); ++i) {
-                        long long d = g_laps[i] - (i ? g_laps[i - 1] : 0);
-                        if (d < best) { best = d; bestIdx = (int)i; }
-                        if (d > worst) { worst = d; worstIdx = (int)i; }
-                    }
-                }
                 float contentH = rowH * (float)g_laps.size();
                 float maxScroll = std::max(0.0f, contentH - rowsH);
                 g_scrollPx = std::max(0.0f, std::min(g_scrollPx, maxScroll));
@@ -3056,21 +3168,33 @@ static void Paint(HWND hwnd) {
                     DrawTextIn(g, num, fRow, pal.tertiary,
                                RectF(L.lapsCard.X + 16 * s, y, 52 * s, rowH),
                                StringAlignmentNear);
-                    Color lapColor = pal.text;
-                    std::wstring tag;
-                    if (i == bestIdx) { lapColor = pal.green; tag = T(L"best", L"melhor"); }
-                    else if (i == worstIdx) { lapColor = pal.red; tag = T(L"worst", L"pior"); }
-                    DrawTextIn(g, FormatFull(lapMs), fRowSemi, lapColor,
+                    // neutral color for every marker (no best/worst)
+                    DrawTextIn(g, FormatFull(lapMs), fRowSemi, pal.text,
                                RectF(L.lapsCard.X + 70 * s, y, 130 * s, rowH),
                                StringAlignmentNear);
-                    if (!tag.empty()) {
-                        DrawTextIn(g, tag, fSmall, lapColor,
-                                   RectF(L.lapsCard.X + 196 * s, y, 60 * s, rowH),
-                                   StringAlignmentNear);
-                    }
                     DrawTextIn(g, FormatFull(g_laps[i]), fRow, pal.secondary,
-                               RectF(L.lapsCard.GetRight() - 126 * s, y, 110 * s, rowH),
+                               RectF(L.lapsCard.GetRight() - 164 * s, y,
+                                     110 * s, rowH),
                                StringAlignmentFar);
+                    // this row's own copy icon at the right end
+                    {
+                        RectF cr = MarkerCopyRect(L, y);
+                        bool hov = g_hoverBtn == BTN_MARKER_COPY &&
+                                   g_markerCopyHover == i;
+                        bool copied = g_markerCopiedIdx == i &&
+                                      EpochMs() < g_markerCopiedUntilMs;
+                        if (g_pressedBtn == BTN_MARKER_COPY &&
+                            g_markerCopyPressed == i)
+                            cr.Y += 1 * s;
+                        if (hov) FillRound(g, cr, 7 * s, pal.hoverBg);
+                        float ccx = cr.X + cr.Width / 2;
+                        float ccy = cr.Y + cr.Height / 2;
+                        if (copied)
+                            DrawCheckIcon(g, ccx, ccy, s, pal.green);
+                        else
+                            DrawCopyIcon(g, ccx, ccy, s,
+                                         hov ? pal.text : pal.tertiary);
+                    }
                     if (display < (int)g_laps.size() - 1) {
                         g.DrawLine(&divPen, L.lapsCard.X + 16 * s, y + rowH,
                                    L.lapsCard.GetRight() - 16 * s, y + rowH);
@@ -3744,6 +3868,7 @@ static void SetMode(int mode) {
         SetTimer(g_hwnd, 2, 16, nullptr); // ~60 fps so na transicao
     }
     g_mode = mode;
+    g_markerCopyHover = g_markerCopyPressed = -1;
     RefreshTimer(); // tick rate follows the visible mode
     UpdateWindowTitle();
     SaveState();
@@ -3932,8 +4057,9 @@ static void ToggleStartPause() {
     InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 static void AddLap() {
-    if (!g_running) return;
-    g_laps.push_back(ElapsedMs());
+    long long elapsed = ElapsedMs();
+    if (elapsed <= 0) return; // paused marking allowed, even a duplicate
+    g_laps.push_back(elapsed);
     g_scrollPx = 0;
     SaveState();
     InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -3964,6 +4090,7 @@ static void Restart() {
     g_accumMs = 0;
     g_laps.clear();
     g_scrollPx = 0;
+    g_markerCopyHover = g_markerCopyPressed = g_markerCopiedIdx = -1;
     g_steadyStart = Clock::now();
     g_running = true;
     RefreshTimer();
@@ -3997,57 +4124,15 @@ static void ResetAll() {
     g_accumMs = 0;
     g_laps.clear();
     g_scrollPx = 0;
+    g_markerCopyHover = g_markerCopyPressed = g_markerCopiedIdx = -1;
     RefreshTimer();
     SaveState();
     InvalidateRect(g_hwnd, nullptr, FALSE);
 }
-static void CopyTime() {
-    std::wstring text = FormatFull(g_mode == MODE_TIMER ? TimerRemainingMs()
-                                   : g_mode == MODE_POMODORO ? PomoRemainingMs()
-                                                            : ElapsedMs());
-    if (!OpenClipboard(g_hwnd)) return;
-    EmptyClipboard();
-    size_t bytes = (text.size() + 1) * sizeof(wchar_t);
-    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (mem) {
-        void* dst = GlobalLock(mem);
-        memcpy(dst, text.c_str(), bytes);
-        GlobalUnlock(mem);
-        SetClipboardData(CF_UNICODETEXT, mem);
-    }
-    CloseClipboard();
-}
-static std::string WideToUtf8(const std::wstring& w) {
-    if (w.empty()) return "";
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    std::string out(n, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, &out[0], n, nullptr, nullptr);
-    out.resize(n - 1);
-    return out;
-}
-static void ExportCsv() {
-    if (g_laps.empty()) return;
-    wchar_t file[MAX_PATH] = L"markers.csv";
-    if (g_pt) wcscpy_s(file, L"marcadores.csv");
-    OPENFILENAMEW ofn = {};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = g_hwnd;
-    ofn.lpstrFilter = g_pt ? L"Arquivo CSV\0*.csv\0Todos os arquivos\0*.*\0"
-                           : L"CSV file\0*.csv\0All files\0*.*\0";
-    ofn.lpstrFile = file;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrDefExt = L"csv";
-    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
-    if (!GetSaveFileNameW(&ofn)) return;
-    std::ofstream f(file, std::ios::binary | std::ios::trunc);
-    if (!f) return;
-    f << "\xEF\xBB\xBF"; // BOM para o Excel abrir com acentos certos
-    f << (g_pt ? "Marcador;Tempo do marcador;Tempo total\n" : "Marker;Marker time;Total time\n");
-    for (size_t i = 0; i < g_laps.size(); ++i) {
-        long long lapMs = g_laps[i] - (i ? g_laps[i - 1] : 0);
-        f << (i + 1) << ";" << WideToUtf8(FormatFull(lapMs)) << ";"
-          << WideToUtf8(FormatFull(g_laps[i])) << "\n";
-    }
+static void CopyTime() { // Ctrl+C: current time of the visible mode
+    CopyTextToClipboard(FormatFull(
+        g_mode == MODE_TIMER ? TimerRemainingMs()
+        : g_mode == MODE_POMODORO ? PomoRemainingMs() : ElapsedMs()));
 }
 static void ExportSessionsCsv() {
     if (g_sessions.empty()) return;
@@ -4131,6 +4216,7 @@ static void DoButton(int id) {
         case BTN_RANKING:
             SessSync();
             g_rankScroll = 0;
+            g_rankingExportOpen = false;
             g_sessUi = SESS_RANKING;
             InvalidateRect(g_hwnd, nullptr, FALSE);
             break;
@@ -4193,10 +4279,10 @@ static void DoButton(int id) {
         case BTN_LAP: AddLap(); break;
         case BTN_RESTART: Restart(); break;
         case BTN_RESET: ResetAll(); break;
-        case BTN_COPY: CopyTime(); break;
-        case BTN_EXPORT: ExportCsv(); break;
         case BTN_CLEAR_LAPS:
-            g_laps.clear(); g_scrollPx = 0; SaveState();
+            g_laps.clear(); g_scrollPx = 0;
+            g_markerCopyHover = g_markerCopyPressed = g_markerCopiedIdx = -1;
+            SaveState();
             InvalidateRect(g_hwnd, nullptr, FALSE);
             break;
         case BTN_LANG:
@@ -4233,6 +4319,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             Paint(hwnd);
             return 0;
         case WM_TIMER:
+            if (wp == 4) { // marker copied check flash (~1 s)
+                KillTimer(hwnd, 4);
+                if (EpochMs() >= g_markerCopiedUntilMs)
+                    g_markerCopiedIdx = -1;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             if (wp == 3) { // crescimento dos botoes no hover (~150 ms)
                 long long now = EpochMs();
                 float dt = g_hoverLastMs ? (float)(now - g_hoverLastMs) : 16.0f;
@@ -4331,6 +4424,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             RECT rc; GetClientRect(hwnd, &rc);
             Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
             if (g_sessUi != SESS_NONE) {
+                g_markerCopyHover = -1;
                 int kind, idx;
                 SessHit(L, g_scale, x, y, kind, idx);
                 int winHit = HitButton(L, x, y);
@@ -4351,8 +4445,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             int hit = HitButton(L, x, y);
-            if (hit != g_hoverBtn) {
+            int markerIdx = hit == BTN_MARKER_COPY
+                                ? MarkerCopyHit(L, x, y) : -1;
+            if (hit != g_hoverBtn || markerIdx != g_markerCopyHover) {
                 g_hoverBtn = hit;
+                g_markerCopyHover = markerIdx;
                 KickHoverAnim();
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
@@ -4367,6 +4464,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_MOUSELEAVE:
             g_trackingMouse = false;
+            g_markerCopyHover = -1;
             g_sessHoverKind = 0;
             g_sessHoverIdx = -2;
             if (g_hoverBtn != BTN_NONE) {
@@ -4415,6 +4513,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int hit = HitButton(L, x, y);
             if (hit != BTN_NONE && ButtonEnabled(hit)) {
                 g_pressedBtn = hit;
+                g_markerCopyPressed = hit == BTN_MARKER_COPY
+                                          ? MarkerCopyHit(L, x, y) : -1;
                 KickHoverAnim();
                 SetCapture(hwnd);
                 InvalidateRect(hwnd, nullptr, FALSE);
@@ -4432,7 +4532,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             KickHoverAnim();
             ReleaseCapture();
             InvalidateRect(hwnd, nullptr, FALSE);
-            if (pressed != BTN_NONE && hit == pressed && ButtonEnabled(pressed)) {
+            if (pressed == BTN_MARKER_COPY) {
+                if (hit == pressed &&
+                    MarkerCopyHit(L, x, y) == g_markerCopyPressed)
+                    CopyMarkerTime(g_markerCopyPressed);
+                g_markerCopyPressed = -1;
+            } else if (pressed != BTN_NONE && hit == pressed &&
+                       ButtonEnabled(pressed)) {
                 DoButton(pressed);
             }
             return 0;
@@ -4451,6 +4557,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_helpOpen || g_pomoInfoOpen || g_soundOpen) return 0;
             int delta = GET_WHEEL_DELTA_WPARAM(wp);
             if (g_sessUi == SESS_RANKING) {
+                g_rankingExportOpen = false;
                 int maxScroll = std::max(
                     0, (int)g_sessions.size() -
                            SessRankingVisible(g_scale));
@@ -4502,6 +4609,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             g_scrollPx -= delta / 120.0f * 48.0f * g_scale;
             if (g_scrollPx < 0) g_scrollPx = 0;
+            g_markerCopyHover = -1; // rows moved under the cursor
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
@@ -4530,13 +4638,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (g_sessUi != SESS_NONE) {
                 if (wp == VK_ESCAPE) {
-                    if (g_sessUi == SESS_STARTUP) {
+                    if (g_sessUi == SESS_RANKING && g_rankingExportOpen) {
+                        g_rankingExportOpen = false;
+                    } else if (g_sessUi == SESS_STARTUP) {
                         g_sessUi = SESS_NONE; SaveState();
                     } else if (g_sessUi == SESS_INFO)
                         g_sessUi = g_sessReturnUi;
                     else if (g_sessUi == SESS_DELETE)
                         g_sessUi = SESS_DROPDOWN;
-                    else g_sessUi = SESS_NONE;
+                    else { g_sessUi = SESS_NONE; g_rankingExportOpen = false; }
                     InvalidateRect(hwnd, nullptr, FALSE);
                 } else if (wp == VK_RETURN) {
                     if (g_sessUi == SESS_STARTUP) SessHandleClick(6, -2);
@@ -4715,6 +4825,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_DESTROY:
             KillTimer(hwnd, 1);
+            KillTimer(hwnd, 4);
             PostQuitMessage(0);
             return 0;
     }

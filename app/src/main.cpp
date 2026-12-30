@@ -1,4 +1,4 @@
-// Study Timer - cross-platform (Qt 6 Widgets), version 1.8.1
+// Study Timer - cross-platform (Qt 6 Widgets), version 1.8.2
 // Stopwatch + countdown timer + Pomodoro by Luiz Felipe Ribeiro (@Felpscripter).
 // Minimalist monochrome design, light/dark themes, English/Portuguese.
 // State is saved on disk so closing the app never loses time, laps or theme.
@@ -146,7 +146,7 @@ static QByteArray BuildAlarmWav(int soundId) {
 
 enum BtnId {
     BTN_NONE = 0, BTN_THEME, BTN_PIN, BTN_MAX, BTN_LAP, BTN_MAIN,
-    BTN_RESTART, BTN_RESET, BTN_EXPORT, BTN_COPY, BTN_CLEAR_LAPS,
+    BTN_RESTART, BTN_RESET, BTN_CLEAR_LAPS,
     BTN_GITHUB, BTN_MODE_SW, BTN_MODE_TIMER, BTN_ALARM_TOGGLE,
     BTN_SOUND, BTN_FIELD_H, BTN_FIELD_M, BTN_FIELD_S,
     BTN_HELP, BTN_HELP_CLOSE, BTN_LANG, BTN_CLOSE, BTN_MIN,
@@ -176,8 +176,8 @@ struct Layout {
     QRectF themeBtn, pinBtn, minBtn, maxBtn, closeBtn, helpBtn, langBtn, githubLink;
     QRectF modeSeg, modeSwBtn, modeTimerBtn, modePomoBtn, ring;
     QRectF lapBtn, mainBtn, restartBtn, skipBtn;
-    QRectF chipA, chipB; // secondary chips (2 per mode)
-    QRectF lapsCard, clearLapsBtn, copyLapsBtn, fieldRect[3], pomoFieldRect[2];
+    QRectF chipA, chipB; // secondary chips (chipB unused on stopwatch)
+    QRectF lapsCard, clearLapsBtn, fieldRect[3], pomoFieldRect[2];
     QRectF soundCard, soundCloseBtn, soundAlarmRow, soundChooseBtn;
     QRectF soundRow[5], soundPlay[5], soundNoteRect;
     QRectF pomoInfoLink, pomoInfoCard, pomoInfoCloseBtn;
@@ -279,6 +279,13 @@ public:
         connect(m_tick, &QTimer::timeout, this, [this] { onTick(); });
         refreshTimer();
 
+        m_copiedTimer = new QTimer(this);
+        m_copiedTimer->setSingleShot(true);
+        connect(m_copiedTimer, &QTimer::timeout, this, [this] {
+            m_copiedIdx = -1;
+            update();
+        });
+
         m_alarmLimit = new QTimer(this);
         m_alarmLimit->setSingleShot(true);
         connect(m_alarmLimit, &QTimer::timeout, this, [this] {
@@ -343,6 +350,20 @@ public:
         m_sessUi = SESS_STARTUP; m_modalSel = m_activeSession; update();
     }
     void setDemoPt() { m_pt = true; update(); }
+    void setDemoLongSession() { // long PT name: pill must ellipsize
+        m_pt = true;
+        if (m_sessions.empty()) m_sessions.push_back(Session());
+        m_sessions[0].name =
+            QString::fromUtf8("Concurso de cachorro");
+        m_activeSession = 0;
+        m_sessUi = SESS_NONE;
+        update();
+    }
+    void setDemoRankingExport() { // ranking Export dropdown open
+        setDemoRanking();
+        m_exportMenu = true;
+        update();
+    }
     void setDemoHelp() { m_helpOpen = true; update(); }
     void setDemoSound() {
         m_mode = MODE_TIMER; m_soundOpen = true; update();
@@ -620,8 +641,13 @@ protected:
         qreal labelW = QFontMetricsF(font(12.5 * s, true))
                            .horizontalAdvance(pillLabel);
         qreal rankW = 36 * s, pillGap = 8 * s;
-        qreal pillMax = std::min(340 * s, w - 32 * s - rankW - pillGap);
-        qreal pillW = std::clamp(labelW + 90 * s, 220 * s, pillMax);
+        // cap beside the trophy; book (36) + chevron (40) stay fixed,
+        // the label ellipsizes on one line inside what remains
+        qreal pillMax = std::max(160 * s,
+                                 std::min(360 * s,
+                                          w - 32 * s - rankW - pillGap));
+        qreal pillW = std::clamp(labelW + 92 * s,
+                                 std::min(220 * s, pillMax), pillMax);
         qreal groupW = pillW + pillGap + rankW;
         qreal groupX = (w - groupW) / 2;
         L.sessionPill = QRectF(groupX, L.titleH + 6 * s + extraY,
@@ -659,29 +685,28 @@ protected:
             L.skipBtn = QRectF();
         }
 
-        // two secondary chips, centered: stopwatch Reset/Export,
-        // timer+pomodoro Alarm/Sound (copy time lives in the laps
-        // panel as an icon and on Ctrl+C)
+        // secondary chips, centered: stopwatch Reset only (Export
+        // lives in the ranking modal); timer+pomodoro Alarm/Sound.
+        // Ctrl+C copies the current time; each marker row copies itself.
         qreal linksY = btnsY + bh + 8 * s, linkH = 28 * s, linkGap = 8 * s;
-        qreal linkW[2];
-        if (m_mode == MODE_STOPWATCH) { linkW[0] = 92; linkW[1] = 128; }
-        else { linkW[0] = 112; linkW[1] = 96; }
-        qreal linksTotal = (linkW[0] + linkW[1]) * s + linkGap;
-        qreal lx = (w - linksTotal) / 2;
-        L.chipA = QRectF(lx, linksY, linkW[0] * s, linkH);
-        L.chipB = QRectF(L.chipA.right() + linkGap, linksY, linkW[1] * s, linkH);
+        if (m_mode == MODE_STOPWATCH) {
+            L.chipA = QRectF((w - 92 * s) / 2, linksY, 92 * s, linkH);
+            L.chipB = QRectF();
+        } else {
+            qreal linksTotal = (112 + 96) * s + linkGap;
+            qreal lx = (w - linksTotal) / 2;
+            L.chipA = QRectF(lx, linksY, 112 * s, linkH);
+            L.chipB = QRectF(L.chipA.right() + linkGap, linksY, 96 * s, linkH);
+        }
 
         qreal cardTop = linksY + linkH + 10 * s;
         qreal cardBottom = h - 48 * s;
         qreal cardW = std::min(w - L.pad * 2, 612 * s);
         L.lapsCard = QRectF((w - cardW) / 2, cardTop, cardW,
                             std::max(cardBottom - cardTop, 60 * s));
-        // laps header icons, stacked at the right edge: clear (trash)
-        // on top, copy-time below it, both icon-only
-        L.clearLapsBtn = QRectF(L.lapsCard.right() - 44 * s, cardTop + 6 * s,
+        // laps header: clear (trash) icon at the right edge
+        L.clearLapsBtn = QRectF(L.lapsCard.right() - 44 * s, cardTop + 10 * s,
                                 28 * s, 28 * s);
-        L.copyLapsBtn = QRectF(L.lapsCard.right() - 44 * s, cardTop + 36 * s,
-                               28 * s, 28 * s);
         L.githubLink = QRectF(w - L.pad - 112 * s, h - 34 * s, 112 * s, 24 * s);
 
         qreal fieldW = 76 * s, fieldH = 54 * s, colonW = 18 * s;
@@ -795,16 +820,14 @@ protected:
             if (in(L.chipB)) return BTN_SOUND;
         } else {
             if (in(L.chipA)) return BTN_RESET;
-            if (in(L.chipB)) return BTN_EXPORT;
             if (!m_laps.empty() && in(L.clearLapsBtn)) return BTN_CLEAR_LAPS;
-            if (in(L.copyLapsBtn)) return BTN_COPY;
         }
         if (in(L.githubLink)) return BTN_GITHUB;
         return BTN_NONE;
     }
     bool buttonEnabled(int id) const {
         switch (id) {
-            case BTN_LAP: return m_running;
+            case BTN_LAP: return elapsedMs() > 0; // running or paused
             case BTN_RESET:
                 if (m_mode == MODE_POMODORO)
                     return m_pomoRunning || m_pomoPhase != PHASE_FOCUS ||
@@ -814,9 +837,6 @@ protected:
                     return m_alarmRinging || m_timerFinished ||
                            timerRemainingMs() != m_timerDurationMs;
                 return elapsedMs() > 0 || !m_laps.empty();
-            case BTN_EXPORT: return !m_laps.empty();
-            case BTN_COPY: // laps-panel icon: copies the current time
-                return elapsedMs() > 0;
             case BTN_SOUND_PLAY4: // custom preview needs a chosen file
                 return customAvailable();
             case BTN_FIELD_H: case BTN_FIELD_M: case BTN_FIELD_S:
@@ -1028,6 +1048,64 @@ protected:
         g.drawLine(QPointF(-1.6, -0.5), QPointF(-1.3, 3.8));
         g.drawLine(QPointF(1.6, -0.5), QPointF(1.3, 3.8));
         g.restore();
+    }
+    static void drawChevronDown(QPainter& g, const QPointF& c, qreal s,
+                                const QColor& fg) {
+        g.setPen(QPen(fg, 1.6 * s, Qt::SolidLine, Qt::RoundCap,
+                      Qt::RoundJoin));
+        g.setBrush(Qt::NoBrush);
+        g.drawLine(c + QPointF(-4, -2) * s, c + QPointF(0, 2) * s);
+        g.drawLine(c + QPointF(0, 2) * s, c + QPointF(4, -2) * s);
+    }
+    // Per-marker copy button: right end of marker i's row. Rows are
+    // newest-first and scrolled by m_scrollPx; header is 48*s tall.
+    QRectF markerCopyRect(const Layout& L, qreal s, int i) const {
+        qreal rowH = 38 * s;
+        int display = int(m_laps.size()) - 1 - i;
+        qreal y = L.lapsCard.y() + 48 * s + display * rowH - m_scrollPx;
+        return QRectF(L.lapsCard.right() - 44 * s,
+                      y + (rowH - 28 * s) / 2, 28 * s, 28 * s);
+    }
+    int markerCopyHit(const Layout& L, qreal s, const QPointF& p) const {
+        if (m_mode != MODE_STOPWATCH || m_laps.empty()) return -1;
+        qreal rowsTop = L.lapsCard.y() + 48 * s;
+        if (p.y() < rowsTop || p.y() > L.lapsCard.bottom() - 6 * s)
+            return -1; // respect the rows clip while scrolling
+        for (int i = 0; i < int(m_laps.size()); ++i)
+            if (markerCopyRect(L, s, i).contains(p)) return i;
+        return -1;
+    }
+    // Ranking Export dropdown: one "CSV" option below the Export
+    // button (over the dimmed backdrop), flipping upward only when
+    // it would leave the window.
+    QRectF rankingExportMenuRect(qreal s) const {
+        qreal cs = sessRankingScale(s);
+        QRectF btn = sessRankingExportRect(sessRankingCard(s), s, cs);
+        qreal y = btn.bottom() + 6 * cs;
+        if (y + 36 * cs > height() - 8 * cs) y = btn.y() - 42 * cs;
+        return QRectF(btn.x(), y, btn.width(), 36 * cs);
+    }
+    QRectF rankingExportOptionRect(qreal s) const {
+        qreal cs = sessRankingScale(s);
+        return rankingExportMenuRect(s).adjusted(4 * cs, 4 * cs,
+                                                  -4 * cs, -4 * cs);
+    }
+    void drawExportMenu(QPainter& g, const Palette& pal, qreal s) {
+        if (!m_exportMenu || m_sessUi != SESS_RANKING) return;
+        qreal cs = sessRankingScale(s);
+        QRectF menu = rankingExportMenuRect(s);
+        fillRound(g, menu.translated(0, 4 * cs), 10 * cs,
+                  QColor(0, 0, 0, 90));
+        fillRound(g, menu, 10 * cs, pal.surface);
+        strokeRound(g, menu, 10 * cs, pal.border);
+        QRectF opt = rankingExportOptionRect(s);
+        bool hov = m_sessHoverKind == 15;
+        if (hov) fillRound(g, opt, 7 * cs, pal.hoverBg);
+        textIn(g, QStringLiteral("CSV"), font(12.5 * cs, true),
+               hov ? pal.text : pal.secondary,
+               QRectF(opt.x() + 12 * cs, opt.y(), opt.width() - 12 * cs,
+                      opt.height()),
+               Qt::AlignLeft);
     }
     void paintEvent(QPaintEvent* e) override {
         // Fast path: mode transition animates two pre-rendered frames
@@ -1476,18 +1554,10 @@ protected:
                 g.save();
                 g.translate(ic);
                 g.scale(s, s);
-                if (id == BTN_RESET) {  // circular arrow
-                    g.drawArc(QRectF(-5.5, -5.5, 11, 11), 40 * 16, 290 * 16);
-                    g.drawLine(QPointF(5.5, -4.5), QPointF(2.2, -5.2));
-                    g.drawLine(QPointF(5.5, -4.5), QPointF(5.0, -1.2));
-                } else {  // export: arrow down to tray
-                    g.drawLine(QPointF(0, -6), QPointF(0, 3));
-                    g.drawLine(QPointF(-3.5, 0), QPointF(0, 3.5));
-                    g.drawLine(QPointF(3.5, 0), QPointF(0, 3.5));
-                    g.drawLine(QPointF(-6, 3), QPointF(-6, 6));
-                    g.drawLine(QPointF(-6, 6), QPointF(6, 6));
-                    g.drawLine(QPointF(6, 6), QPointF(6, 3));
-                }
+                // circular arrow (Reset)
+                g.drawArc(QRectF(-5.5, -5.5, 11, 11), 40 * 16, 290 * 16);
+                g.drawLine(QPointF(5.5, -4.5), QPointF(2.2, -5.2));
+                g.drawLine(QPointF(5.5, -4.5), QPointF(5.0, -1.2));
                 g.restore();
             }
             textIn(g, label, fSmall, fg,
@@ -1503,7 +1573,6 @@ protected:
             drawLink(L.chipB, BTN_SOUND, T("Sound", "Som"));
         } else {
             drawLink(L.chipA, BTN_RESET, T("Reset", "Zerar"));
-            drawLink(L.chipB, BTN_EXPORT, T("Export CSV", "Exportar CSV"));
         }
 
         // bottom card
@@ -1575,7 +1644,7 @@ protected:
         } else {
             fillRound(g, L.lapsCard, 12 * s, pal.surface);
             strokeRound(g, L.lapsCard, 12 * s, pal.border);
-            qreal headerH = 68 * s; // room for clear+copy icons, stacked
+            qreal headerH = 48 * s;
             QString markersTitle = T("MARKERS", "MARCADORES");
             qreal markersTitleW = textWidth(g, markersTitle, fSmallSemi);
             textIn(g, markersTitle, fSmallSemi, pal.secondary,
@@ -1599,16 +1668,6 @@ protected:
                 if (!clearHov) clearFg.setAlpha(165); // light red
                 drawTrashIcon(g, L.clearLapsBtn.center(), s, clearFg);
             }
-            { // copy current time, icon only, below the clear icon
-                bool enabled = buttonEnabled(BTN_COPY);
-                bool hov = m_hover == BTN_COPY && enabled;
-                if (hov) fillRound(g, L.copyLapsBtn, 8 * s, pal.hoverBg);
-                QColor fg = !enabled ? QColor(pal.tertiary.red(),
-                                              pal.tertiary.green(),
-                                              pal.tertiary.blue(), 90)
-                                     : (hov ? pal.text : pal.secondary);
-                drawCopyIcon(g, L.copyLapsBtn.center(), s, fg);
-            }
             g.setPen(QPen(pal.border, 1));
             qreal rowsTop = L.lapsCard.y() + headerH;
             g.drawLine(QPointF(L.lapsCard.x() + 1, rowsTop),
@@ -1620,15 +1679,6 @@ protected:
                        fRow, pal.tertiary,
                        QRectF(L.lapsCard.x(), rowsTop, L.lapsCard.width(), rowsH));
             } else {
-                int bestIdx = -1, worstIdx = -1;
-                if (m_laps.size() >= 2) {
-                    qint64 best = LLONG_MAX, worst = LLONG_MIN;
-                    for (size_t i = 0; i < m_laps.size(); ++i) {
-                        qint64 d = m_laps[i] - (i ? m_laps[i - 1] : 0);
-                        if (d < best) { best = d; bestIdx = int(i); }
-                        if (d > worst) { worst = d; worstIdx = int(i); }
-                    }
-                }
                 qreal contentH = rowH * qreal(m_laps.size());
                 qreal maxScroll = std::max(0.0, contentH - rowsH);
                 m_scrollPx = std::clamp(m_scrollPx, 0.0, maxScroll);
@@ -1643,20 +1693,35 @@ protected:
                     textIn(g, QString::asprintf("#%02d", i + 1), fRow, pal.tertiary,
                            QRectF(L.lapsCard.x() + 16 * s, y, 52 * s, rowH),
                            Qt::AlignLeft);
-                    QColor lapColor = pal.text;
-                    QString tag;
-                    if (i == bestIdx) { lapColor = pal.green; tag = T("best", "melhor"); }
-                    else if (i == worstIdx) { lapColor = pal.red; tag = T("worst", "pior"); }
-                    textIn(g, FormatFull(lapMs), fRowSemi, lapColor,
-                           QRectF(L.lapsCard.x() + 70 * s, y, 130 * s, rowH),
+                    // neutral duration (no best/worst), total, then
+                    // this row's own copy icon at the right end
+                    textIn(g, FormatFull(lapMs), fRowSemi, pal.text,
+                           QRectF(L.lapsCard.x() + 70 * s, y, 120 * s, rowH),
                            Qt::AlignLeft);
-                    if (!tag.isEmpty())
-                        textIn(g, tag, fSmall, lapColor,
-                               QRectF(L.lapsCard.x() + 196 * s, y, 60 * s, rowH),
-                               Qt::AlignLeft);
                     textIn(g, FormatFull(m_laps[i]), fRow, pal.secondary,
-                           QRectF(L.lapsCard.right() - 126 * s, y, 110 * s, rowH),
+                           QRectF(L.lapsCard.right() - 162 * s, y, 110 * s, rowH),
                            Qt::AlignRight);
+                    {
+                        QRectF copyBtn = markerCopyRect(L, s, i);
+                        bool hov = m_copyHoverIdx == i;
+                        bool copied = m_copiedIdx == i;
+                        if (hov || copied)
+                            fillRound(g, copyBtn, 8 * s, pal.hoverBg);
+                        if (copied) { // subtle check flash
+                            QPointF c = copyBtn.center();
+                            g.setPen(QPen(pal.green, 1.8 * s,
+                                          Qt::SolidLine, Qt::RoundCap,
+                                          Qt::RoundJoin));
+                            g.setBrush(Qt::NoBrush);
+                            g.drawLine(c + QPointF(-5, 0.5) * s,
+                                       c + QPointF(-1.5, 4) * s);
+                            g.drawLine(c + QPointF(-1.5, 4) * s,
+                                       c + QPointF(5.5, -4) * s);
+                        } else {
+                            drawCopyIcon(g, copyBtn.center(), s,
+                                         hov ? pal.text : pal.secondary);
+                        }
+                    }
                     if (display < int(m_laps.size()) - 1) {
                         g.setPen(QPen(pal.border, 1));
                         g.drawLine(QPointF(L.lapsCard.x() + 16 * s, y + rowH),
@@ -1693,6 +1758,7 @@ protected:
         if (m_pomoInfoOpen) paintPomoInfo(g, L, pal, s, fRow);
         if (m_sessUi != SESS_NONE)
             paintSessionUi(g, L, pal, s, fBtn, fSmall, fSmallSemi, fRow, fRowSemi);
+        drawExportMenu(g, pal, s);
         if (m_soundOpen) paintSoundModal(g, L, pal, s, fSmall, fRow, fRowSemi);
         if (m_alarmRinging && m_flashPhase) {
             g.setPen(QPen(pal.red, 3));
@@ -1758,8 +1824,8 @@ protected:
                  T("Counts nothing at all",
                    "Não conta nada")},
                 {T("Ranking (trophy)", "Ranking (troféu)"),
-                 T("Total, today and starts",
-                   "Total, hoje e inícios")},
+                 T("Total, today, starts, Export",
+                   "Total, hoje, inícios, Exportar")},
                 {T("Starts", "Inícios"),
                  T("Each Start; resets keep time",
                    "Cada início; zerar mantém")},
@@ -2184,7 +2250,7 @@ protected:
                       card.width() - 28 * cs, 36 * cs);
     }
     // Ranking modal geometry (also scale-capped, scrolls if many).
-    // Below the list: last-7-days chart + Export CSV chip.
+    // Below the list: last-7-days chart + Export select.
     static qreal sessRankingScale(qreal s) {
         return std::min(s, qreal(1.2));
     }
@@ -2217,7 +2283,7 @@ protected:
     }
     QRectF sessRankingExportRect(const QRectF& card, qreal s,
                                  qreal cs) const {
-        qreal bw = std::min(190 * cs, card.width() - 36 * cs);
+        qreal bw = std::min(160 * cs, card.width() - 36 * cs);
         return QRectF(card.center().x() - bw / 2,
                       sessRankingSectionY(card, s, cs) + 164 * cs, bw,
                       36 * cs);
@@ -2336,17 +2402,16 @@ protected:
         QString label = T("Study session: ", "Sessão de estudo: ") +
                         activeSessionName();
         QFont f = font(12.5 * s, true);
-        QFontMetricsF fm(f);
+        QFontMetricsF fm(f, g.device());
+        // one line, ellipsized, vertically centered; book and
+        // chevron keep their fixed slots however long the name is
         QString elided = fm.elidedText(label, Qt::ElideRight,
-                                       int(r.width() - 72 * s));
+                                       int(r.width() - 76 * s));
         textIn(g, elided, f, hov ? pal.text : pal.secondary,
-               QRectF(r.x() + 36 * s, r.y(), r.width() - 72 * s, r.height()));
-        // chevron
-        QPointF c(r.right() - 20 * s, r.center().y());
-        g.setPen(QPen(pal.secondary, 1.6 * s, Qt::SolidLine, Qt::RoundCap,
-                      Qt::RoundJoin));
-        g.drawLine(c + QPointF(-5, -2.5) * s, c + QPointF(0, 2.5) * s);
-        g.drawLine(c + QPointF(0, 2.5) * s, c + QPointF(5, -2.5) * s);
+               QRectF(r.x() + 36 * s, r.y(), r.width() - 76 * s, r.height()),
+               Qt::AlignLeft);
+        drawChevronDown(g, QPointF(r.right() - 20 * s, r.center().y()),
+                        s * 1.15, pal.secondary);
         drawRankingButton(g, L, pal, s);
     }
     // Trophy chip immediately right of the session pill: opens ranking.
@@ -2354,13 +2419,22 @@ protected:
                            const Palette& pal, qreal s) {
         bool hov = m_hover == BTN_RANKING || m_sessUi == SESS_RANKING;
         QRectF r = L.rankingBtn;
-        fillRound(g, r, r.height() / 2, hov ? pal.hoverBg : pal.surface);
-        strokeRound(g, r, r.height() / 2, pal.border);
+        // faint green fill (~15% alpha dark, pale green light),
+        // greener border, readable green icon
+        QColor fill = pal.green;
+        fill.setAlpha(m_dark ? (hov ? 64 : 40) : (hov ? 58 : 36));
+        QColor border = pal.green;
+        border.setAlpha(hov ? 200 : 150);
+        fillRound(g, r, r.height() / 2, pal.surface);
+        fillRound(g, r, r.height() / 2, fill);
+        strokeRound(g, r, r.height() / 2, border);
         QPointF c = r.center();
         g.save();
         g.translate(c);
         g.scale(s, s);
-        g.setPen(QPen(hov ? pal.text : pal.secondary, 1.4, Qt::SolidLine,
+        QColor icon = m_dark ? pal.green : QColor(0, 122, 88);
+        if (!hov && m_dark) icon.setAlpha(225);
+        g.setPen(QPen(icon, 1.4, Qt::SolidLine,
                       Qt::RoundCap, Qt::RoundJoin));
         g.setBrush(Qt::NoBrush);
         // cup
@@ -2467,7 +2541,7 @@ protected:
         textIn(g, label, fBtn, primary ? pal.primaryText : pal.text, r);
     }
 
-    // Last-7-days stacked bars + Export CSV chip, below the ranking.
+    // Last-7-days stacked bars + Export select, below the ranking.
     void drawRankingChart(QPainter& g, const QRectF& card, qreal s,
                           qreal cs, const Palette& pal) {
         qreal hx = card.x() + 18 * cs;
@@ -2571,19 +2645,19 @@ protected:
                    QRectF(cx - slotW / 2, baseY + 4 * cs, slotW,
                           17 * cs));
         }
-        // Export CSV chip below the chart
+        // Export select below the chart (dropdown: CSV)
         QRectF btn = sessRankingExportRect(card, s, cs);
         bool enabled = !m_sessions.empty();
-        bool hov = enabled && m_sessHoverKind == 14;
+        bool hov = enabled && (m_sessHoverKind == 14 || m_exportMenu);
         fillRound(g, btn, btn.height() / 2,
                   hov ? pal.hoverBg : pal.surface);
         QColor border = pal.border;
         if (!enabled) border.setAlpha(110);
         strokeRound(g, btn, btn.height() / 2, border);
-        QString label = T("Export CSV", "Exportar CSV");
+        QString label = T("Export", "Exportar");
         QFont fChip = font(12 * cs, true);
         qreal lw = QFontMetricsF(fChip).horizontalAdvance(label);
-        qreal groupW = 15 * cs + 6 * cs + lw;
+        qreal groupW = 15 * cs + 6 * cs + lw + 16 * cs; // + chevron
         qreal gx = btn.x() + (btn.width() - groupW) / 2;
         QColor fg = !enabled ? pal.tertiary
                              : hov ? pal.text : pal.secondary;
@@ -2605,6 +2679,8 @@ protected:
         textIn(g, label, fChip, fg,
                QRectF(gx + 21 * cs, btn.y(), lw + 4, btn.height()),
                Qt::AlignLeft);
+        drawChevronDown(g, QPointF(gx + 21 * cs + lw + 10 * cs,
+                                   btn.center().y()), cs, fg);
     }
     void paintSessionUi(QPainter& g, const Layout& L, const Palette& pal,
                         qreal s, const QFont& fBtn, const QFont& fSmall,
@@ -2946,10 +3022,12 @@ protected:
                      "modos."));
             bullet(T("The trophy button opens the ranking: total time, "
                      "today's time and starts (how many times you pressed "
-                     "Start) for each session.",
+                     "Start) for each session. Export there saves the "
+                     "sessions as CSV.",
                      "O botão de troféu abre o ranking: tempo total, "
                      "tempo de hoje e inícios (quantas vezes você "
-                     "pressionou Iniciar) de cada sessão."));
+                     "pressionou Iniciar) de cada sessão. Exportar lá "
+                     "salva as sessões em CSV."));
             bullet(T("Session time is never cleared by resetting the "
                      "clock; only deleting the session removes it.",
                      "O tempo da sessão nunca é apagado ao zerar o "
@@ -2961,7 +3039,7 @@ protected:
     // hit kinds: 1 pill, 2 row(idx), 3 rename, 4 trash, 5 new,
     // 6 confirm, 8 question, 9 checkbox, 10 cancel,
     // 11 delete-confirm, 12 close-info, 13 close-ranking,
-    // 14 export sessions CSV
+    // 14 Export select, 15 Export dropdown "CSV" option
     void sessHit(const Layout& L, qreal s, const QPointF& p, int& kind,
                  int& idx) const {
         kind = 0; idx = -2;
@@ -3018,8 +3096,10 @@ protected:
         if (m_sessUi == SESS_RANKING) {
             qreal cs = sessRankingScale(s);
             QRectF card = sessRankingCard(s);
-            if (QRectF(card.right() - 46 * cs, card.y() + 12 * cs,
-                       30 * cs, 30 * cs).contains(p))
+            if (m_exportMenu && rankingExportOptionRect(s).contains(p))
+                kind = 15;
+            else if (QRectF(card.right() - 46 * cs, card.y() + 12 * cs,
+                            30 * cs, 30 * cs).contains(p))
                 kind = 13;
             else if (!m_sessions.empty() &&
                      sessRankingExportRect(card, s, cs).contains(p))
@@ -3141,8 +3221,12 @@ protected:
                 if (kind == 12) m_sessUi = m_sessReturnUi;
                 break;
             case SESS_RANKING:
-                if (kind == 13) m_sessUi = SESS_NONE;
-                else if (kind == 14) exportSessionsCsv();
+                if (kind == 13) { m_exportMenu = false; m_sessUi = SESS_NONE; }
+                else if (kind == 14) m_exportMenu = !m_exportMenu;
+                else if (kind == 15) {
+                    m_exportMenu = false;
+                    exportSessionsCsv();
+                } else if (m_exportMenu) m_exportMenu = false; // outside
                 break;
             default: break;
         }
@@ -3733,6 +3817,8 @@ protected:
         return 1 - q * q * q;
     }
     void setMode(int mode) {
+        m_exportMenu = false;
+        m_copyHoverIdx = -1;
         if (mode != m_mode && isVisible() && !isMinimized()) {
             // Pre-render old + new frames ONCE; animation frames are
             // alpha blits only. Clicking another mode mid-animation
@@ -3847,8 +3933,11 @@ protected:
         update();
     }
     void addLap() {
-        if (!m_running) return;
-        m_laps.push_back(elapsedMs());
+        // Mark works running or paused; only zero is disabled.
+        // A duplicate time (paused mark twice) is recorded as-is.
+        qint64 now = elapsedMs();
+        if (now <= 0) return;
+        m_laps.push_back(now);
         m_scrollPx = 0;
         saveState();
         update();
@@ -3875,6 +3964,7 @@ protected:
             m_accumMs = 0;
             m_laps.clear();
             m_scrollPx = 0;
+            m_copyHoverIdx = m_copiedIdx = -1;
             m_steadyStart = Clock::now();
             m_running = true;
         }
@@ -3905,6 +3995,7 @@ protected:
             m_accumMs = 0;
             m_laps.clear();
             m_scrollPx = 0;
+            m_copyHoverIdx = m_copiedIdx = -1;
         }
         refreshTimer();
         saveState();
@@ -3915,25 +4006,14 @@ protected:
             m_mode == MODE_TIMER ? timerRemainingMs()
             : m_mode == MODE_POMODORO ? pomoRemainingMs() : elapsedMs()));
     }
-    void exportCsv() {
-        if (m_laps.empty()) return;
-        QString name = m_pt ? "marcadores.csv" : "markers.csv";
-        QString filter = m_pt
-            ? QString::fromUtf8("Arquivo CSV (*.csv);;Todos os arquivos (*)")
-            : QStringLiteral("CSV file (*.csv);;All files (*)");
-        QString path = QFileDialog::getSaveFileName(this, QString(), name, filter);
-        if (path.isEmpty()) return;
-        QFile f(path);
-        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
-        f.write("\xEF\xBB\xBF");  // BOM so Excel opens accents correctly
-        f.write(m_pt ? "Marcador;Tempo do marcador;Tempo total\n"
-                     : "Marker;Marker time;Total time\n");
-        for (size_t i = 0; i < m_laps.size(); ++i) {
-            qint64 lapMs = m_laps[i] - (i ? m_laps[i - 1] : 0);
-            f.write(QString("%1;%2;%3\n").arg(i + 1)
-                        .arg(FormatFull(lapMs), FormatFull(m_laps[i]))
-                        .toUtf8());
-        }
+    // Copy one marker's own duration (not the running total).
+    void copyMarker(int i) {
+        if (i < 0 || i >= int(m_laps.size())) return;
+        qint64 dur = m_laps[i] - (i ? m_laps[i - 1] : 0);
+        QGuiApplication::clipboard()->setText(FormatFull(dur));
+        m_copiedIdx = i; // check flash, cleared by m_copiedTimer
+        if (m_copiedTimer) m_copiedTimer->start(1200);
+        update();
     }
     void exportSessionsCsv() {
         if (m_sessions.empty()) return;
@@ -3975,12 +4055,14 @@ protected:
     void doButton(int id) {
         switch (id) {
             case BTN_SESSION_PILL:
+                m_exportMenu = false;
                 sessSync();
                 m_sessScroll = 0;
                 m_sessUi = SESS_DROPDOWN;
                 update();
                 break;
             case BTN_RANKING:
+                m_exportMenu = false;
                 sessSync();
                 m_sessScroll = 0;
                 m_sessUi = SESS_RANKING;
@@ -4024,10 +4106,10 @@ protected:
             case BTN_LAP: addLap(); break;
             case BTN_RESTART: restart(); break;
             case BTN_RESET: resetAll(); break;
-            case BTN_COPY: copyTime(); break;
-            case BTN_EXPORT: exportCsv(); break;
             case BTN_CLEAR_LAPS:
-                m_laps.clear(); m_scrollPx = 0; saveState(); update();
+                m_laps.clear(); m_scrollPx = 0;
+                m_copyHoverIdx = m_copiedIdx = -1;
+                saveState(); update();
                 break;
             case BTN_LANG: m_pt = !m_pt; saveState(); update(); break;
             case BTN_THEME: m_dark = !m_dark; saveState(); update(); break;
@@ -4065,16 +4147,25 @@ protected:
                                                    : Qt::ArrowCursor);
             return;
         }
-        int hit = hitButton(computeLayout(), e->position());
+        Layout L = computeLayout();
+        int hit = hitButton(L, e->position());
+        int copyHit = (m_helpOpen || m_soundOpen || m_pomoInfoOpen)
+                          ? -1 : markerCopyHit(L, scale(), e->position());
+        if (copyHit != m_copyHoverIdx) {
+            m_copyHoverIdx = copyHit;
+            update();
+        }
         if (hit != m_hover) {
             m_hover = hit;
             if (m_hoverTimer) m_hoverTimer->start();
             update();
         }
-        setCursor(hit != BTN_NONE && buttonEnabled(hit) ? Qt::PointingHandCursor
-                                                         : Qt::ArrowCursor);
+        setCursor(copyHit >= 0 ||
+                          (hit != BTN_NONE && buttonEnabled(hit))
+                      ? Qt::PointingHandCursor : Qt::ArrowCursor);
     }
     void leaveEvent(QEvent*) override {
+        if (m_copyHoverIdx != -1) { m_copyHoverIdx = -1; update(); }
         if (m_hover != BTN_NONE) {
             m_hover = BTN_NONE;
             if (m_hoverTimer) m_hoverTimer->start();
@@ -4101,8 +4192,9 @@ protected:
                 if (!card.contains(e->position()))
                     kind = 12;
             }
-            if (m_sessUi == SESS_RANKING && kind == 0) {
-                // click outside the ranking card closes it
+            if (m_sessUi == SESS_RANKING && kind == 0 && !m_exportMenu) {
+                // click outside the ranking card closes it (an open
+                // Export dropdown closes first, in sessHandleClick)
                 QRectF card = sessRankingCard(scale());
                 if (!card.contains(e->position()))
                     kind = 13;
@@ -4126,6 +4218,16 @@ protected:
             update();
             return;
         }
+        if (!m_helpOpen && !m_soundOpen && !m_pomoInfoOpen) {
+            int copyHit = markerCopyHit(L, scale(), e->position());
+            if (copyHit >= 0) {
+                m_pressedCopyIdx = copyHit;
+                m_copyHoverIdx = copyHit;
+                update();
+                setFocus();
+                return;
+            }
+        }
         int hit = hitButton(L, e->position());
         if (hit != BTN_NONE && buttonEnabled(hit)) {
             m_pressed = hit;
@@ -4136,6 +4238,16 @@ protected:
     }
     void mouseReleaseEvent(QMouseEvent* e) override {
         if (e->button() != Qt::LeftButton) return;
+        if (m_pressedCopyIdx >= 0) {
+            int pressedCopy = m_pressedCopyIdx;
+            m_pressedCopyIdx = -1;
+            if (markerCopyHit(computeLayout(), scale(), e->position()) ==
+                pressedCopy)
+                copyMarker(pressedCopy);
+            else
+                update();
+            return;
+        }
         int hit = hitButton(computeLayout(), e->position());
         int pressed = m_pressed;
         m_pressed = BTN_NONE;
@@ -4197,6 +4309,8 @@ protected:
         }
         m_scrollPx -= delta / 120.0 * 48.0 * scale();
         if (m_scrollPx < 0) m_scrollPx = 0;
+        m_copyHoverIdx = markerCopyHit(computeLayout(), scale(),
+                                       e->position());
         update();
     }
     void keyPressEvent(QKeyEvent* e) override {
@@ -4221,7 +4335,9 @@ protected:
         }
         if (m_sessUi != SESS_NONE) {
             if (e->key() == Qt::Key_Escape) {
-                if (m_sessUi == SESS_STARTUP) {
+                if (m_sessUi == SESS_RANKING && m_exportMenu)
+                    m_exportMenu = false;
+                else if (m_sessUi == SESS_STARTUP) {
                     m_sessUi = SESS_NONE; saveState();
                 } else if (m_sessUi == SESS_INFO) m_sessUi = m_sessReturnUi;
                 else if (m_sessUi == SESS_DELETE) m_sessUi = SESS_DROPDOWN;
@@ -4352,6 +4468,8 @@ private:
     int m_sessScroll = 0;
     int m_sessHoverKind = 0, m_sessHoverIdx = -2;
     int m_hover = BTN_NONE, m_pressed = BTN_NONE;
+    int m_copyHoverIdx = -1, m_pressedCopyIdx = -1, m_copiedIdx = -1;
+    bool m_exportMenu = false; // ranking Export dropdown open
     QSize m_savedSize, m_preFullSize;
     bool m_preFullMaximized = false;
     bool m_demoMaximized = false; // screenshot checks only
@@ -4368,6 +4486,7 @@ private:
     QTimer* m_transTimer = nullptr;
     qreal m_btnAmt[64] = {}; // hover grow: 0 normal, 1 = +5%, -0.4 pressed
     QTimer* m_hoverTimer = nullptr;
+    QTimer* m_copiedTimer = nullptr;
     qint64 m_hoverLastMs = 0;
     QTimer* m_tick = nullptr;
     QTimer* m_alarmLimit = nullptr;
@@ -4407,7 +4526,7 @@ int main(int argc, char* argv[]) {
     QApplication::setApplicationName(QStringLiteral("study-timer"));
     QApplication::setApplicationDisplayName(QStringLiteral("Study Timer"));
     QApplication::setOrganizationName(QStringLiteral("Felpscripter"));
-    QApplication::setApplicationVersion(QStringLiteral("1.8.1"));
+    QApplication::setApplicationVersion(QStringLiteral("1.8.2"));
 
     QStringList args = app.arguments();
     int testIdx = args.indexOf(QStringLiteral("--test-sessions"));
@@ -4443,6 +4562,15 @@ int main(int argc, char* argv[]) {
         } else if (args[shotIdx + 1].startsWith(QStringLiteral("sessions"))) {
             if (args[shotIdx + 1].endsWith("-light")) w.setDemoLight();
             w.setDemoSessions();
+        } else if (args[shotIdx + 1].startsWith(
+                       QStringLiteral("long-session"))) {
+            w.setDemoLongSession();
+        } else if (args[shotIdx + 1].startsWith(QStringLiteral("export")) ||
+                   args[shotIdx + 1].startsWith(
+                       QStringLiteral("ranking-export"))) {
+            if (args[shotIdx + 1].contains(QStringLiteral("-light")))
+                w.setDemoLight();
+            w.setDemoRankingExport();
         } else if (args[shotIdx + 1].startsWith(
                        QStringLiteral("ranking-empty"))) {
             w.setDemoRankingEmpty();
