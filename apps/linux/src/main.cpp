@@ -1230,7 +1230,6 @@ protected:
         {"READY", {"LISTO", "PRÊT", "BEREIT", "PRONTO"}},
         {"RUNNING", {"EN MARCHA", "EN COURS", "LÄUFT", "IN CORSO"}},
         {"Ranking (trophy)", {"Ranking (trofeo)", "Classement (trophée)", "Ranking (Pokal)", "Classifica (trofeo)"}},
-        {"Recorded session time is never cleared by reset or restart; only deleting a session removes it.", {"El tiempo registrado nunca se borra al reiniciar; solo eliminar la sesión lo quita.", "Le temps enregistré n'est jamais effacé par une réinitialisation ; seule la suppression de la session l'enlève.", "Aufgezeichnete Zeit wird durch Zurücksetzen nie gelöscht; nur das Löschen der Sitzung entfernt sie.", "Il tempo registrato non viene mai cancellato azzerando; solo eliminando la sessione viene rimosso."}},
         {"Rename session", {"Renombrar sesión", "Renommer la session", "Sitzung umbenennen", "Rinomina sessione"}},
         {"Reset", {"Poner a cero", "Réinitialiser", "Zurücksetzen", "Azzera"}},
         {"Reset the cycle", {"Reiniciar el ciclo", "Réinitialiser le cycle", "Zyklus zurücksetzen", "Azzera il ciclo"}},
@@ -1244,7 +1243,7 @@ protected:
         {"Session name, e.g. Mathematics", {"Nombre de la sesión, ej. Matemáticas", "Nom de la session, ex. Mathématiques", "Sitzungsname, z. B. Mathematik", "Nome sessione, es. Matematica"}},
         {"Session pill", {"Botón de sesión", "Bouton de session", "Sitzungs-Schaltfläche", "Pulsante sessione"}},
         {"Session ranking", {"Ranking de sesiones", "Classement des sessions", "Sitzungs-Ranking", "Classifica sessioni"}},
-        {"Session time is never cleared by resetting the clock; only deleting the session removes it.", {"El tiempo de la sesión nunca se borra al reiniciar el reloj; solo eliminar la sesión lo quita.", "Le temps de session n'est jamais effacé en réinitialisant ; seule la suppression l'enlève.", "Sitzungszeit wird durch Zurücksetzen nie gelöscht; nur Löschen entfernt sie.", "Il tempo della sessione non viene mai cancellato azzerando; solo eliminandola viene rimosso."}},
+        {"Session time is not cleared when you reset the clock. The only way to clear it is by deleting the type.", {"El tiempo de la sesión no se borra al poner el reloj a cero. La única forma de borrarlo es eliminar el tipo.", "Le temps de session n'est pas effacé lorsque vous remettez l'horloge à zéro. La seule façon de l'effacer est de supprimer le type.", "Die Sitzungszeit wird nicht gelöscht, wenn du die Uhr zurücksetzt. Die einzige Möglichkeit, sie zu löschen, ist das Löschen des Typs.", "Il tempo della sessione non viene cancellato quando azzeri l'orologio. L'unico modo per cancellarlo è eliminare il tipo."}},
         {"Sessions organize your study time by subject, like Mathematics or Biology.", {"Las sesiones organizan tu tiempo de estudio por materia, como Matemáticas o Biología.", "Les sessions organisent votre temps d'étude par matière, comme les mathématiques ou la biologie.", "Sitzungen ordnen deine Lernzeit nach Fach, etwa Mathematik oder Biologie.", "Le sessioni organizzano il tempo di studio per materia, come Matematica o Biologia."}},
         {"Skip", {"Saltar", "Passer", "Überspringen", "Salta"}},
         {"Skip to the next phase", {"Saltar a la siguiente fase", "Passer à la phase suivante", "Zur nächsten Phase springen", "Salta alla fase successiva"}},
@@ -1390,8 +1389,8 @@ protected:
             QPainter bg(&m_bgCache);
             bg.setRenderHint(QPainter::Antialiasing);
             bg.setRenderHint(QPainter::SmoothPixmapTransform);
-            QColor ink = m_dark ? QColor(255, 255, 255, 38)
-                                : QColor(0, 0, 0, 42);
+            QColor ink = m_dark ? QColor(255, 255, 255, 28)
+                                : QColor(0, 0, 0, 32);
             bg.setPen(QPen(ink, 1.5 * s, Qt::SolidLine, Qt::RoundCap,
                            Qt::RoundJoin));
             bg.setBrush(Qt::NoBrush);
@@ -4228,10 +4227,12 @@ protected:
                      "tempo de hoje e inícios (quantas vezes você "
                      "pressionou Iniciar) de cada sessão. Exportar lá "
                      "salva as sessões em CSV."));
-            bullet(T("Session time is never cleared by resetting the "
-                     "clock; only deleting the session removes it.",
-                     "O tempo da sessão nunca é apagado ao zerar o "
-                     "relógio; só excluir a sessão remove."));
+            bullet(T("Session time is not cleared when you reset the "
+                     "clock. The only way to clear it is by deleting "
+                     "the type.",
+                     "O tempo da sessão não é apagado ao zerar o "
+                     "relógio. A única forma de zerar é excluindo o "
+                     "tipo."));
             return;
         }
         (void)fSmallSemi;

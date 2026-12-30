@@ -128,7 +128,6 @@ static const TransEntry kTrans[] = {
     {L"READY", {L"LISTO", L"PRÊT", L"BEREIT", L"PRONTO"}},
     {L"RUNNING", {L"EN MARCHA", L"EN COURS", L"LÄUFT", L"IN CORSO"}},
     {L"Ranking (trophy)", {L"Ranking (trofeo)", L"Classement (trophée)", L"Ranking (Pokal)", L"Classifica (trofeo)"}},
-    {L"Recorded session time is never cleared by reset or restart; only deleting a session removes it.", {L"El tiempo registrado nunca se borra al reiniciar; solo eliminar la sesión lo quita.", L"Le temps enregistré n'est jamais effacé par une réinitialisation ; seule la suppression de la session l'enlève.", L"Aufgezeichnete Zeit wird durch Zurücksetzen nie gelöscht; nur das Löschen der Sitzung entfernt sie.", L"Il tempo registrato non viene mai cancellato azzerando; solo eliminando la sessione viene rimosso."}},
     {L"Rename session", {L"Renombrar sesión", L"Renommer la session", L"Sitzung umbenennen", L"Rinomina sessione"}},
     {L"Reset", {L"Poner a cero", L"Réinitialiser", L"Zurücksetzen", L"Azzera"}},
     {L"Reset the cycle", {L"Reiniciar el ciclo", L"Réinitialiser le cycle", L"Zyklus zurücksetzen", L"Azzera il ciclo"}},
@@ -142,7 +141,7 @@ static const TransEntry kTrans[] = {
     {L"Session name, e.g. Mathematics", {L"Nombre de la sesión, ej. Matemáticas", L"Nom de la session, ex. Mathématiques", L"Sitzungsname, z. B. Mathematik", L"Nome sessione, es. Matematica"}},
     {L"Session pill", {L"Botón de sesión", L"Bouton de session", L"Sitzungs-Schaltfläche", L"Pulsante sessione"}},
     {L"Session ranking", {L"Ranking de sesiones", L"Classement des sessions", L"Sitzungs-Ranking", L"Classifica sessioni"}},
-    {L"Session time is never cleared by resetting the clock; only deleting the session removes it.", {L"El tiempo de la sesión nunca se borra al reiniciar el reloj; solo eliminar la sesión lo quita.", L"Le temps de session n'est jamais effacé en réinitialisant ; seule la suppression l'enlève.", L"Sitzungszeit wird durch Zurücksetzen nie gelöscht; nur Löschen entfernt sie.", L"Il tempo della sessione non viene mai cancellato azzerando; solo eliminandola viene rimosso."}},
+    {L"Session time is not cleared when you reset the clock. The only way to clear it is by deleting the type.", {L"El tiempo de la sesión no se borra al poner el reloj a cero. La única forma de borrarlo es eliminar el tipo.", L"Le temps de session n'est pas effacé lorsque vous remettez l'horloge à zéro. La seule façon de l'effacer est de supprimer le type.", L"Die Sitzungszeit wird nicht gelöscht, wenn du die Uhr zurücksetzt. Die einzige Möglichkeit, sie zu löschen, ist das Löschen des Typs.", L"Il tempo della sessione non viene cancellato quando azzeri l'orologio. L'unico modo per cancellarlo è eliminare il tipo."}},
     {L"Sessions organize your study time by subject, like Mathematics or Biology.", {L"Las sesiones organizan tu tiempo de estudio por materia, como Matemáticas o Biología.", L"Les sessions organisent votre temps d'étude par matière, comme les mathématiques ou la biologie.", L"Sitzungen ordnen deine Lernzeit nach Fach, etwa Mathematik oder Biologie.", L"Le sessioni organizzano il tempo di studio per materia, come Matematica o Biologia."}},
     {L"Skip", {L"Saltar", L"Passer", L"Überspringen", L"Salta"}},
     {L"Skip to the next phase", {L"Saltar a la siguiente fase", L"Passer à la phase suivante", L"Zur nächsten Phase springen", L"Salta alla fase successiva"}},
@@ -2231,7 +2230,7 @@ static void DrawWatermark(Graphics& g, float s, float w, float h) {
         bg.SetPixelOffsetMode(PixelOffsetModeHalf);
         bg.SetCompositingQuality(CompositingQualityHighQuality);
         bg.Clear(Color(0, 0, 0, 0));
-        Color ink = g_dark ? Color(38, 255, 255, 255) : Color(42, 0, 0, 0);
+        Color ink = g_dark ? Color(28, 255, 255, 255) : Color(32, 0, 0, 0);
         Pen pen(ink, 1.5f);
         pen.SetStartCap(LineCapRound);
         pen.SetEndCap(LineCapRound);
@@ -3303,10 +3302,12 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
                  L"O botão de troféu ao lado do ? mostra o ranking "
                  L"por tempo total, com o tempo de hoje e os inícios "
                  L"(cada Iniciar / Continuar conta um)."));
-        bullet(T(L"Recorded session time is never cleared by reset or "
-                 L"restart; only deleting a session removes it.",
-                 L"O tempo registrado da sessão nunca é zerado ao "
-                 L"reiniciar; só excluir a sessão apaga esse tempo."));
+        bullet(T(L"Session time is not cleared when you reset the "
+                 L"clock. The only way to clear it is by deleting "
+                 L"the type.",
+                 L"O tempo da sessão não é apagado ao zerar o "
+                 L"relógio. A única forma de zerar é excluindo o "
+                 L"tipo."));
         return;
     }
 }
