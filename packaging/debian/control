@@ -1,0 +1,12 @@
+Package: study-timer
+Version: 1.9.1
+Section: utils
+Priority: optional
+Architecture: amd64
+Maintainer: Luiz Felipe Ribeiro <felpscripter@gmail.com>
+Depends: libqt6core6t64, libqt6gui6t64, libqt6widgets6t64, libqt6multimedia6, qt6-qpa-plugins, libc6, libstdc++6
+Homepage: https://github.com/Felpscripter/study-timer
+Description: Stopwatch and countdown timer for study sessions
+ Study Timer is a stopwatch, countdown timer and Pomodoro timer
+ built for study sessions, with named sessions, a session ranking
+ with charts, markers, alarm sounds and six languages.
