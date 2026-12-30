@@ -861,8 +861,11 @@ protected:
         L.pomoInfoCloseBtn = QRectF(L.pomoInfoCard.right() - 44 * s,
                                     L.pomoInfoCard.y() + 10 * s, 34 * s, 30 * s);
 
-        qreal helpW = std::min(384 * s, w - 40 * s);
-        qreal helpH = std::min(632 * s, h - 40 * s);
+        // Help is a wide modal (the app lives windowed/fullscreen):
+        // up to ~880 logical px, two columns when it fits.
+        qreal hs = std::min(s, qreal(1.25));
+        qreal helpW = std::min(880 * hs, w * 0.90);
+        qreal helpH = std::min(680 * hs, h * 0.92);
         L.helpCard = QRectF((w - helpW) / 2, (h - helpH) / 2, helpW, helpH);
         L.helpCloseBtn = QRectF(L.helpCard.right() - 44 * s, L.helpCard.y() + 10 * s,
                                 34 * s, 30 * s);
@@ -1922,42 +1925,55 @@ protected:
 
     void paintHelp(QPainter& g, const Layout& L, const Palette& pal, qreal s,
                    const QFont& fRow, const QFont& fRowSemi) {
+        (void)fRow; (void)fRowSemi;
         g.fillRect(rect(), QColor(0, 0, 0, 165));
         fillRound(g, L.helpCard, 16 * s, pal.surface);
         strokeRound(g, L.helpCard, 16 * s, pal.border);
-        qreal hx = L.helpCard.x() + 24 * s, hw = L.helpCard.width() - 48 * s;
-        qreal y = L.helpCard.y() + 16 * s;
-        textIn(g, T("Help", "Ajuda"), titleFont(16 * s), pal.text,
-               QRectF(hx, y, 160 * s, 30 * s), Qt::AlignLeft);
+        qreal hs = std::min(s, qreal(1.25));
+        qreal pad = 34 * hs;
+        qreal hx = L.helpCard.x() + pad, hw = L.helpCard.width() - pad * 2;
+        qreal y = L.helpCard.y() + 22 * hs;
+        textIn(g, T("Help", "Ajuda"), titleFont(21 * hs), pal.text,
+               QRectF(hx, y, 220 * hs, 34 * hs), Qt::AlignLeft);
+        textIn(g, T("Keyboard shortcuts and where things live",
+                    "Atalhos do teclado e onde fica cada coisa"),
+               font(12.5 * hs, false), pal.secondary,
+               QRectF(hx, y + 36 * hs, hw - 50 * hs, 22 * hs), Qt::AlignLeft);
         if (m_hover == BTN_HELP_CLOSE)
             fillRound(g, L.helpCloseBtn, 7 * s, pal.hoverBg);
         QPointF c = L.helpCloseBtn.center();
         g.setPen(QPen(pal.secondary, 1.6 * s, Qt::SolidLine, Qt::RoundCap));
         g.drawLine(c + QPointF(-5, -5) * s, c + QPointF(5, 5) * s);
         g.drawLine(c + QPointF(5, -5) * s, c + QPointF(-5, 5) * s);
-        y += 44 * s;
+        qreal top = y + 74 * hs;
+        g.setPen(QPen(pal.border, 1));
+        g.drawLine(QPointF(hx, top - 12 * hs), QPointF(hx + hw, top - 12 * hs));
         struct Row { QString key, action; };
         struct Section { QString title; std::vector<Row> rows; };
         std::vector<Section> sections = {
             {T("STOPWATCH", "CRONÔMETRO"), {
                 {T("Space", "Espaço"), T("Start / pause", "Iniciar / pausar")},
-                {"L", T("Add a marker", "Adicionar marcador")},
+                {"L", T("Mark a marker", "Marcar marcador")},
                 {"R", T("Restart", "Reiniciar")},
-                {"Delete", T("Reset", "Zerar")},
+                {T("Delete", "Delete"), T("Reset", "Zerar")},
                 {"Ctrl + C", T("Copy the time", "Copiar o tempo")},
             }},
             {T("TIMER", "TEMPORIZADOR"), {
                 {T("Space / Enter", "Espaço / Enter"),
-                 T("Start / pause / stop the alarm", "Iniciar / pausar / alarme")},
+                 T("Start / pause / stop the alarm",
+                   "Iniciar / pausar / parar o alarme")},
                 {QString::fromUtf8("0–9"),
-                 T("Type the duration in the fields", "Digitar a duração nos campos")},
-                {QString::fromUtf8("Tab / ← →"), T("Switch field", "Trocar de campo")},
+                 T("Type the duration in the fields",
+                   "Digitar a duração nos campos")},
+                {QString::fromUtf8("Tab / ← →"),
+                 T("Switch field", "Trocar de campo")},
                 {T("↑ ↓ / wheel", "↑ ↓ / roda"),
-                 T("Adjust the selected field", "Ajustar o campo selecionado")},
+                 T("Adjust the selected field",
+                   "Ajustar o campo selecionado")},
                 {"R", T("Restart the countdown", "Reiniciar a contagem")},
-                {"Delete", T("Reset", "Zerar")},
+                {T("Delete", "Delete"), T("Reset", "Zerar")},
                 {T("Alarm / Sound", "Alarme / Som"),
-                 T("Toggle alarm, pick its sound",
+                 T("Toggle the alarm, pick its sound",
                    "Ligar o alarme, escolher o som")},
             }},
             {QStringLiteral("POMODORO"), {
@@ -1965,51 +1981,109 @@ protected:
                  T("Start / pause", "Iniciar / pausar")},
                 {"N", T("Skip to the next phase", "Pular para a próxima fase")},
                 {QString::fromUtf8("0–9"),
-                 T("Type focus / break minutes", "Digitar foco / pausa")},
+                 T("Type focus / break minutes",
+                   "Digitar minutos de foco / pausa")},
                 {"R", T("Restart the phase", "Reiniciar a fase")},
-                {"Delete", T("Reset the cycle", "Zerar o ciclo")},
+                {T("Delete", "Delete"), T("Reset the cycle", "Zerar o ciclo")},
             }},
             {T("SESSIONS", "SESSÕES"), {
                 {T("Session pill", "Botão de sessão"),
-                 T("Pick a session; ? explains",
-                   "Escolha a sessão; ? explica")},
-                {T("Free", "Livre"),
-                 T("Counts nothing at all",
-                   "Não conta nada")},
+                 T("Pick a session above the modes",
+                   "Escolha a sessão acima dos modos")},
+                {T("Free", "Livre"), T("Counts nothing at all", "Não conta nada")},
                 {T("Ranking (trophy)", "Ranking (troféu)"),
                  T("Total, today, starts, Export",
                    "Total, hoje, inícios, Exportar")},
                 {T("Starts", "Inícios"),
-                 T("Each Start; resets keep time",
-                   "Cada início; zerar mantém")},
+                 T("Each Start counts; time is kept",
+                   "Cada início conta; o tempo fica")},
             }},
             {T("GENERAL", "GERAL"), {
                 {"T", T("Light / dark theme", "Tema claro / escuro")},
                 {"F11", T("Fullscreen", "Tela cheia")},
                 {"Esc", T("Exit fullscreen / close help",
-                          "Sair da tela cheia / fechar")},
+                          "Sair da tela cheia / fechar a ajuda")},
                 {T("Double click", "Duplo clique"),
                  T("Fullscreen (clock or bar)",
                    "Tela cheia (relógio ou barra)")},
             }},
         };
-        for (const Section& section : sections) {
-            textIn(g, section.title, titleFont(11.5 * s), pal.tertiary,
-                   QRectF(hx, y, hw, 18 * s), Qt::AlignLeft);
-            y += 20 * s;
-            for (const Row& row : section.rows) {
-                textIn(g, row.key, fRowSemi, pal.text,
-                       QRectF(hx, y, 128 * s, 18 * s), Qt::AlignLeft);
-                QString action = QFontMetricsF(fRow, g.device())
-                                     .elidedText(row.action,
-                                                 Qt::ElideRight,
-                                                 int(hw - 132 * s));
-                textIn(g, action, fRow, pal.secondary,
-                       QRectF(hx + 132 * s, y, hw - 132 * s, 18 * s),
+        const qreal rowH = 30 * hs, headH = 36 * hs, secGap = 20 * hs;
+        auto secH = [&](const Section& sec) {
+            return headH + qreal(sec.rows.size()) * rowH;
+        };
+        bool twoCol = hw >= 640 * hs;
+        qreal gap = 44 * hs;
+        qreal colW = twoCol ? (hw - gap) / 2 : hw;
+        qreal contentH;
+        if (twoCol) {
+            qreal left = secH(sections[0]) + secGap + secH(sections[1]);
+            qreal right = secH(sections[2]) + secGap + secH(sections[3]) +
+                          secGap + secH(sections[4]);
+            contentH = std::max(left, right);
+        } else {
+            contentH = -secGap;
+            for (const Section& sec : sections) contentH += secH(sec) + secGap;
+        }
+        qreal viewH = L.helpCard.bottom() - 22 * hs - top;
+        qreal maxScroll = std::max(qreal(0), contentH - viewH);
+        m_helpScroll = std::min(m_helpScroll, maxScroll);
+        g.save();
+        g.setClipRect(QRectF(L.helpCard.x() + 4 * hs, top - 6 * hs,
+                             L.helpCard.width() - 8 * hs, viewH + 12 * hs));
+        QFont fKey = font(12.5 * hs, true);
+        QFont fAct = font(13 * hs, false);
+        auto drawSection = [&](const Section& sec, qreal cx, qreal cy) {
+            fillRound(g, QRectF(cx, cy + 3 * hs, 4 * hs, 16 * hs),
+                      2 * hs, pal.green);
+            textIn(g, sec.title, titleFont(13.5 * hs), pal.green,
+                   QRectF(cx + 13 * hs, cy, colW - 13 * hs, 24 * hs),
+                   Qt::AlignLeft);
+            cy += headH;
+            qreal keyColW = std::min(140 * hs, colW * 0.37);
+            for (const Row& row : sec.rows) {
+                qreal kw = std::min(keyColW - 10 * hs,
+                    std::max(36 * hs,
+                             textWidth(g, row.key, fKey) + 22 * hs));
+                QRectF chip(cx, cy + 3 * hs, kw, 25 * hs);
+                fillRound(g, chip, 6 * hs, pal.hoverBg);
+                strokeRound(g, chip, 6 * hs, pal.border);
+                textIn(g, row.key, fKey, pal.text, chip);
+                QString action = QFontMetricsF(fAct, g.device()).elidedText(
+                    row.action, Qt::ElideRight, int(colW - keyColW));
+                textIn(g, action, fAct, pal.secondary,
+                       QRectF(cx + keyColW, cy, colW - keyColW, rowH),
                        Qt::AlignLeft);
-                y += 18 * s;
+                cy += rowH;
             }
-            y += 5 * s;
+            return cy;
+        };
+        qreal startY = top - m_helpScroll;
+        if (twoCol) {
+            qreal ly = drawSection(sections[0], hx, startY);
+            drawSection(sections[1], hx, ly + secGap);
+            qreal rx = hx + colW + gap;
+            qreal ry = drawSection(sections[2], rx, startY);
+            ry = drawSection(sections[3], rx, ry + secGap);
+            drawSection(sections[4], rx, ry + secGap);
+            g.setPen(QPen(pal.border, 1));
+            qreal midX = hx + colW + gap / 2;
+            g.drawLine(QPointF(midX, startY + 2 * hs),
+                       QPointF(midX, startY + contentH - 4 * hs));
+        } else {
+            qreal cy = startY;
+            for (const Section& sec : sections)
+                cy = drawSection(sec, hx, cy) + secGap;
+        }
+        g.restore();
+        if (maxScroll > 0) {
+            qreal trackH = viewH - 8 * hs;
+            qreal thumbH = std::max(36 * hs, trackH * viewH / contentH);
+            qreal thumbY = top + 4 * hs +
+                           (trackH - thumbH) * (m_helpScroll / maxScroll);
+            fillRound(g, QRectF(L.helpCard.right() - 12 * hs, thumbY,
+                                4 * hs, thumbH),
+                      2 * hs, pal.tertiary);
         }
     }
 
@@ -4365,7 +4439,7 @@ protected:
                 m_sessUi = SESS_RANKING;
                 update();
                 break;
-            case BTN_HELP: m_helpOpen = !m_helpOpen; update(); break;
+            case BTN_HELP: m_helpOpen = !m_helpOpen; if (m_helpOpen) m_helpScroll = 0; update(); break;
             case BTN_POMO_INFO: m_pomoInfoOpen = true; update(); break;
             case BTN_POMO_INFO_CLOSE: m_pomoInfoOpen = false; update(); break;
             case BTN_HELP_CLOSE: m_helpOpen = false; update(); break;
@@ -4554,7 +4628,16 @@ protected:
             toggleFullscreen();
     }
     void wheelEvent(QWheelEvent* e) override {
-        if (m_helpOpen || m_pomoInfoOpen || m_soundOpen) return;
+        if (m_helpOpen) {
+            int d = e->angleDelta().y();
+            if (d != 0) {
+                m_helpScroll = std::max(qreal(0), m_helpScroll +
+                    (d < 0 ? 54 : -54) * scale());
+                update();
+            }
+            return;
+        }
+        if (m_pomoInfoOpen || m_soundOpen) return;
         int delta = e->angleDelta().y();
         if (delta == 0) return;
         if (m_sessUi == SESS_DROPDOWN || m_sessUi == SESS_RANKING) {
@@ -4738,6 +4821,7 @@ private:
     int m_pomoSelectedField = 0;
     bool m_pomoFieldFresh = true;
     bool m_helpOpen = false;
+    qreal m_helpScroll = 0; // px, help modal (small windows)
     bool m_pomoInfoOpen = false;
     bool m_soundOpen = false;
     int m_alarmSound = 0; // 0..3 built-in, 4 = custom file

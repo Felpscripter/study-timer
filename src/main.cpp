@@ -147,6 +147,7 @@ enum BtnId {
     BTN_SOUND_PLAY4, BTN_MARKER_COPY, BTN_SESSION_INFO
 };
 static bool g_helpOpen = false;
+static float g_helpScroll = 0; // px, help modal (small windows)
 static int g_hoverBtn = BTN_NONE;
 // crescimento suave dos botoes principais no hover (0 = normal,
 // 1 = +5%, -0.4 = pressionado 0.98x); vizinhos nao se movem
@@ -1382,8 +1383,11 @@ static Layout ComputeLayout(float w, float h) {
         L.pomoInfoCard = RectF((w - infoW) / 2.0f, (h - infoH) / 2.0f, infoW, infoH);
         L.pomoInfoCloseBtn = RectF(L.pomoInfoCard.GetRight() - 44 * s,
                                    L.pomoInfoCard.Y + 10 * s, 34 * s, 30 * s);
-        float helpW = std::min(384 * s, w - 40 * s);
-        float helpH = std::min(648 * s, h - 40 * s);
+        // Help is a wide modal (the app lives windowed/fullscreen):
+        // up to ~880 logical px, two columns when it fits.
+        float hs = std::min(s, g_baseScale * 1.25f);
+        float helpW = std::min(880 * hs, w * 0.90f);
+        float helpH = std::min(680 * hs, h * 0.92f);
         L.helpCard = RectF((w - helpW) / 2.0f, (h - helpH) / 2.0f, helpW, helpH);
         L.helpCloseBtn = RectF(L.helpCard.GetRight() - 44 * s, L.helpCard.Y + 10 * s,
                                34 * s, 30 * s);
@@ -3431,11 +3435,19 @@ static void Paint(HWND hwnd) {
             g.FillRectangle(&dim, 0, 0, w, h);
             FillRound(g, L.helpCard, 16 * s, pal.surface);
             StrokeRound(g, L.helpCard, 16 * s, pal.border);
-            float hx = L.helpCard.X + 24 * s;
-            float hw = L.helpCard.Width - 48 * s;
-            float y = L.helpCard.Y + 16 * s;
-            DrawTextIn(g, T(L"Help", L"Ajuda"), MakeFont(16, true, true),
-                       pal.text, RectF(hx, y, 160 * s, 30 * s),
+            float hs = std::min(s, g_baseScale * 1.25f);
+            float k = hs / s; // MakeFont sizes are in g_scale units
+            float pad = 34 * hs;
+            float hx = L.helpCard.X + pad;
+            float hw = L.helpCard.Width - pad * 2;
+            float y = L.helpCard.Y + 22 * hs;
+            DrawTextIn(g, T(L"Help", L"Ajuda"), MakeFont(21 * k, true, true),
+                       pal.text, RectF(hx, y, 220 * hs, 34 * hs),
+                       StringAlignmentNear);
+            DrawTextIn(g, T(L"Keyboard shortcuts and where things live",
+                            L"Atalhos do teclado e onde fica cada coisa"),
+                       MakeFont(12.5f * k, false), pal.secondary,
+                       RectF(hx, y + 36 * hs, hw - 50 * hs, 22 * hs),
                        StringAlignmentNear);
             {
                 bool hov = g_hoverBtn == BTN_HELP_CLOSE;
@@ -3447,15 +3459,19 @@ static void Paint(HWND hwnd) {
                 g.DrawLine(&pen, cx - 5 * s, cy - 5 * s, cx + 5 * s, cy + 5 * s);
                 g.DrawLine(&pen, cx + 5 * s, cy - 5 * s, cx - 5 * s, cy + 5 * s);
             }
-            y += 44 * s;
+            float top = y + 74 * hs;
+            {
+                Pen pen(pal.border, 1.0f);
+                g.DrawLine(&pen, hx, top - 12 * hs, hx + hw, top - 12 * hs);
+            }
             struct HelpRow { const wchar_t* key; const wchar_t* action; };
-            struct HelpSection { const wchar_t* title; HelpRow rows[6]; int count; };
+            struct HelpSection { const wchar_t* title; HelpRow rows[7]; int count; };
             const HelpSection sections[5] = {
                 {T(L"STOPWATCH", L"CRONÔMETRO"), {
                     {T(L"Space", L"Espaço"), T(L"Start / pause", L"Iniciar / pausar")},
                     {L"L", T(L"Mark a marker", L"Marcar marcador")},
                     {L"R", T(L"Restart", L"Reiniciar")},
-                    {L"Delete", T(L"Reset", L"Zerar")},
+                    {T(L"Delete", L"Delete"), T(L"Reset", L"Zerar")},
                     {L"Ctrl + C", T(L"Copy the time", L"Copiar o tempo")},
                 }, 5},
                 {T(L"TIMER", L"TEMPORIZADOR"), {
@@ -3464,8 +3480,9 @@ static void Paint(HWND hwnd) {
                     {L"Tab / ← →", T(L"Switch field", L"Trocar de campo")},
                     {T(L"↑ ↓ / wheel", L"↑ ↓ / roda"), T(L"Adjust the selected field", L"Ajustar o campo selecionado")},
                     {L"R", T(L"Restart the countdown", L"Reiniciar a contagem")},
-                    {L"Delete", T(L"Reset", L"Zerar")},
-                }, 6},
+                    {T(L"Delete", L"Delete"), T(L"Reset", L"Zerar")},
+                    {T(L"Alarm / Sound", L"Alarme / Som"), T(L"Toggle the alarm, pick its sound", L"Ligar o alarme, escolher o som")},
+                }, 7},
                 {L"POMODORO", {
                     {T(L"Space / Enter", L"Espaço / Enter"), T(L"Start / pause", L"Iniciar / pausar")},
                     {L"N", T(L"Skip to the next phase", L"Pular para a próxima fase")},
@@ -3474,32 +3491,98 @@ static void Paint(HWND hwnd) {
                     {L"Delete", T(L"Reset the cycle", L"Zerar o ciclo")},
                 }, 5},
                 {T(L"SESSIONS", L"SESSÕES"), {
-                    {T(L"Session pill", L"Botão de sessão"), T(L"Above the modes: pick a session", L"Acima dos modos: escolha uma sessão")},
-                    {T(L"Free", L"Livre"), T(L"Counts nothing; a session counts all modes", L"Não conta nada; a sessão conta todos os modos")},
-                    {T(L"Trophy button", L"Botão de troféu"), T(L"Sessions ranked by total time", L"Sessões por tempo total")},
-                    {T(L"Starts", L"Inícios"), T(L"Start / Resume presses count", L"Iniciar / Continuar contam")},
+                    {T(L"Session pill", L"Botão de sessão"), T(L"Pick a session above the modes", L"Escolha a sessão acima dos modos")},
+                    {T(L"Free", L"Livre"), T(L"Counts nothing at all", L"Não conta nada")},
+                    {T(L"Ranking (trophy)", L"Ranking (troféu)"), T(L"Total, today, starts, Export", L"Total, hoje, inícios, Exportar")},
+                    {T(L"Starts", L"Inícios"), T(L"Each Start counts; time is kept", L"Cada início conta; o tempo fica")},
                 }, 4},
                 {T(L"GENERAL", L"GERAL"), {
                     {L"T", T(L"Light / dark theme", L"Tema claro / escuro")},
                     {L"F11", T(L"Fullscreen", L"Tela cheia")},
                     {L"Esc", T(L"Exit fullscreen / close help", L"Sair da tela cheia / fechar a ajuda")},
-                    {T(L"Double click", L"Duplo clique"), T(L"Fullscreen (on the clock or the bar)", L"Tela cheia (no relógio ou na barra)")},
+                    {T(L"Double click", L"Duplo clique"), T(L"Fullscreen (clock or bar)", L"Tela cheia (relógio ou barra)")},
                 }, 4},
             };
-            for (const HelpSection& section : sections) {
-                DrawTextIn(g, section.title, MakeFont(11.5f, true, true),
-                           pal.tertiary,
-                           RectF(hx, y, hw, 20 * s), StringAlignmentNear);
-                y += 20 * s;
-                for (int i = 0; i < section.count; ++i) {
-                    DrawTextIn(g, section.rows[i].key, fRowSemi, pal.text,
-                               RectF(hx, y, 128 * s, 20 * s), StringAlignmentNear);
-                    DrawTextIn(g, section.rows[i].action, fRow, pal.secondary,
-                               RectF(hx + 132 * s, y, hw - 132 * s, 20 * s),
+            const float rowH = 30 * hs, headH = 36 * hs, secGap = 20 * hs;
+            auto secH = [&](const HelpSection& sec) {
+                return headH + sec.count * rowH;
+            };
+            bool twoCol = hw >= 640 * hs;
+            float gap = 44 * hs;
+            float colW = twoCol ? (hw - gap) / 2 : hw;
+            float contentH;
+            if (twoCol) {
+                float left = secH(sections[0]) + secGap + secH(sections[1]);
+                float right = secH(sections[2]) + secGap + secH(sections[3]) +
+                              secGap + secH(sections[4]);
+                contentH = std::max(left, right);
+            } else {
+                contentH = 0;
+                for (const HelpSection& sec : sections)
+                    contentH += secH(sec) + secGap;
+                contentH -= secGap;
+            }
+            float viewH = L.helpCard.GetBottom() - 22 * hs - top;
+            float maxScroll = std::max(0.0f, contentH - viewH);
+            g_helpScroll = std::min(g_helpScroll, maxScroll);
+            GraphicsState clipState = g.Save();
+            g.SetClip(RectF(L.helpCard.X + 4 * hs, top - 6 * hs,
+                            L.helpCard.Width - 8 * hs, viewH + 12 * hs));
+            Font* fKey = MakeFont(12.5f * k, true);
+            Font* fAct = MakeFont(13 * k, false);
+            auto drawSection = [&](const HelpSection& sec, float cx, float cy) {
+                FillRound(g, RectF(cx, cy + 3 * hs, 4 * hs, 16 * hs),
+                          2 * hs, pal.green);
+                DrawTextIn(g, sec.title, MakeFont(13.5f * k, true, true),
+                           pal.green,
+                           RectF(cx + 13 * hs, cy, colW - 13 * hs, 24 * hs),
+                           StringAlignmentNear);
+                cy += headH;
+                float keyColW = std::min(140 * hs, colW * 0.37f);
+                for (int i = 0; i < sec.count; ++i) {
+                    float kw = std::min(keyColW - 10 * hs,
+                        std::max(36 * hs,
+                                 Measure(g, sec.rows[i].key, fKey).Width +
+                                     22 * hs));
+                    RectF chip(cx, cy + 3 * hs, kw, 25 * hs);
+                    FillRound(g, chip, 6 * hs, pal.hoverBg);
+                    StrokeRound(g, chip, 6 * hs, pal.border);
+                    DrawTextIn(g, sec.rows[i].key, fKey, pal.text, chip);
+                    DrawTextIn(g, sec.rows[i].action, fAct, pal.secondary,
+                               RectF(cx + keyColW, cy, colW - keyColW,
+                                     rowH),
                                StringAlignmentNear);
-                    y += 19 * s;
+                    cy += rowH;
                 }
-                y += 4 * s;
+                return cy;
+            };
+            float startY = top - g_helpScroll;
+            if (twoCol) {
+                float ly = drawSection(sections[0], hx, startY);
+                drawSection(sections[1], hx, ly + secGap);
+                float rx = hx + colW + gap;
+                float ry = drawSection(sections[2], rx, startY);
+                ry = drawSection(sections[3], rx, ry + secGap);
+                drawSection(sections[4], rx, ry + secGap);
+                Pen pen(pal.border, 1.0f);
+                float midX = hx + colW + gap / 2;
+                g.DrawLine(&pen, midX, startY + 2 * hs, midX,
+                           startY + contentH - 4 * hs);
+            } else {
+                float cy = startY;
+                for (const HelpSection& sec : sections)
+                    cy = drawSection(sec, hx, cy) + secGap;
+            }
+            g.Restore(clipState);
+            if (maxScroll > 0) {
+                float trackH = viewH - 8 * hs;
+                float thumbH = std::max(36 * hs,
+                                        trackH * viewH / contentH);
+                float thumbY = top + 4 * hs +
+                    (trackH - thumbH) * (g_helpScroll / maxScroll);
+                FillRound(g, RectF(L.helpCard.GetRight() - 12 * hs, thumbY,
+                                   4 * hs, thumbH),
+                          2 * hs, pal.tertiary);
             }
         }
 
@@ -4431,6 +4514,7 @@ static void DoButton(int id) {
             break;
         case BTN_HELP:
             g_helpOpen = !g_helpOpen;
+            if (g_helpOpen) g_helpScroll = 0;
             InvalidateRect(g_hwnd, nullptr, FALSE);
             break;
         case BTN_HELP_CLOSE:
@@ -4765,7 +4849,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_MOUSEWHEEL: {
-            if (g_helpOpen || g_pomoInfoOpen || g_soundOpen) return 0;
+            if (g_helpOpen) {
+                int d = GET_WHEEL_DELTA_WPARAM(wp);
+                g_helpScroll = std::max(0.0f, g_helpScroll +
+                    (d < 0 ? 54.0f : -54.0f) * g_scale);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (g_pomoInfoOpen || g_soundOpen) return 0;
             int delta = GET_WHEEL_DELTA_WPARAM(wp);
             if (g_sessUi == SESS_RANKING) {
                 g_rankingExportOpen = false;
