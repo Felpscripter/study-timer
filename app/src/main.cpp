@@ -145,7 +145,7 @@ static QByteArray BuildAlarmWav(int soundId) {
 }
 
 enum BtnId {
-    BTN_NONE = 0, BTN_THEME, BTN_PIN, BTN_MAX, BTN_LAP, BTN_MAIN,
+    BTN_NONE = 0, BTN_THEME, BTN_MAX, BTN_LAP, BTN_MAIN,
     BTN_RESTART, BTN_RESET, BTN_CLEAR_LAPS,
     BTN_GITHUB, BTN_MODE_SW, BTN_MODE_TIMER, BTN_ALARM_TOGGLE,
     BTN_SOUND, BTN_FIELD_H, BTN_FIELD_M, BTN_FIELD_S,
@@ -173,7 +173,7 @@ enum SessUi { SESS_NONE = 0, SESS_DROPDOWN, SESS_EDIT,
 struct Layout {
     qreal pad, titleH;
     QRectF sessionPill, sessionInfoBtn, rankingBtn;
-    QRectF themeBtn, pinBtn, minBtn, maxBtn, closeBtn, helpBtn, langBtn, githubLink;
+    QRectF themeBtn, minBtn, maxBtn, closeBtn, helpBtn, langBtn, githubLink;
     QRectF modeSeg, modeSwBtn, modeTimerBtn, modePomoBtn, ring;
     QRectF lapBtn, resetBtn, mainBtn, restartBtn, skipBtn;
     QRectF chipA, chipB; // Alarm/Sound chips (timer/pomodoro only)
@@ -731,12 +731,11 @@ protected:
         Layout L;
         L.pad = 24 * s; L.titleH = 48 * s;
         qreal btnY = 10 * s, btnH = 28 * s;
-        // order from the right: close, maximize, minimize, pin
+        // order from the right: close, maximize, minimize
         L.closeBtn = QRectF(w - 12 * s - 32 * s, btnY, 32 * s, btnH);
         L.maxBtn  = QRectF(L.closeBtn.x() - 4 * s - 32 * s, btnY, 32 * s, btnH);
         L.minBtn   = QRectF(L.maxBtn.x() - 4 * s - 32 * s, btnY, 32 * s, btnH);
-        L.pinBtn   = QRectF(L.minBtn.x() - 4 * s - 32 * s, btnY, 32 * s, btnH);
-        L.themeBtn = QRectF(L.pinBtn.x() - 8 * s - 44 * s, btnY, 44 * s, btnH);
+        L.themeBtn = QRectF(L.minBtn.x() - 8 * s - 44 * s, btnY, 44 * s, btnH);
         L.helpBtn  = QRectF(L.themeBtn.x() - 4 * s - 54 * s, btnY, 54 * s, btnH);
         L.langBtn  = QRectF(L.helpBtn.x() - 4 * s - 40 * s, btnY, 40 * s, btnH);
 
@@ -931,7 +930,6 @@ protected:
         if (in(L.closeBtn)) return BTN_CLOSE;
         if (in(L.maxBtn)) return BTN_MAX;
         if (in(L.minBtn)) return BTN_MIN;
-        if (in(L.pinBtn)) return BTN_PIN;
         if (in(L.themeBtn)) return BTN_THEME;
         if (in(L.sessionPill)) return BTN_SESSION_PILL;
         if (in(L.sessionInfoBtn)) return BTN_SESSION_INFO;
@@ -1394,7 +1392,7 @@ protected:
                 g.drawEllipse(c + QPointF(r * 0.55, -r * 0.25), r * 0.75, r * 0.75);
             }
         }
-        // pin + minimize/maximize/close icons
+        // minimize/maximize/close icons
         auto iconBtn = [&](const QRectF& r, int id) {
             if (m_hover == id)
                 fillRound(g, r, 7 * s,
@@ -1403,21 +1401,7 @@ protected:
             QColor fg = (id == BTN_CLOSE && m_hover == id) ? QColor(255, 255, 255)
                                                            : pal.secondary;
             QPen pen(fg, 1.6 * s, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-            if (id == BTN_PIN) {
-                QPolygonF pts;
-                pts << c + QPointF(-5, -7) * s << c + QPointF(5, -7) * s
-                    << c + QPointF(2.5, 1) * s << c + QPointF(6, 4) * s
-                    << c + QPointF(-6, 4) * s;
-                if (m_alwaysTop) {
-                    g.setPen(Qt::NoPen); g.setBrush(pal.text);
-                    g.drawPolygon(pts);
-                } else {
-                    g.setPen(pen); g.setBrush(Qt::NoBrush);
-                    g.drawPolygon(pts);
-                }
-                g.setPen(m_alwaysTop ? QPen(pal.text, 1.6 * s) : pen);
-                g.drawLine(c + QPointF(0, 4 * s), c + QPointF(0, 8 * s));
-            } else if (id == BTN_MIN) {
+            if (id == BTN_MIN) {
                 g.setPen(pen);
                 g.drawLine(c + QPointF(-6 * s, 0), c + QPointF(6 * s, 0));
             } else if (id == BTN_CLOSE) {
@@ -1440,7 +1424,6 @@ protected:
                 }
             }
         };
-        iconBtn(L.pinBtn, BTN_PIN);
         iconBtn(L.minBtn, BTN_MIN);
         iconBtn(L.maxBtn, BTN_MAX);
         iconBtn(L.closeBtn, BTN_CLOSE);
@@ -3625,7 +3608,7 @@ protected:
         QString out;
         out += QString("dark=%1\n").arg(m_dark ? 1 : 0);
         out += QString("lang=%1\n").arg(m_pt ? "pt" : "en");
-        out += QString("top=%1\n").arg(m_alwaysTop ? 1 : 0);
+        out += QStringLiteral("top=0\n"); // legacy key, pin removed
         out += QString("running=%1\n").arg(m_running ? 1 : 0);
         out += QString("elapsed=%1\n").arg(elapsedMs());
         out += QString("savedAt=%1\n").arg(EpochMs());
@@ -3702,7 +3685,7 @@ protected:
             QString key = line.left(eq), val = line.mid(eq + 1);
             if (key == "dark") m_dark = val.toInt() != 0;
             else if (key == "lang") m_pt = val == "pt";
-            else if (key == "top") m_alwaysTop = val.toInt() != 0;
+            else if (key == "top") { /* legacy key, ignored */ }
             else if (key == "running") wasRunning = val.toInt() != 0;
             else if (key == "elapsed") elapsed = val.toLongLong();
             else if (key == "savedAt") savedAt = val.toLongLong();
@@ -3855,7 +3838,7 @@ protected:
         }
         m_sessLastMs = EpochMs();
         m_sessCounting = sessIsCounting();
-        if (m_alwaysTop) setWindowFlag(Qt::WindowStaysOnTopHint, true);
+        setWindowFlag(Qt::WindowStaysOnTopHint, false);
     }
 
     // -------------------------------------------------------------- alarm --
@@ -4427,14 +4410,6 @@ protected:
                 break;
             case BTN_LANG: m_pt = !m_pt; saveState(); update(); break;
             case BTN_THEME: m_dark = !m_dark; saveState(); update(); break;
-            case BTN_PIN: {
-                m_alwaysTop = !m_alwaysTop;
-                bool wasVisible = isVisible();
-                setWindowFlag(Qt::WindowStaysOnTopHint, m_alwaysTop);
-                if (wasVisible) show();
-                saveState(); update();
-                break;
-            }
             case BTN_MIN: showMinimized(); break;
             case BTN_MAX: toggleMaximize(); break;
             case BTN_CLOSE: close(); break;
@@ -4736,7 +4711,7 @@ protected:
 
 private:
     bool m_demo = false;
-    bool m_dark = true, m_pt = false, m_alwaysTop = false;
+    bool m_dark = true, m_pt = false;
     bool m_running = false;
     qint64 m_accumMs = 0;
     Clock::time_point m_steadyStart;

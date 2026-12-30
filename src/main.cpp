@@ -43,7 +43,6 @@ static const wchar_t* T(const wchar_t* en, const wchar_t* pt) {
     return g_pt ? pt : en;
 }
 static bool g_running = false;
-static bool g_alwaysTop = false;
 static long long g_accumMs = 0;                 // tempo acumulado (pausado)
 static Clock::time_point g_steadyStart;         // inicio do trecho atual
 static std::vector<long long> g_laps;           // tempos totais de cada volta
@@ -134,7 +133,7 @@ static HBITMAP g_memOld = nullptr;
 static int g_memW = 0, g_memH = 0;
 
 enum BtnId {
-    BTN_NONE = 0, BTN_THEME, BTN_PIN, BTN_MIN, BTN_CLOSE,
+    BTN_NONE = 0, BTN_THEME, BTN_MIN, BTN_CLOSE,
     BTN_LAP, BTN_MAIN, BTN_RESTART, BTN_RESET,
     BTN_CLEAR_LAPS, BTN_MAX, BTN_GITHUB,
     BTN_MODE_SW, BTN_MODE_TIMER, BTN_ALARM_TOGGLE, BTN_SOUND,
@@ -958,7 +957,7 @@ static void SaveState() {
     }
     f << L"dark=" << (g_dark ? 1 : 0) << L"\n";
     f << L"lang=" << (g_pt ? L"pt" : L"en") << L"\n";
-    f << L"top=" << (g_alwaysTop ? 1 : 0) << L"\n";
+    f << L"top=0\n"; // legacy key, pin removed
     f << L"running=" << (g_running ? 1 : 0) << L"\n";
     f << L"elapsed=" << ElapsedMs() << L"\n";
     f << L"savedAt=" << EpochMs() << L"\n";
@@ -1053,7 +1052,7 @@ static void LoadState() {
         try {
             if (key == L"dark") g_dark = std::stoi(val) != 0;
             else if (key == L"lang") g_pt = (val == L"pt");
-            else if (key == L"top") g_alwaysTop = std::stoi(val) != 0;
+            else if (key == L"top") { /* legacy key, ignored */ }
             else if (key == L"running") wasRunning = std::stoi(val) != 0;
             else if (key == L"elapsed") elapsed = std::stoll(val);
             else if (key == L"savedAt") savedAt = std::stoll(val);
@@ -1245,7 +1244,7 @@ static void LoadState() {
 struct Layout {
     float w, h, pad, titleH;
     RectF sessionPill, sessionInfoBtn, rankingBtn;
-    RectF themeBtn, pinBtn, maxBtn, minBtn, closeBtn;
+    RectF themeBtn, maxBtn, minBtn, closeBtn;
     RectF githubLink;
     RectF modeSeg, modeSwBtn, modeTimerBtn, modePomoBtn;
     RectF fieldRect[3];
@@ -1265,12 +1264,11 @@ static Layout ComputeLayout(float w, float h) {
     Layout L;
     L.w = w; L.h = h; L.pad = 24 * s; L.titleH = 48 * s;
     float btnY = 10 * s, btnH = 28 * s;
-    // ordem da direita: fechar, maximizar, minimizar, pin
+    // ordem da direita: fechar, maximizar, minimizar
     L.closeBtn = RectF(w - 12 * s - 32 * s, btnY, 32 * s, btnH);
     L.maxBtn = RectF(L.closeBtn.X - 4 * s - 32 * s, btnY, 32 * s, btnH);
     L.minBtn = RectF(L.maxBtn.X - 4 * s - 32 * s, btnY, 32 * s, btnH);
-    L.pinBtn = RectF(L.minBtn.X - 4 * s - 32 * s, btnY, 32 * s, btnH);
-    L.themeBtn = RectF(L.pinBtn.X - 8 * s - 44 * s, btnY, 44 * s, btnH);
+    L.themeBtn = RectF(L.minBtn.X - 8 * s - 44 * s, btnY, 44 * s, btnH);
     L.helpBtn = RectF(L.themeBtn.X - 4 * s - 54 * s, btnY, 54 * s, btnH);
     L.langBtn = RectF(L.helpBtn.X - 4 * s - 40 * s, btnY, 40 * s, btnH);
 
@@ -1478,7 +1476,6 @@ static int HitButton(const Layout& L, float x, float y) {
     if (Inside(L.langBtn, x, y)) return BTN_LANG;
     if (Inside(L.minBtn, x, y)) return BTN_MIN;
     if (Inside(L.maxBtn, x, y)) return BTN_MAX;
-    if (Inside(L.pinBtn, x, y)) return BTN_PIN;
     if (Inside(L.themeBtn, x, y)) return BTN_THEME;
     if (Inside(L.sessionPill, x, y)) return BTN_SESSION_PILL;
     if (Inside(L.sessionInfoBtn, x, y)) return BTN_SESSION_INFO;
@@ -1705,24 +1702,6 @@ static void DrawMoon(Graphics& g, float cx, float cy, float r, const Color& c, c
     g.FillEllipse(&brush, cx - r * 0.8f, cy - r * 0.8f, r * 1.6f, r * 1.6f);
     SolidBrush cut(bg);
     g.FillEllipse(&cut, cx - r * 0.25f, cy - r * 1.05f, r * 1.5f, r * 1.5f);
-}
-static void DrawPin(Graphics& g, float cx, float cy, float s, const Color& c, bool active) {
-    Pen pen(c, 1.6f * g_scale);
-    pen.SetStartCap(LineCapRound);
-    pen.SetEndCap(LineCapRound);
-    pen.SetLineJoin(LineJoinRound);
-    PointF pts[5] = {
-        PointF(cx - 5 * s, cy - 7 * s), PointF(cx + 5 * s, cy - 7 * s),
-        PointF(cx + 2.5f * s, cy + 1 * s), PointF(cx + 6 * s, cy + 4 * s),
-        PointF(cx - 6 * s, cy + 4 * s)
-    };
-    if (active) {
-        SolidBrush brush(c);
-        g.FillPolygon(&brush, pts, 5);
-    } else {
-        g.DrawPolygon(&pen, pts, 5);
-    }
-    g.DrawLine(&pen, cx, cy + 4 * s, cx, cy + 8 * s);
 }
 // line icons shared by the chips, the laps panel and the sound modal;
 // s is the caller's scale (window scale, or modal scale inside it)
@@ -2900,10 +2879,10 @@ static void Paint(HWND hwnd) {
             if (g_dark) DrawSun(g, cx, cy, 8 * s, pal.text);
             else DrawMoon(g, cx, cy, 8 * s, pal.text, hov ? pal.hoverBg : pal.surface);
         }
-        // pin / minimizar / maximizar-restaurar / fechar
+        // minimizar / maximizar-restaurar / fechar
         {
             struct IconBtn { RectF r; int id; };
-            IconBtn icons[4] = {{L.pinBtn, BTN_PIN}, {L.minBtn, BTN_MIN},
+            IconBtn icons[3] = {{L.minBtn, BTN_MIN},
                                 {L.maxBtn, BTN_MAX}, {L.closeBtn, BTN_CLOSE}};
             for (auto& ib : icons) {
                 bool hov = g_hoverBtn == ib.id;
@@ -2913,9 +2892,7 @@ static void Paint(HWND hwnd) {
                 }
                 float cx = ib.r.X + ib.r.Width / 2, cy = ib.r.Y + ib.r.Height / 2;
                 Color fg = (hov && ib.id == BTN_CLOSE) ? Color(255, 255, 255, 255) : pal.secondary;
-                if (ib.id == BTN_PIN) {
-                    DrawPin(g, cx, cy, s, g_alwaysTop ? pal.text : fg, g_alwaysTop);
-                } else if (ib.id == BTN_MAX) {
+                if (ib.id == BTN_MAX) {
                     // maximizar: quadrado unico; restaurar: quadrados sobrepostos
                     Pen pen(fg, 1.6f * s);
                     pen.SetLineJoin(LineJoinRound);
@@ -4385,11 +4362,6 @@ static void ExportSessionsCsv() {
     f << "\xEF\xBB\xBF"; // BOM para o Excel abrir com acentos certos
     f << SessSessionsCsv();
 }
-static void ApplyAlwaysTop() {
-    if (g_fullscreen) return; // tela cheia ja fica no topo
-    SetWindowPos(g_hwnd, g_alwaysTop ? HWND_TOPMOST : HWND_NOTOPMOST,
-                 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-}
 static void UpdateEffectiveScale(int w, int h) {
     if (g_baseScale <= 0 || w <= 0 || h <= 0) return;
     // content follows the window size smoothly, up and down,
@@ -4420,7 +4392,7 @@ static void ToggleFullscreen() {
                      SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     } else {
         g_fullscreen = false; // WM_SIZE recomputes the scale
-        SetWindowPos(g_hwnd, g_alwaysTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+        SetWindowPos(g_hwnd, HWND_NOTOPMOST,
                      g_preFullNormalRect.left, g_preFullNormalRect.top,
                      g_preFullNormalRect.right - g_preFullNormalRect.left,
                      g_preFullNormalRect.bottom - g_preFullNormalRect.top,
@@ -4528,10 +4500,6 @@ static void DoButton(int id) {
             break;
         case BTN_THEME:
             g_dark = !g_dark; SaveState();
-            InvalidateRect(g_hwnd, nullptr, FALSE);
-            break;
-        case BTN_PIN:
-            g_alwaysTop = !g_alwaysTop; ApplyAlwaysTop(); SaveState();
             InvalidateRect(g_hwnd, nullptr, FALSE);
             break;
         case BTN_MAX: ToggleMaximize(); break;
@@ -5156,7 +5124,6 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
                               &corner, sizeof(corner));
     }
 
-    ApplyAlwaysTop();
     // Opens windowed (saved rect if any, else the centered default
     // above); never auto-maximizes. Maximize/restore/fullscreen unchanged.
     ShowWindow(g_hwnd, SW_SHOWNORMAL);
