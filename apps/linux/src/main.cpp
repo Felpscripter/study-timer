@@ -6504,7 +6504,7 @@ int main(int argc, char* argv[]) {
     QApplication::setApplicationName(QStringLiteral("study-timer"));
     QApplication::setApplicationDisplayName(QStringLiteral("Study Timer"));
     QApplication::setOrganizationName(QStringLiteral("Felpscripter"));
-    QApplication::setApplicationVersion(QStringLiteral("1.10.1"));
+    QApplication::setApplicationVersion(QStringLiteral("1.10.2"));
 
     QStringList args = app.arguments();
     int testIdx = args.indexOf(QStringLiteral("--test-sessions"));
