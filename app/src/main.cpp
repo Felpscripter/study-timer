@@ -1789,6 +1789,12 @@ protected:
         {
             qreal penW = 6 * s;
             QRectF ring = L.ring.adjusted(penW, penW, -penW, -penW);
+            // solid clock face: watermark stays outside the ring,
+            // never crossing into the time/status area
+            g.setPen(Qt::NoPen);
+            g.setBrush(pal.bg);
+            g.drawEllipse(L.ring.adjusted(penW / 2, penW / 2,
+                                          -penW / 2, -penW / 2));
             g.setPen(QPen(pal.track, penW));
             g.setBrush(Qt::NoBrush);
             g.drawEllipse(ring);

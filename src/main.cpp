@@ -3601,6 +3601,12 @@ static void Paint(HWND hwnd) {
             float penW = 6 * s;
             RectF ring = L.ring;
             ring.Inflate(-penW, -penW);
+            // solid clock face: watermark stays outside the ring,
+            // never crossing into the time/status area
+            RectF disc = L.ring;
+            disc.Inflate(-penW / 2, -penW / 2);
+            SolidBrush discBrush(pal.bg);
+            g.FillEllipse(&discBrush, disc);
             Pen trackPen(pal.track, penW);
             g.DrawEllipse(&trackPen, ring);
             float sweep;
