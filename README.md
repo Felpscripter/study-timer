@@ -4,11 +4,11 @@ A project I developed to time my study sessions. Available for Windows and Linux
 
 ## Features
 
-- Stopwatch with laps
+- Stopwatch with markers
 - Countdown timer with a duration set by the user
 - Pomodoro mode with focus and break cycles
 - Study sessions by subject (or Free mode, which counts nothing): the selected session accumulates time from all modes, with totals per day, a last-7-days chart and CSV export
-- Alarm sound when the countdown ends
+- Alarm sound when the countdown ends, with four built-in melodies or your own audio file (wav, mp3, ogg, m4a or flac) under **Sound**
 - Light and dark themes
 - English and Portuguese interface, following the system language
 - Fullscreen mode

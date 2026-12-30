@@ -1,4 +1,4 @@
-// Study Timer - cross-platform (Qt 6 Widgets), version 1.8.0
+// Study Timer - cross-platform (Qt 6 Widgets), version 1.8.1
 // Stopwatch + countdown timer + Pomodoro by Luiz Felipe Ribeiro (@Felpscripter).
 // Minimalist monochrome design, light/dark themes, English/Portuguese.
 // State is saved on disk so closing the app never loses time, laps or theme.
@@ -10,18 +10,22 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QAudioDevice>
+#include <QAudioOutput>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeyEvent>
 #include <QLocale>
+#include <QMediaDevices>
+#include <QMediaPlayer>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QSaveFile>
 #include <QScreen>
-#include <QSoundEffect>
 #include <QStandardPaths>
 #include <QPalette>
 #include <QStyleHints>
@@ -76,33 +80,58 @@ static Palette GetPalette(bool dark) {
     return p;
 }
 
-// Original alarm melody, synthesized in code (sine harmonics + bell
+// Original alarm melodies, synthesized in code (sine harmonics + bell
 // envelope). No audio files, no third-party sounds: 100% original.
-static QByteArray BuildAlarmWav() {
+// soundId: 0 Classic, 1 Dawn, 2 Playful, 3 Calm (4 = custom file).
+static QByteArray BuildAlarmWav(int soundId) {
     struct Note { double freq; double seconds; };
-    const Note notes[] = {
+    struct Melody {
+        const Note* notes; int count;
+        double gap, decay, amp, harm2, harm3, tail;
+    };
+    static const Note classic[] = {
         {659.25, 0.16}, {783.99, 0.16}, {987.77, 0.34}, {880.00, 0.16},
         {783.99, 0.16}, {659.25, 0.46}, {587.33, 0.16}, {659.25, 0.72},
     };
+    static const Note dawn[] = { // softer, slower decay
+        {523.25, 0.18}, {659.25, 0.18}, {783.99, 0.18}, {1046.50, 0.50},
+        {783.99, 0.18}, {659.25, 0.18}, {1046.50, 0.65},
+    };
+    static const Note playful[] = { // marimba-like, sharper decay
+        {440.00, 0.12}, {523.25, 0.12}, {659.25, 0.12}, {880.00, 0.20},
+        {783.99, 0.12}, {659.25, 0.12}, {587.33, 0.12}, {659.25, 0.38},
+    };
+    static const Note calm[] = { // soft and slow
+        {329.63, 0.40}, {493.88, 0.40}, {659.25, 0.60}, {587.33, 0.40},
+        {493.88, 0.85},
+    };
+    static const Melody melodies[4] = {
+        {classic, 8, 0.045, 3.2, 0.52, 0.45, 0.18, 0.6},
+        {dawn,    7, 0.060, 2.0, 0.48, 0.30, 0.08, 0.6},
+        {playful, 8, 0.030, 5.5, 0.55, 0.35, 0.10, 0.5},
+        {calm,    5, 0.070, 1.6, 0.46, 0.22, 0.05, 0.7},
+    };
+    const Melody& mel = melodies[std::clamp(soundId, 0, 3)];
     const int sampleRate = 44100;
-    const double gap = 0.045;
     std::vector<qint16> samples;
-    for (const Note& note : notes) {
+    for (int n = 0; n < mel.count; ++n) {
+        const Note& note = mel.notes[n];
         int count = int(note.seconds * sampleRate);
         for (int i = 0; i < count; ++i) {
-            double t = double(i) / sampleRate;
-            double attack = std::min(1.0, t / 0.008);
-            double envelope = attack * std::exp(-3.2 * t / note.seconds);
-            double wave = std::sin(2 * M_PI * note.freq * t)
-                        + 0.45 * std::sin(4 * M_PI * note.freq * t)
-                        + 0.18 * std::sin(6 * M_PI * note.freq * t);
-            double value = 0.52 * envelope * wave / 1.63;
+            double tt = double(i) / sampleRate;
+            double attack = std::min(1.0, tt / 0.008);
+            double envelope = attack * std::exp(-mel.decay * tt / note.seconds);
+            double wave = std::sin(2 * M_PI * note.freq * tt)
+                        + mel.harm2 * std::sin(4 * M_PI * note.freq * tt)
+                        + mel.harm3 * std::sin(6 * M_PI * note.freq * tt);
+            double value = mel.amp * envelope * wave /
+                           (1.0 + mel.harm2 + mel.harm3);
             samples.push_back(qint16(value * 32767));
         }
-        samples.insert(samples.end(), int(gap * sampleRate), 0);
+        samples.insert(samples.end(), int(mel.gap * sampleRate), 0);
     }
     // short pause baked in, so looping repeats with breathing room
-    samples.insert(samples.end(), int(0.6 * sampleRate), 0);
+    samples.insert(samples.end(), int(mel.tail * sampleRate), 0);
 
     QByteArray wav;
     auto put32 = [&](quint32 v) { wav.append(reinterpret_cast<const char*>(&v), 4); };
@@ -119,10 +148,15 @@ enum BtnId {
     BTN_NONE = 0, BTN_THEME, BTN_PIN, BTN_MAX, BTN_LAP, BTN_MAIN,
     BTN_RESTART, BTN_RESET, BTN_EXPORT, BTN_COPY, BTN_CLEAR_LAPS,
     BTN_GITHUB, BTN_MODE_SW, BTN_MODE_TIMER, BTN_ALARM_TOGGLE,
-    BTN_TEST_SOUND, BTN_FIELD_H, BTN_FIELD_M, BTN_FIELD_S,
+    BTN_SOUND, BTN_FIELD_H, BTN_FIELD_M, BTN_FIELD_S,
     BTN_HELP, BTN_HELP_CLOSE, BTN_LANG, BTN_CLOSE, BTN_MIN,
     BTN_MODE_POMO, BTN_SKIP, BTN_POMO_FIELD_FOCUS, BTN_POMO_FIELD_BREAK,
-    BTN_POMO_INFO, BTN_POMO_INFO_CLOSE, BTN_SESSION_PILL, BTN_RANKING
+    BTN_POMO_INFO, BTN_POMO_INFO_CLOSE, BTN_SESSION_PILL, BTN_RANKING,
+    BTN_SOUND_CLOSE, BTN_SOUND_CHOOSE,
+    BTN_SOUND_ROW0, BTN_SOUND_ROW1, BTN_SOUND_ROW2, BTN_SOUND_ROW3,
+    BTN_SOUND_ROW4,
+    BTN_SOUND_PLAY0, BTN_SOUND_PLAY1, BTN_SOUND_PLAY2, BTN_SOUND_PLAY3,
+    BTN_SOUND_PLAY4
 };
 enum AppMode { MODE_STOPWATCH = 0, MODE_TIMER = 1, MODE_POMODORO = 2 };
 enum PomoPhase { PHASE_FOCUS = 0, PHASE_BREAK = 1, PHASE_LONG_BREAK = 2 };
@@ -142,8 +176,10 @@ struct Layout {
     QRectF themeBtn, pinBtn, minBtn, maxBtn, closeBtn, helpBtn, langBtn, githubLink;
     QRectF modeSeg, modeSwBtn, modeTimerBtn, modePomoBtn, ring;
     QRectF lapBtn, mainBtn, restartBtn, skipBtn;
-    QRectF resetLink, copyLink, exportLink;
-    QRectF lapsCard, clearLapsBtn, fieldRect[3], pomoFieldRect[2];
+    QRectF chipA, chipB; // secondary chips (2 per mode)
+    QRectF lapsCard, clearLapsBtn, copyLapsBtn, fieldRect[3], pomoFieldRect[2];
+    QRectF soundCard, soundCloseBtn, soundAlarmRow, soundChooseBtn;
+    QRectF soundRow[5], soundPlay[5], soundNoteRect;
     QRectF pomoInfoLink, pomoInfoCard, pomoInfoCloseBtn;
     QRectF helpCard, helpCloseBtn;
 };
@@ -193,6 +229,9 @@ public:
             m_sessions = {math, bio};
             m_activeSession = 0;
             m_sessUi = SESS_NONE;
+            m_alarmOn = true; m_alarmSound = 0;
+            m_alarmCustomFile.clear(); m_alarmCustomName.clear();
+            m_soundOpen = false; m_soundNote.clear();
         } else if (m_sessionAsk) {
             m_sessUi = SESS_STARTUP; // ask on every launch (unless disabled)
             m_modalSel = m_activeSession;
@@ -243,7 +282,7 @@ public:
         m_alarmLimit = new QTimer(this);
         m_alarmLimit->setSingleShot(true);
         connect(m_alarmLimit, &QTimer::timeout, this, [this] {
-            if (m_sound) m_sound->stop();  // sound stops after 5 min
+            stopAlarmSound();  // looping alarm stops after 5 min
         });
 
         if (m_timerExpiredWhileClosed && !demo)
@@ -305,6 +344,9 @@ public:
     }
     void setDemoPt() { m_pt = true; update(); }
     void setDemoHelp() { m_helpOpen = true; update(); }
+    void setDemoSound() {
+        m_mode = MODE_TIMER; m_soundOpen = true; update();
+    }
     void setDemoRanking() {
         // 3 ranked sessions + a seeded week for the chart screenshot.
         auto day = [](int ago) {
@@ -617,23 +659,29 @@ protected:
             L.skipBtn = QRectF();
         }
 
+        // two secondary chips, centered: stopwatch Reset/Export,
+        // timer+pomodoro Alarm/Sound (copy time lives in the laps
+        // panel as an icon and on Ctrl+C)
         qreal linksY = btnsY + bh + 8 * s, linkH = 28 * s, linkGap = 8 * s;
-        qreal linkW[3];
-        if (m_mode == MODE_STOPWATCH) { linkW[0] = 86; linkW[1] = 114; linkW[2] = 120; }
-        else { linkW[0] = 138; linkW[1] = 106; linkW[2] = 114; }
-        qreal linksTotal = (linkW[0] + linkW[1] + linkW[2]) * s + linkGap * 2;
+        qreal linkW[2];
+        if (m_mode == MODE_STOPWATCH) { linkW[0] = 92; linkW[1] = 128; }
+        else { linkW[0] = 112; linkW[1] = 96; }
+        qreal linksTotal = (linkW[0] + linkW[1]) * s + linkGap;
         qreal lx = (w - linksTotal) / 2;
-        L.resetLink = QRectF(lx, linksY, linkW[0] * s, linkH);
-        L.copyLink = QRectF(L.resetLink.right() + linkGap, linksY, linkW[1] * s, linkH);
-        L.exportLink = QRectF(L.copyLink.right() + linkGap, linksY, linkW[2] * s, linkH);
+        L.chipA = QRectF(lx, linksY, linkW[0] * s, linkH);
+        L.chipB = QRectF(L.chipA.right() + linkGap, linksY, linkW[1] * s, linkH);
 
         qreal cardTop = linksY + linkH + 10 * s;
         qreal cardBottom = h - 48 * s;
         qreal cardW = std::min(w - L.pad * 2, 612 * s);
         L.lapsCard = QRectF((w - cardW) / 2, cardTop, cardW,
                             std::max(cardBottom - cardTop, 60 * s));
-        L.clearLapsBtn = QRectF(L.lapsCard.right() - 76 * s, cardTop + 8 * s,
-                                64 * s, 24 * s);
+        // laps header icons, stacked at the right edge: clear (trash)
+        // on top, copy-time below it, both icon-only
+        L.clearLapsBtn = QRectF(L.lapsCard.right() - 44 * s, cardTop + 6 * s,
+                                28 * s, 28 * s);
+        L.copyLapsBtn = QRectF(L.lapsCard.right() - 44 * s, cardTop + 36 * s,
+                               28 * s, 28 * s);
         L.githubLink = QRectF(w - L.pad - 112 * s, h - 34 * s, 112 * s, 24 * s);
 
         qreal fieldW = 76 * s, fieldH = 54 * s, colonW = 18 * s;
@@ -659,6 +707,34 @@ protected:
         L.helpCard = QRectF((w - helpW) / 2, (h - helpH) / 2, helpW, helpH);
         L.helpCloseBtn = QRectF(L.helpCard.right() - 44 * s, L.helpCard.y() + 10 * s,
                                 34 * s, 30 * s);
+
+        // sound modal: compact, scale-capped like the session modal
+        {
+            qreal cs = std::min(s, qreal(1.15));
+            qreal noteH = soundNoteVisible() ? 30 * cs : 0;
+            qreal cardW = std::min(392 * cs, w - 32 * cs);
+            qreal cardH = std::min(428 * cs + noteH, h - 32 * cs);
+            L.soundCard = QRectF((w - cardW) / 2, (h - cardH) / 2,
+                                 cardW, cardH);
+            L.soundCloseBtn = QRectF(L.soundCard.right() - 46 * cs,
+                                     L.soundCard.y() + 10 * cs,
+                                     34 * cs, 30 * cs);
+            qreal rx = L.soundCard.x() + 16 * cs;
+            qreal rw = cardW - 32 * cs;
+            L.soundAlarmRow = QRectF(rx, L.soundCard.y() + 54 * cs,
+                                     rw, 44 * cs);
+            qreal ry = L.soundCard.y() + 110 * cs;
+            for (int i = 0; i < 5; ++i) {
+                qreal rh = (i == 4 ? 60 : 44) * cs;
+                L.soundRow[i] = QRectF(rx, ry, rw, rh);
+                L.soundPlay[i] = QRectF(rx + rw - 48 * cs,
+                                        ry + (rh - 36 * cs) / 2,
+                                        36 * cs, 36 * cs);
+                ry += rh + 4 * cs;
+            }
+            L.soundNoteRect = QRectF(rx + 4 * cs, ry, rw - 8 * cs, noteH);
+            L.soundChooseBtn = QRectF(rx, ry + noteH + 2 * cs, rw, 38 * cs);
+        }
         return L;
     }
 
@@ -669,6 +745,16 @@ protected:
             if (in(L.closeBtn)) return BTN_CLOSE;
             if (in(L.maxBtn)) return BTN_MAX;
             if (in(L.minBtn)) return BTN_MIN;
+            return BTN_NONE;
+        }
+        if (m_soundOpen) {
+            if (in(L.soundCloseBtn)) return BTN_SOUND_CLOSE;
+            if (in(L.soundAlarmRow)) return BTN_ALARM_TOGGLE;
+            for (int i = 0; i < 5; ++i)
+                if (in(L.soundPlay[i])) return BTN_SOUND_PLAY0 + i;
+            for (int i = 0; i < 5; ++i)
+                if (in(L.soundRow[i])) return BTN_SOUND_ROW0 + i;
+            if (in(L.soundChooseBtn)) return BTN_SOUND_CHOOSE;
             return BTN_NONE;
         }
         if (m_helpOpen) {
@@ -699,21 +785,19 @@ protected:
             if (in(L.skipBtn)) return BTN_SKIP;
             for (int i = 0; i < 2; ++i)
                 if (in(L.pomoFieldRect[i])) return BTN_POMO_FIELD_FOCUS + i;
-            if (in(L.resetLink)) return BTN_ALARM_TOGGLE;
-            if (in(L.copyLink)) return BTN_TEST_SOUND;
-            if (in(L.exportLink)) return BTN_COPY;
+            if (in(L.chipA)) return BTN_ALARM_TOGGLE;
+            if (in(L.chipB)) return BTN_SOUND;
             if (in(L.pomoInfoLink)) return BTN_POMO_INFO;
         } else if (m_mode == MODE_TIMER) {
             for (int i = 0; i < 3; ++i)
                 if (in(L.fieldRect[i])) return BTN_FIELD_H + i;
-            if (in(L.resetLink)) return BTN_ALARM_TOGGLE;
-            if (in(L.copyLink)) return BTN_TEST_SOUND;
-            if (in(L.exportLink)) return BTN_COPY;
+            if (in(L.chipA)) return BTN_ALARM_TOGGLE;
+            if (in(L.chipB)) return BTN_SOUND;
         } else {
-            if (in(L.resetLink)) return BTN_RESET;
-            if (in(L.copyLink)) return BTN_COPY;
-            if (in(L.exportLink)) return BTN_EXPORT;
+            if (in(L.chipA)) return BTN_RESET;
+            if (in(L.chipB)) return BTN_EXPORT;
             if (!m_laps.empty() && in(L.clearLapsBtn)) return BTN_CLEAR_LAPS;
+            if (in(L.copyLapsBtn)) return BTN_COPY;
         }
         if (in(L.githubLink)) return BTN_GITHUB;
         return BTN_NONE;
@@ -731,10 +815,10 @@ protected:
                            timerRemainingMs() != m_timerDurationMs;
                 return elapsedMs() > 0 || !m_laps.empty();
             case BTN_EXPORT: return !m_laps.empty();
-            case BTN_COPY:
-                if (m_mode == MODE_POMODORO) return pomoRemainingMs() > 0;
-                return m_mode == MODE_TIMER ? timerRemainingMs() > 0
-                                            : elapsedMs() > 0;
+            case BTN_COPY: // laps-panel icon: copies the current time
+                return elapsedMs() > 0;
+            case BTN_SOUND_PLAY4: // custom preview needs a chosen file
+                return customAvailable();
             case BTN_FIELD_H: case BTN_FIELD_M: case BTN_FIELD_S:
                 return !m_timerRunning && !m_alarmRinging;
             case BTN_POMO_FIELD_FOCUS: case BTN_POMO_FIELD_BREAK:
@@ -870,13 +954,88 @@ protected:
             g.drawPixmap(clip.topLeft(), m_bgCache, clip);
         (void)pal;
     }
+
+    // bell outline centered at c (icon box ~15*s)
+    static void drawBellIcon(QPainter& g, const QPointF& c, qreal s,
+                             const QColor& fg) {
+        g.save(); g.translate(c); g.scale(s, s);
+        g.setPen(QPen(fg, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        g.setBrush(Qt::NoBrush);
+        QPainterPath bell;
+        bell.moveTo(-5, 4);
+        bell.cubicTo(-5, -1, -4, -6, 0, -6);
+        bell.cubicTo(4, -6, 5, -1, 5, 4);
+        bell.lineTo(-5, 4);
+        g.drawPath(bell);
+        g.drawArc(QRectF(-2, 4, 4, 4), 180 * 16, 180 * 16);
+        g.restore();
+    }
+    static void drawSpeakerIcon(QPainter& g, const QPointF& c, qreal s,
+                                const QColor& fg) {
+        g.save(); g.translate(c); g.scale(s, s);
+        g.setPen(QPen(fg, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        g.setBrush(Qt::NoBrush);
+        QPolygonF sp;
+        sp << QPointF(-6, -2) << QPointF(-2.5, -2) << QPointF(2, -6)
+           << QPointF(2, 6) << QPointF(-2.5, 2) << QPointF(-6, 2);
+        g.drawPolygon(sp);
+        g.drawArc(QRectF(1, -4.5, 7, 9), -55 * 16, 110 * 16);
+        g.restore();
+    }
+    // alarm state: green circled check when on, red circled x when off
+    static void drawStateIcon(QPainter& g, const QPointF& c, qreal s,
+                              bool on, const Palette& pal) {
+        QColor fg = on ? pal.green : pal.red;
+        g.setPen(QPen(fg, 1.5 * s, Qt::SolidLine, Qt::RoundCap,
+                      Qt::RoundJoin));
+        g.setBrush(Qt::NoBrush);
+        g.drawEllipse(c, 7 * s, 7 * s);
+        if (on) {
+            g.drawLine(c + QPointF(-3.2, 0.2) * s, c + QPointF(-1, 2.6) * s);
+            g.drawLine(c + QPointF(-1, 2.6) * s, c + QPointF(3.4, -2.8) * s);
+        } else {
+            g.drawLine(c + QPointF(-2.6, -2.6) * s, c + QPointF(2.6, 2.6) * s);
+            g.drawLine(c + QPointF(2.6, -2.6) * s, c + QPointF(-2.6, 2.6) * s);
+        }
+    }
+    static void drawCopyIcon(QPainter& g, const QPointF& c, qreal s,
+                             const QColor& fg) {
+        g.save(); g.translate(c); g.scale(s, s);
+        g.setPen(QPen(fg, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        g.setBrush(Qt::NoBrush);
+        g.drawRoundedRect(QRectF(-6, -3, 9, 9), 1.5, 1.5);
+        g.drawLine(QPointF(-3, -3), QPointF(-3, -6));
+        g.drawLine(QPointF(-3, -6), QPointF(6, -6));
+        g.drawLine(QPointF(6, -6), QPointF(6, 3));
+        g.drawLine(QPointF(6, 3), QPointF(3, 3));
+        g.restore();
+    }
+    static void drawTrashIcon(QPainter& g, const QPointF& c, qreal s,
+                              const QColor& fg) {
+        g.save(); g.translate(c); g.scale(s, s);
+        g.setPen(QPen(fg, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        g.setBrush(Qt::NoBrush);
+        g.drawLine(QPointF(-6, -4), QPointF(6, -4));       // lid
+        g.drawLine(QPointF(-2.5, -4), QPointF(-2.5, -6.5));
+        g.drawLine(QPointF(2.5, -4), QPointF(2.5, -6.5));
+        g.drawLine(QPointF(-2.5, -6.5), QPointF(2.5, -6.5));
+        QPainterPath bin;                                   // tapered bin
+        bin.moveTo(-4.5, -4);
+        bin.lineTo(-3.5, 6.5);
+        bin.lineTo(3.5, 6.5);
+        bin.lineTo(4.5, -4);
+        g.drawPath(bin);
+        g.drawLine(QPointF(-1.6, -0.5), QPointF(-1.3, 3.8));
+        g.drawLine(QPointF(1.6, -0.5), QPointF(1.3, 3.8));
+        g.restore();
+    }
     void paintEvent(QPaintEvent* e) override {
         // Fast path: mode transition animates two pre-rendered frames
         // with alpha blits only - no scene/text/watermark re-render.
         if (m_transFrom >= 0 && !m_transOld.isNull() &&
             !m_transNew.isNull() && m_transOld.size() == size() &&
             m_transNew.size() == size() && !m_helpOpen && !m_pomoInfoOpen &&
-            m_sessUi == SESS_NONE) {
+            !m_soundOpen && m_sessUi == SESS_NONE) {
             QPainter g(this);
             g.setRenderHint(QPainter::Antialiasing);
             g.setRenderHint(QPainter::TextAntialiasing);
@@ -1175,7 +1334,7 @@ protected:
                 QTime end = QTime::currentTime().addSecs(int(timerLeft / 1000));
                 sub = T("Ends at ", "Termina às ") + end.toString("HH:mm");
             } else if (m_mode == MODE_STOPWATCH && !m_laps.empty()) {
-                sub = T("Current lap  ", "Volta atual  ") +
+                sub = T("Current marker  ", "Marcador atual  ") +
                       FormatFull(elapsed - m_laps.back());
             }
             textIn(g, sub, fSmall, pal.secondary,
@@ -1278,7 +1437,7 @@ protected:
             drawButton(L.mainBtn, BTN_MAIN, mainLabel, true);
             drawButton(L.restartBtn, BTN_RESTART, T("Restart", "Reiniciar"), false);
         } else {
-            drawButton(L.lapBtn, BTN_LAP, T("Lap", "Volta"), false);
+            drawButton(L.lapBtn, BTN_LAP, T("Mark", "Marcar"), false);
             drawButton(L.mainBtn, BTN_MAIN,
                        m_running ? T("Pause", "Pausar")
                                  : (elapsed > 0 ? T("Resume", "Continuar")
@@ -1301,62 +1460,50 @@ protected:
             if (!enabled) border.setAlpha(120);
             strokeRound(g, r, r.height() / 2, border);
             qreal lw = textWidth(g, label, fSmall);
-            qreal groupW = 15 * s + 6 * s + lw;
+            // alarm chip: bell + label + green check / red x (no words)
+            qreal stateW = id == BTN_ALARM_TOGGLE ? 22 * s : 0;
+            qreal groupW = 15 * s + 6 * s + lw + stateW;
             qreal gx = r.x() + (r.width() - groupW) / 2;
             QPointF ic(gx + 7.5 * s, r.center().y());
-            g.setPen(QPen(fg, 1.4 * s, Qt::SolidLine, Qt::RoundCap,
-                          Qt::RoundJoin));
-            g.setBrush(Qt::NoBrush);
-            g.save();
-            g.translate(ic);
-            g.scale(s, s);
-            if (id == BTN_RESET) {  // circular arrow
-                g.drawArc(QRectF(-5.5, -5.5, 11, 11), 40 * 16, 290 * 16);
-                g.drawLine(QPointF(5.5, -4.5), QPointF(2.2, -5.2));
-                g.drawLine(QPointF(5.5, -4.5), QPointF(5.0, -1.2));
-            } else if (id == BTN_COPY) {  // two squares
-                g.drawRoundedRect(QRectF(-6, -3, 9, 9), 1.5, 1.5);
-                g.drawLine(QPointF(-3, -3), QPointF(-3, -6));
-                g.drawLine(QPointF(-3, -6), QPointF(6, -6));
-                g.drawLine(QPointF(6, -6), QPointF(6, 3));
-                g.drawLine(QPointF(6, 3), QPointF(3, 3));
-            } else if (id == BTN_EXPORT) {  // arrow down to tray
-                g.drawLine(QPointF(0, -6), QPointF(0, 3));
-                g.drawLine(QPointF(-3.5, 0), QPointF(0, 3.5));
-                g.drawLine(QPointF(3.5, 0), QPointF(0, 3.5));
-                g.drawLine(QPointF(-6, 3), QPointF(-6, 6));
-                g.drawLine(QPointF(-6, 6), QPointF(6, 6));
-                g.drawLine(QPointF(6, 6), QPointF(6, 3));
-            } else if (id == BTN_ALARM_TOGGLE) {  // bell
-                QPainterPath bell;
-                bell.moveTo(-5, 4);
-                bell.cubicTo(-5, -1, -4, -6, 0, -6);
-                bell.cubicTo(4, -6, 5, -1, 5, 4);
-                bell.lineTo(-5, 4);
-                g.drawPath(bell);
-                g.drawArc(QRectF(-2, 4, 4, 4), 180 * 16, 180 * 16);
-            } else {  // speaker (test sound)
-                QPolygonF sp;
-                sp << QPointF(-6, -2) << QPointF(-2.5, -2) << QPointF(2, -6)
-                   << QPointF(2, 6) << QPointF(-2.5, 2) << QPointF(-6, 2);
-                g.drawPolygon(sp);
-                g.drawArc(QRectF(1, -4.5, 7, 9), -55 * 16, 110 * 16);
+            if (id == BTN_ALARM_TOGGLE) {
+                drawBellIcon(g, ic, s, fg);
+            } else if (id == BTN_SOUND) {
+                drawSpeakerIcon(g, ic, s, fg);
+            } else {
+                g.setPen(QPen(fg, 1.4 * s, Qt::SolidLine, Qt::RoundCap,
+                              Qt::RoundJoin));
+                g.setBrush(Qt::NoBrush);
+                g.save();
+                g.translate(ic);
+                g.scale(s, s);
+                if (id == BTN_RESET) {  // circular arrow
+                    g.drawArc(QRectF(-5.5, -5.5, 11, 11), 40 * 16, 290 * 16);
+                    g.drawLine(QPointF(5.5, -4.5), QPointF(2.2, -5.2));
+                    g.drawLine(QPointF(5.5, -4.5), QPointF(5.0, -1.2));
+                } else {  // export: arrow down to tray
+                    g.drawLine(QPointF(0, -6), QPointF(0, 3));
+                    g.drawLine(QPointF(-3.5, 0), QPointF(0, 3.5));
+                    g.drawLine(QPointF(3.5, 0), QPointF(0, 3.5));
+                    g.drawLine(QPointF(-6, 3), QPointF(-6, 6));
+                    g.drawLine(QPointF(-6, 6), QPointF(6, 6));
+                    g.drawLine(QPointF(6, 6), QPointF(6, 3));
+                }
+                g.restore();
             }
-            g.restore();
             textIn(g, label, fSmall, fg,
                    QRectF(gx + 21 * s, r.y(), lw + 4, r.height()),
                    Qt::AlignLeft);
+            if (id == BTN_ALARM_TOGGLE)
+                drawStateIcon(g, QPointF(gx + 21 * s + lw + 13 * s,
+                                         r.center().y()),
+                              s, m_alarmOn, pal);
         };
         if (m_mode == MODE_TIMER || m_mode == MODE_POMODORO) {
-            drawLink(L.resetLink, BTN_ALARM_TOGGLE,
-                     m_alarmOn ? T("Alarm: on", "Alarme: ligado")
-                               : T("Alarm: off", "Alarme: desligado"));
-            drawLink(L.copyLink, BTN_TEST_SOUND, T("Test sound", "Testar som"));
-            drawLink(L.exportLink, BTN_COPY, T("Copy time", "Copiar tempo"));
+            drawLink(L.chipA, BTN_ALARM_TOGGLE, T("Alarm", "Alarme"));
+            drawLink(L.chipB, BTN_SOUND, T("Sound", "Som"));
         } else {
-            drawLink(L.resetLink, BTN_RESET, T("Reset", "Zerar"));
-            drawLink(L.copyLink, BTN_COPY, T("Copy time", "Copiar tempo"));
-            drawLink(L.exportLink, BTN_EXPORT, T("Export CSV", "Exportar CSV"));
+            drawLink(L.chipA, BTN_RESET, T("Reset", "Zerar"));
+            drawLink(L.chipB, BTN_EXPORT, T("Export CSV", "Exportar CSV"));
         }
 
         // bottom card
@@ -1428,20 +1575,39 @@ protected:
         } else {
             fillRound(g, L.lapsCard, 12 * s, pal.surface);
             strokeRound(g, L.lapsCard, 12 * s, pal.border);
-            qreal headerH = 40 * s;
-            textIn(g, T("LAPS", "VOLTAS"), fSmallSemi, pal.secondary,
-                   QRectF(L.lapsCard.x() + 16 * s, L.lapsCard.y(), 90 * s, headerH),
+            qreal headerH = 68 * s; // room for clear+copy icons, stacked
+            QString markersTitle = T("MARKERS", "MARCADORES");
+            qreal markersTitleW = textWidth(g, markersTitle, fSmallSemi);
+            textIn(g, markersTitle, fSmallSemi, pal.secondary,
+                   QRectF(L.lapsCard.x() + 16 * s, L.lapsCard.y(),
+                          markersTitleW + 4, headerH),
                    Qt::AlignLeft);
             if (!m_laps.empty()) {
-                QRectF pill(L.lapsCard.x() + 76 * s, L.lapsCard.y() + 10 * s,
+                QRectF pill(L.lapsCard.x() + 26 * s + markersTitleW,
+                            L.lapsCard.y() + (headerH - 20 * s) / 2,
                             30 * s, 20 * s);
                 fillRound(g, pill, 10 * s, pal.hoverBg);
                 strokeRound(g, pill, 10 * s, pal.border);
                 textIn(g, QString::number(m_laps.size()), fSmallSemi,
                        pal.secondary, pill);
-                textIn(g, T("Clear", "Limpar"), fSmall,
-                       m_hover == BTN_CLEAR_LAPS ? pal.text : pal.secondary,
-                       L.clearLapsBtn, Qt::AlignRight);
+                bool clearHov = m_hover == BTN_CLEAR_LAPS;
+                if (clearHov) {
+                    QColor bg = pal.red; bg.setAlpha(36);
+                    fillRound(g, L.clearLapsBtn, 8 * s, bg);
+                }
+                QColor clearFg = pal.red;
+                if (!clearHov) clearFg.setAlpha(165); // light red
+                drawTrashIcon(g, L.clearLapsBtn.center(), s, clearFg);
+            }
+            { // copy current time, icon only, below the clear icon
+                bool enabled = buttonEnabled(BTN_COPY);
+                bool hov = m_hover == BTN_COPY && enabled;
+                if (hov) fillRound(g, L.copyLapsBtn, 8 * s, pal.hoverBg);
+                QColor fg = !enabled ? QColor(pal.tertiary.red(),
+                                              pal.tertiary.green(),
+                                              pal.tertiary.blue(), 90)
+                                     : (hov ? pal.text : pal.secondary);
+                drawCopyIcon(g, L.copyLapsBtn.center(), s, fg);
             }
             g.setPen(QPen(pal.border, 1));
             qreal rowsTop = L.lapsCard.y() + headerH;
@@ -1449,7 +1615,8 @@ protected:
                        QPointF(L.lapsCard.right() - 1, rowsTop));
             qreal rowsH = L.lapsCard.height() - headerH, rowH = 38 * s;
             if (m_laps.empty()) {
-                textIn(g, T("No laps recorded yet.", "Nenhuma volta registrada ainda."),
+                textIn(g, T("No markers recorded yet.",
+                       "Nenhum marcador registrado ainda."),
                        fRow, pal.tertiary,
                        QRectF(L.lapsCard.x(), rowsTop, L.lapsCard.width(), rowsH));
             } else {
@@ -1526,6 +1693,7 @@ protected:
         if (m_pomoInfoOpen) paintPomoInfo(g, L, pal, s, fRow);
         if (m_sessUi != SESS_NONE)
             paintSessionUi(g, L, pal, s, fBtn, fSmall, fSmallSemi, fRow, fRowSemi);
+        if (m_soundOpen) paintSoundModal(g, L, pal, s, fSmall, fRow, fRowSemi);
         if (m_alarmRinging && m_flashPhase) {
             g.setPen(QPen(pal.red, 3));
             g.setBrush(Qt::NoBrush);
@@ -1554,7 +1722,7 @@ protected:
         std::vector<Section> sections = {
             {T("STOPWATCH", "CRONÔMETRO"), {
                 {T("Space", "Espaço"), T("Start / pause", "Iniciar / pausar")},
-                {"L", T("Record lap", "Marcar volta")},
+                {"L", T("Add a marker", "Adicionar marcador")},
                 {"R", T("Restart", "Reiniciar")},
                 {"Delete", T("Reset", "Zerar")},
                 {"Ctrl + C", T("Copy the time", "Copiar o tempo")},
@@ -1569,6 +1737,9 @@ protected:
                  T("Adjust the selected field", "Ajustar o campo selecionado")},
                 {"R", T("Restart the countdown", "Reiniciar a contagem")},
                 {"Delete", T("Reset", "Zerar")},
+                {T("Alarm / Sound", "Alarme / Som"),
+                 T("Toggle alarm, pick its sound",
+                   "Ligar o alarme, escolher o som")},
             }},
             {QStringLiteral("POMODORO"), {
                 {T("Space / Enter", "Espaço / Enter"),
@@ -1682,6 +1853,152 @@ protected:
                  "não regra."));
     }
 
+
+    QString soundName(int id) const {
+        switch (id) {
+            case 1: return T("Dawn", "Amanhecer");
+            case 2: return T("Playful", "Divertido");
+            case 3: return T("Calm", "Calmo");
+            case 4: return T("Custom sound", "Som personalizado");
+            default: return T("Classic", "Clássico");
+        }
+    }
+    bool customAvailable() const {
+        if (m_alarmCustomFile.isEmpty()) return false;
+        QFileInfo fi(stateDir() + "/" + m_alarmCustomFile);
+        return fi.exists() && fi.size() > 0;
+    }
+    bool soundNoteVisible() const {
+        return !m_soundNote.isEmpty() ||
+               (m_alarmSound == 4 && !m_alarmCustomFile.isEmpty() &&
+                !customAvailable());
+    }
+    QString soundNoteText() const {
+        if (!m_soundNote.isEmpty()) return m_soundNote;
+        return T("Custom file not found — using Classic.",
+                 "Arquivo personalizado não encontrado — usando o Clássico.");
+    }
+    void paintSoundModal(QPainter& g, const Layout& L, const Palette& pal,
+                         qreal s, const QFont& fSmall, const QFont& fRow,
+                         const QFont& fRowSemi) {
+        qreal cs = std::min(s, qreal(1.15)); // matches computeLayout
+        (void)fSmall; (void)fRow;
+        g.fillRect(rect(), QColor(0, 0, 0, 165));
+        fillRound(g, L.soundCard, 16 * cs, pal.surface);
+        strokeRound(g, L.soundCard, 16 * cs, pal.border);
+        qreal hx = L.soundCard.x() + 20 * cs;
+        textIn(g, T("Sound", "Som"), titleFont(17 * cs), pal.text,
+               QRectF(hx, L.soundCard.y() + 12 * cs, 200 * cs, 32 * cs),
+               Qt::AlignLeft);
+        if (m_hover == BTN_SOUND_CLOSE)
+            fillRound(g, L.soundCloseBtn, 7 * cs, pal.hoverBg);
+        {
+            QPointF c = L.soundCloseBtn.center();
+            g.setPen(QPen(pal.secondary, 1.6 * cs, Qt::SolidLine,
+                          Qt::RoundCap));
+            g.drawLine(c + QPointF(-5, -5) * cs, c + QPointF(5, 5) * cs);
+            g.drawLine(c + QPointF(5, -5) * cs, c + QPointF(-5, 5) * cs);
+        }
+        // alarm on/off row: bell + label + green check / red x
+        {
+            QRectF r = L.soundAlarmRow;
+            if (m_hover == BTN_ALARM_TOGGLE)
+                fillRound(g, r, 10 * cs, pal.hoverBg);
+            drawBellIcon(g, QPointF(r.x() + 20 * cs, r.center().y()), cs,
+                         pal.secondary);
+            textIn(g, T("Alarm", "Alarme"), font(13.5 * cs, true), pal.text,
+                   QRectF(r.x() + 40 * cs, r.y(), r.width() - 90 * cs,
+                          r.height()),
+                   Qt::AlignLeft);
+            drawStateIcon(g, QPointF(r.right() - 24 * cs, r.center().y()),
+                          cs, m_alarmOn, pal);
+            g.setPen(QPen(pal.border, 1));
+            g.drawLine(QPointF(r.x() + 4 * cs, r.bottom() + 6 * cs),
+                       QPointF(r.right() - 4 * cs, r.bottom() + 6 * cs));
+        }
+        for (int i = 0; i < 5; ++i) {
+            QRectF r = L.soundRow[i];
+            bool selected = m_alarmSound == i;
+            bool hov = m_hover == BTN_SOUND_ROW0 + i ||
+                       m_hover == BTN_SOUND_PLAY0 + i;
+            if (selected || hov) fillRound(g, r, 10 * cs, pal.hoverBg);
+            if (selected) strokeRound(g, r, 10 * cs, pal.border);
+            // radio: green check when selected, empty circle otherwise
+            QPointF rc(r.x() + 20 * cs, r.center().y());
+            if (selected) {
+                drawStateIcon(g, rc, cs, true, pal);
+            } else {
+                g.setPen(QPen(pal.tertiary, 1.4 * cs));
+                g.setBrush(Qt::NoBrush);
+                g.drawEllipse(rc, 7 * cs, 7 * cs);
+            }
+            qreal tx = r.x() + 40 * cs;
+            qreal tw = r.width() - 40 * cs - 56 * cs;
+            if (i < 4) {
+                textIn(g, soundName(i), fRowSemi, pal.text,
+                       QRectF(tx, r.y(), tw, r.height()), Qt::AlignLeft);
+            } else {
+                textIn(g, soundName(i), fRowSemi, pal.text,
+                       QRectF(tx, r.y() + 6 * cs, tw, 24 * cs),
+                       Qt::AlignLeft);
+                QString file = m_alarmCustomName.isEmpty()
+                                   ? m_alarmCustomFile : m_alarmCustomName;
+                if (file.isEmpty())
+                    file = T("No file chosen yet", "Nenhum arquivo escolhido");
+                QString elided = QFontMetricsF(font(11 * cs, false),
+                                               g.device())
+                                     .elidedText(file, Qt::ElideMiddle,
+                                                 int(tw));
+                textIn(g, elided, font(11 * cs, false), pal.tertiary,
+                       QRectF(tx, r.y() + 30 * cs, tw, 22 * cs),
+                       Qt::AlignLeft);
+            }
+            // play / test button
+            QRectF pr = L.soundPlay[i];
+            bool playEnabled = buttonEnabled(BTN_SOUND_PLAY0 + i);
+            bool playHov = m_hover == BTN_SOUND_PLAY0 + i && playEnabled;
+            fillRound(g, pr, pr.height() / 2,
+                      playHov ? pal.primaryBg : pal.surface);
+            strokeRound(g, pr, pr.height() / 2, pal.border);
+            QColor fg = !playEnabled ? QColor(pal.tertiary.red(),
+                                              pal.tertiary.green(),
+                                              pal.tertiary.blue(), 90)
+                                     : (playHov ? pal.primaryText
+                                                : pal.secondary);
+            QPointF pc = pr.center();
+            g.setPen(Qt::NoPen); g.setBrush(fg);
+            QPolygonF tri;
+            tri << pc + QPointF(-4, -6) * cs << pc + QPointF(-4, 6) * cs
+                << pc + QPointF(7, 0) * cs;
+            g.drawPolygon(tri);
+        }
+        if (soundNoteVisible()) {
+            g.setFont(font(11 * cs, false));
+            g.setPen(pal.red);
+            g.drawText(L.soundNoteRect,
+                       Qt::AlignLeft | Qt::AlignVCenter | Qt::TextWordWrap,
+                       soundNoteText());
+        }
+        // choose custom file chip
+        {
+            QRectF r = L.soundChooseBtn;
+            bool hov = m_hover == BTN_SOUND_CHOOSE;
+            fillRound(g, r, r.height() / 2, hov ? pal.hoverBg : pal.surface);
+            strokeRound(g, r, r.height() / 2, pal.border);
+            QString label = T("Choose file…", "Escolher arquivo…");
+            QFont f = font(12.5 * cs, true);
+            qreal lw = textWidth(g, label, f);
+            qreal gx = r.center().x() - (18 * cs + lw) / 2;
+            QPointF ic(gx + 7 * cs, r.center().y());
+            g.setPen(QPen(hov ? pal.text : pal.secondary, 1.5 * cs,
+                          Qt::SolidLine, Qt::RoundCap));
+            g.drawLine(ic + QPointF(-5 * cs, 0), ic + QPointF(5 * cs, 0));
+            g.drawLine(ic + QPointF(0, -5 * cs), ic + QPointF(0, 5 * cs));
+            textIn(g, label, f, hov ? pal.text : pal.secondary,
+                   QRectF(gx + 18 * cs, r.y(), lw + 4, r.height()),
+                   Qt::AlignLeft);
+        }
+    }
 
     // ----------------------------------------------------------- sessions --
     // Custom named sessions accumulate ALL study time (stopwatch +
@@ -2957,6 +3274,9 @@ protected:
         out += QString("timerRunning=%1\n").arg(m_timerRunning ? 1 : 0);
         out += QString("timerFinished=%1\n").arg(m_timerFinished ? 1 : 0);
         out += QString("alarmOn=%1\n").arg(m_alarmOn ? 1 : 0);
+        out += QString("alarmSound=%1\n").arg(m_alarmSound);
+        out += "alarmCustomFile=" + m_alarmCustomFile + "\n";
+        out += "alarmCustomName=" + sessEncode(m_alarmCustomName) + "\n";
         out += QString("pomoFocus=%1\n").arg(m_pomoFocusMin);
         out += QString("pomoBreak=%1\n").arg(m_pomoBreakMin);
         out += QString("pomoPhase=%1\n").arg(m_pomoPhase);
@@ -3025,6 +3345,12 @@ protected:
             else if (key == "timerRunning") timerWasRunning = val.toInt() != 0;
             else if (key == "timerFinished") m_timerFinished = val.toInt() != 0;
             else if (key == "alarmOn") m_alarmOn = val.toInt() != 0;
+            else if (key == "alarmSound")
+                m_alarmSound = std::clamp(val.toInt(), 0, 4);
+            else if (key == "alarmCustomFile")
+                m_alarmCustomFile = QFileInfo(val).fileName();
+            else if (key == "alarmCustomName")
+                m_alarmCustomName = sessDecode(val);
             else if (key == "sessionAsk") m_sessionAsk = val.toInt() != 0;
             else if (key == "sessionActive") activeName = sessDecode(val);
             else if (key == "session") {
@@ -3149,37 +3475,187 @@ protected:
     }
 
     // -------------------------------------------------------------- alarm --
-    void ensureSound() {
-        if (m_sound) return;
+    // Playback via QMediaPlayer for every sound (built-in wav and
+    // custom wav/mp3/ogg/m4a/flac alike). Repeats are counted on
+    // EndOfMedia: infinite loop (timer, 5 min cap), 2x (Pomodoro),
+    // 1x (preview/test). Missing/invalid custom file falls back to
+    // Classic with a gentle note in the sound modal.
+    void ensurePlayer() {
+        if (m_player) return;
+        m_player = new QMediaPlayer(this);
+        m_audioOut = new QAudioOutput(this);
+        m_audioOut->setVolume(0.9);
+        m_player->setAudioOutput(m_audioOut);
+        connect(m_player, &QMediaPlayer::mediaStatusChanged, this,
+                [this](QMediaPlayer::MediaStatus status) {
+                    if (status == QMediaPlayer::EndOfMedia)
+                        onPlaybackEnded();
+                    else if (status == QMediaPlayer::InvalidMedia)
+                        onPlaybackError();
+                });
+        connect(m_player, &QMediaPlayer::errorOccurred, this,
+                [this](QMediaPlayer::Error, const QString&) {
+                    onPlaybackError();
+                });
+    }
+    QString builtinSoundPath(int soundId) {
         QString cache = QStandardPaths::writableLocation(
             QStandardPaths::CacheLocation);
         QDir().mkpath(cache);
-        QString path = cache + "/alarm.wav";
-        QFile f(path);
-        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            f.write(BuildAlarmWav());
-            f.close();
+        QString path = cache + QString("/alarm-%1.wav").arg(soundId);
+        QByteArray wav = BuildAlarmWav(soundId);
+        QFileInfo fi(path);
+        if (!fi.exists() || fi.size() != wav.size()) {
+            QFile f(path);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                f.write(wav);
+                f.close();
+            }
         }
-        m_sound = new QSoundEffect(this);
-        m_sound->setSource(QUrl::fromLocalFile(path));
-        m_sound->setVolume(0.9);
+        return path;
     }
-    void startAlarmSound(bool loop) {
-        ensureSound();
-        if (m_sound->isPlaying()) return;
-        m_sound->setLoopCount(loop ? QSoundEffect::Infinite : 1);
-        m_sound->play();
+    // Play soundId (0..4) `times` times, or forever when loop is set.
+    // A missing custom file plays Classic instead and leaves a note.
+    void playSound(int soundId, int times, bool loop, bool preview) {
+        ensurePlayer();
+        m_player->stop();
+        m_playLoop = loop;
+        m_playLeft = loop ? 0 : std::max(1, times);
+        m_playPreview = preview;
+        m_playCustom = soundId == 4;
+        m_playFellBack = false;
+        m_playActive = true;
+        QString path;
+        if (soundId == 4 && customAvailable()) {
+            path = stateDir() + "/" + m_alarmCustomFile;
+        } else {
+            if (soundId == 4) { // missing: gentle note, Classic plays
+                m_soundNote = soundNoteTextForMissing();
+                m_playCustom = false;
+                m_playFellBack = true;
+            }
+            path = builtinSoundPath(std::clamp(soundId, 0, 3));
+        }
+        m_player->setSource(QUrl::fromLocalFile(path));
+        m_player->play();
         if (loop) m_alarmLimit->start(5 * 60 * 1000);
+        else m_alarmLimit->stop();
     }
-    void startAlarmSoundCount(int times) {
-        ensureSound();
-        m_sound->stop();
-        m_sound->setLoopCount(times);
-        m_sound->play();
+    QString soundNoteTextForMissing() const {
+        return T("Custom file not found — using Classic.",
+                 "Arquivo personalizado não encontrado — usando o Clássico.");
+    }
+    void onPlaybackEnded() {
+        if (!m_playActive) return;
+        if (m_playLoop) {
+            m_player->setPosition(0);
+            m_player->play();
+            return;
+        }
+        if (--m_playLeft > 0) {
+            m_player->setPosition(0);
+            m_player->play();
+            return;
+        }
+        m_playActive = false;
+        m_playPreview = false;
+    }
+    void onPlaybackError() {
+        if (!m_playActive) return;
+        if (!m_playCustom || m_playFellBack) {
+            m_playActive = false;
+            m_playPreview = false;
+            return;
+        }
+        // invalid custom file: same intent, Classic sound, gentle note
+        bool loop = m_playLoop, preview = m_playPreview;
+        int left = m_playLeft;
+        m_soundNote = T("That file could not be played — using Classic.",
+                        "Não foi possível tocar esse arquivo — usando o Clássico.");
+        playSound(0, left, loop, preview);
+        m_playFellBack = true; // playSound reset it; do not loop errors
+        if (m_soundOpen) update();
+    }
+    void startAlarmSound(bool loop) { // timer alarm (loop) / legacy test
+        playSound(m_alarmSound, 1, loop, false);
+    }
+    void startAlarmSoundCount(int times) { // Pomodoro phase change
+        playSound(m_alarmSound, times, false, false);
     }
     void stopAlarmSound() {
-        if (m_sound) m_sound->stop();
-        m_alarmLimit->stop();
+        if (m_player) m_player->stop();
+        m_playActive = false;
+        m_playPreview = false;
+        m_playLoop = false;
+        m_playLeft = 0;
+        if (m_alarmLimit) m_alarmLimit->stop();
+    }
+    void selectSound(int soundId, bool preview) {
+        if (soundId == 4 && !customAvailable()) {
+            if (m_alarmCustomFile.isEmpty()) { chooseCustomSound(); return; }
+            m_alarmSound = 4; // keep the choice; playback falls back
+            m_soundNote = soundNoteTextForMissing();
+            saveState();
+            if (preview) playSound(4, 1, false, true);
+            update();
+            return;
+        }
+        m_alarmSound = std::clamp(soundId, 0, 4);
+        m_soundNote.clear();
+        saveState();
+        if (preview) playSound(m_alarmSound, 1, false, true);
+        update();
+    }
+    void chooseCustomSound() {
+        QString filter = T("Audio files (*.wav *.mp3 *.ogg *.m4a *.flac);;"
+                           "All files (*)",
+                           "Arquivos de áudio (*.wav *.mp3 *.ogg *.m4a "
+                           "*.flac);;Todos os arquivos (*)");
+        QString src = QFileDialog::getOpenFileName(
+            this, T("Choose alarm sound", "Escolher som do alarme"),
+            QString(), filter);
+        if (src.isEmpty()) return;
+        QString ext = QFileInfo(src).suffix().toLower();
+        if (!QStringList({"wav", "mp3", "ogg", "m4a", "flac"})
+                 .contains(ext)) {
+            m_soundNote = T("Pick a wav, mp3, ogg, m4a or flac file.",
+                            "Escolha um arquivo wav, mp3, ogg, m4a ou flac.");
+            update();
+            return;
+        }
+        QString destName = "custom-alarm." + ext;
+        QString dest = stateDir() + "/" + destName;
+        stopAlarmSound(); // release the previous custom file first
+        bool copied = QFileInfo(src).absoluteFilePath() ==
+                          QFileInfo(dest).absoluteFilePath();
+        if (!copied) {
+            QFile::remove(dest);
+            copied = QFile::copy(src, dest);
+        }
+        if (!copied) {
+            m_soundNote = T("That file could not be copied — using Classic.",
+                            "Não foi possível copiar esse arquivo — usando "
+                            "o Clássico.");
+            update();
+            return;
+        }
+        // drop a previous custom file with a different extension
+        for (const char* e : {"wav", "mp3", "ogg", "m4a", "flac"}) {
+            QString other = stateDir() + "/custom-alarm." + e;
+            if (other != dest) QFile::remove(other);
+        }
+        m_alarmCustomFile = destName;
+        m_alarmCustomName = QFileInfo(src).fileName();
+        m_alarmSound = 4;
+        m_soundNote.clear();
+        saveState();
+        playSound(4, 1, false, true); // test it right away
+        update();
+    }
+    void closeSoundModal() {
+        m_soundOpen = false;
+        if (m_playPreview) stopAlarmSound(); // previews end with modal
+        update();
     }
     void stopAlarm() {
         m_alarmRinging = false;
@@ -3441,7 +3917,7 @@ protected:
     }
     void exportCsv() {
         if (m_laps.empty()) return;
-        QString name = m_pt ? "voltas.csv" : "laps.csv";
+        QString name = m_pt ? "marcadores.csv" : "markers.csv";
         QString filter = m_pt
             ? QString::fromUtf8("Arquivo CSV (*.csv);;Todos os arquivos (*)")
             : QStringLiteral("CSV file (*.csv);;All files (*)");
@@ -3450,8 +3926,8 @@ protected:
         QFile f(path);
         if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
         f.write("\xEF\xBB\xBF");  // BOM so Excel opens accents correctly
-        f.write(m_pt ? "Volta;Tempo da volta;Tempo total\n"
-                     : "Lap;Lap time;Total time\n");
+        f.write(m_pt ? "Marcador;Tempo do marcador;Tempo total\n"
+                     : "Marker;Marker time;Total time\n");
         for (size_t i = 0; i < m_laps.size(); ++i) {
             qint64 lapMs = m_laps[i] - (i ? m_laps[i - 1] : 0);
             f.write(QString("%1;%2;%3\n").arg(i + 1)
@@ -3533,7 +4009,17 @@ protected:
                 if (!m_alarmOn) { stopAlarm(); stopAlarmSound(); }
                 saveState(); update();
                 break;
-            case BTN_TEST_SOUND: startAlarmSound(false); break;
+            case BTN_SOUND: m_soundOpen = true; update(); break;
+            case BTN_SOUND_CLOSE: closeSoundModal(); break;
+            case BTN_SOUND_CHOOSE: chooseCustomSound(); break;
+            case BTN_SOUND_ROW0: case BTN_SOUND_ROW1: case BTN_SOUND_ROW2:
+            case BTN_SOUND_ROW3: case BTN_SOUND_ROW4:
+                selectSound(id - BTN_SOUND_ROW0, false);
+                break;
+            case BTN_SOUND_PLAY0: case BTN_SOUND_PLAY1: case BTN_SOUND_PLAY2:
+            case BTN_SOUND_PLAY3: case BTN_SOUND_PLAY4:
+                selectSound(id - BTN_SOUND_PLAY0, true);
+                break;
             case BTN_MAIN: toggleStartPause(); break;
             case BTN_LAP: addLap(); break;
             case BTN_RESTART: restart(); break;
@@ -3625,6 +4111,10 @@ protected:
             setFocus();
             return;
         }
+        if (m_soundOpen && !L.soundCard.contains(e->position())) {
+            closeSoundModal(); // click outside (or on the Sound chip)
+            return;
+        }
         if (m_helpOpen && !L.helpCard.contains(e->position()) &&
             !L.helpBtn.contains(e->position())) {
             m_helpOpen = false;
@@ -3655,14 +4145,14 @@ protected:
             doButton(pressed);
     }
     void mouseDoubleClickEvent(QMouseEvent* e) override {
-        if (m_sessUi != SESS_NONE) return;
+        if (m_sessUi != SESS_NONE || m_soundOpen) return;
         Layout L = computeLayout();
         if (L.ring.contains(e->position()) ||
             e->position().y() < L.titleH)
             toggleFullscreen();
     }
     void wheelEvent(QWheelEvent* e) override {
-        if (m_helpOpen || m_pomoInfoOpen) return;
+        if (m_helpOpen || m_pomoInfoOpen || m_soundOpen) return;
         int delta = e->angleDelta().y();
         if (delta == 0) return;
         if (m_sessUi == SESS_DROPDOWN || m_sessUi == SESS_STARTUP ||
@@ -3755,6 +4245,11 @@ protected:
             else if (e->key() == Qt::Key_F11) toggleFullscreen();
             return;
         }
+        if (m_soundOpen) {
+            if (e->key() == Qt::Key_Escape) closeSoundModal();
+            else if (e->key() == Qt::Key_F11) toggleFullscreen();
+            return;
+        }
         bool ctrl = e->modifiers() & Qt::ControlModifier;
         if (m_mode == MODE_POMODORO && !ctrl) {
             if (e->key() >= Qt::Key_0 && e->key() <= Qt::Key_9) {
@@ -3837,6 +4332,11 @@ private:
     bool m_pomoFieldFresh = true;
     bool m_helpOpen = false;
     bool m_pomoInfoOpen = false;
+    bool m_soundOpen = false;
+    int m_alarmSound = 0; // 0..3 built-in, 4 = custom file
+    QString m_alarmCustomFile; // custom-alarm.<ext> in the state dir
+    QString m_alarmCustomName; // original filename, for display
+    QString m_soundNote;       // gentle fallback note in the modal
     std::vector<Session> m_sessions;
     int m_activeSession = -1; // -1 = Free (counts nothing)
     bool m_sessionAsk = true; // startup modal on launch
@@ -3871,11 +4371,31 @@ private:
     qint64 m_hoverLastMs = 0;
     QTimer* m_tick = nullptr;
     QTimer* m_alarmLimit = nullptr;
-    QSoundEffect* m_sound = nullptr;
+    QMediaPlayer* m_player = nullptr;
+    QAudioOutput* m_audioOut = nullptr;
+    bool m_playActive = false, m_playLoop = false, m_playPreview = false;
+    bool m_playCustom = false, m_playFellBack = false;
+    int m_playLeft = 0; // repeats remaining, counted on EndOfMedia
 };
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
+    // Prefer the FFmpeg multimedia backend when its plugin is present:
+    // the AppImage bundles it (with its codec libs) but no GStreamer
+    // decoder plugins, so custom mp3/m4a/flac would not play there.
+    // Native installs without the plugin keep Qt's default backend,
+    // and a user-set QT_MEDIA_BACKEND always wins. Skipped when no
+    // audio output exists (the FFmpeg backend needs a real device).
+    if (qEnvironmentVariableIsEmpty("QT_MEDIA_BACKEND") &&
+        !QMediaDevices::audioOutputs().isEmpty()) {
+        for (const QString& path : QCoreApplication::libraryPaths()) {
+            if (QFileInfo::exists(
+                    path + "/multimedia/libffmpegmediaplugin.so")) {
+                qputenv("QT_MEDIA_BACKEND", "ffmpeg");
+                break;
+            }
+        }
+    }
     // Poppins + Chakra Petch (titles) embedded in resources
     // (OFL, licenses/Poppins-OFL.txt, licenses/ChakraPetch-OFL.txt)
     for (const char* f : {":/fonts/Poppins-Regular.ttf",
@@ -3887,7 +4407,7 @@ int main(int argc, char* argv[]) {
     QApplication::setApplicationName(QStringLiteral("study-timer"));
     QApplication::setApplicationDisplayName(QStringLiteral("Study Timer"));
     QApplication::setOrganizationName(QStringLiteral("Felpscripter"));
-    QApplication::setApplicationVersion(QStringLiteral("1.8.0"));
+    QApplication::setApplicationVersion(QStringLiteral("1.8.1"));
 
     QStringList args = app.arguments();
     int testIdx = args.indexOf(QStringLiteral("--test-sessions"));
@@ -3929,6 +4449,10 @@ int main(int argc, char* argv[]) {
         } else if (args[shotIdx + 1].startsWith(QStringLiteral("ranking"))) {
             if (args[shotIdx + 1].endsWith("-light")) w.setDemoLight();
             w.setDemoRanking();
+        } else if (args[shotIdx + 1].startsWith(QStringLiteral("sound"))) {
+            if (args[shotIdx + 1].contains(QStringLiteral("-light")))
+                w.setDemoLight();
+            w.setDemoSound();
         } else if (args[shotIdx + 1].startsWith(QStringLiteral("help"))) {
             w.setDemoHelp();
         } else {

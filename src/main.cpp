@@ -68,6 +68,9 @@ static bool g_timerRunning = false;
 static Clock::time_point g_timerSteadyStart;
 static bool g_timerFinished = false;
 static bool g_alarmOn = true;
+static int g_alarmSound = 0; // 0..3 built-in melodies, 4 = custom file
+static std::wstring g_alarmCustomFile; // original chosen file name
+static bool g_soundOpen = false; // alarm sound picker modal
 static bool g_alarmRinging = false;
 static bool g_flashPhase = false;
 static long long g_lastFlashMs = 0;
@@ -83,6 +86,9 @@ static bool g_pomoFieldFresh = true;
 static bool g_pomoInfoOpen = false;
 static std::atomic<bool> g_alarmStop{false};
 static std::atomic<bool> g_alarmPlaying{false};
+static std::atomic<int> g_alarmGen{0}; // newest playback wins
+static std::atomic<bool> g_alarmPreview{false}; // modal test, not alarm
+static std::atomic<bool> g_alarmCustomInvalid{false};
 
 // backbuffer reutilizado (sem alocacao por frame)
 static long long EpochMs();
@@ -121,10 +127,15 @@ enum BtnId {
     BTN_NONE = 0, BTN_THEME, BTN_PIN, BTN_MIN, BTN_CLOSE,
     BTN_LAP, BTN_MAIN, BTN_RESTART, BTN_RESET, BTN_EXPORT, BTN_COPY,
     BTN_CLEAR_LAPS, BTN_MAX, BTN_GITHUB,
-    BTN_MODE_SW, BTN_MODE_TIMER, BTN_ALARM_TOGGLE, BTN_TEST_SOUND,
+    BTN_MODE_SW, BTN_MODE_TIMER, BTN_ALARM_TOGGLE, BTN_SOUND,
     BTN_FIELD_H, BTN_FIELD_M, BTN_FIELD_S, BTN_HELP, BTN_HELP_CLOSE, BTN_LANG,
     BTN_MODE_POMO, BTN_SKIP, BTN_POMO_FIELD_FOCUS, BTN_POMO_FIELD_BREAK,
-    BTN_POMO_INFO, BTN_POMO_INFO_CLOSE, BTN_SESSION_PILL, BTN_RANKING
+    BTN_POMO_INFO, BTN_POMO_INFO_CLOSE, BTN_SESSION_PILL, BTN_RANKING,
+    BTN_SOUND_CLOSE, BTN_SOUND_CHOOSE,
+    BTN_SOUND_ROW0, BTN_SOUND_ROW1, BTN_SOUND_ROW2, BTN_SOUND_ROW3,
+    BTN_SOUND_ROW4,
+    BTN_SOUND_PLAY0, BTN_SOUND_PLAY1, BTN_SOUND_PLAY2, BTN_SOUND_PLAY3,
+    BTN_SOUND_PLAY4
 };
 static bool g_helpOpen = false;
 static int g_hoverBtn = BTN_NONE;
@@ -731,6 +742,39 @@ static std::wstring StateDir() {
     }
     return L".";
 }
+// Custom alarm audio lives beside the state file as
+// %APPDATA%\StudyTimer\custom-alarm.<ext>; only the original file
+// name is persisted (alarmCustomFile), its extension picks the copy.
+static std::wstring AlarmCustomExt(const std::wstring& name) {
+    size_t dot = name.find_last_of(L'.');
+    if (dot == std::wstring::npos || dot + 1 >= name.size()) return L"";
+    std::wstring ext = name.substr(dot + 1);
+    for (wchar_t& c : ext)
+        if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+    if (ext == L"wav" || ext == L"mp3" || ext == L"ogg" ||
+        ext == L"wma" || ext == L"m4a")
+        return ext;
+    return L"";
+}
+static std::wstring AlarmCustomPath() {
+    std::wstring ext = AlarmCustomExt(g_alarmCustomFile);
+    if (ext.empty()) return L"";
+    wchar_t path[MAX_PATH] = {0};
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, path)))
+        return L"";
+    return std::wstring(path) + L"\\StudyTimer\\custom-alarm." + ext;
+}
+static bool AlarmCustomExists() {
+    std::wstring path = AlarmCustomPath();
+    if (path.empty()) return false;
+    DWORD attrs = GetFileAttributesW(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES &&
+           !(attrs & FILE_ATTRIBUTE_DIRECTORY);
+}
+static bool SoundNoteVisible() {
+    return g_alarmSound == 4 &&
+           (!AlarmCustomExists() || g_alarmCustomInvalid.load());
+}
 static void SaveState() {
     SessSync(); // credita o tempo de estudo antes de escrever
     g_lastSaveMs = EpochMs();
@@ -761,6 +805,8 @@ static void SaveState() {
     f << L"timerRunning=" << (g_timerRunning ? 1 : 0) << L"\n";
     f << L"timerFinished=" << (g_timerFinished ? 1 : 0) << L"\n";
     f << L"alarmOn=" << (g_alarmOn ? 1 : 0) << L"\n";
+    f << L"alarmSound=" << g_alarmSound << L"\n";
+    f << L"alarmCustomFile=" << SessEncode(g_alarmCustomFile) << L"\n";
     f << L"pomoFocus=" << g_pomoFocusMin << L"\n";
     f << L"pomoBreak=" << g_pomoBreakMin << L"\n";
     f << L"pomoPhase=" << g_pomoPhase << L"\n";
@@ -849,6 +895,10 @@ static void LoadState() {
             else if (key == L"timerRunning") timerWasRunning = std::stoi(val) != 0;
             else if (key == L"timerFinished") g_timerFinished = std::stoi(val) != 0;
             else if (key == L"alarmOn") g_alarmOn = std::stoi(val) != 0;
+            else if (key == L"alarmSound")
+                g_alarmSound = std::max(0, std::min(4, std::stoi(val)));
+            else if (key == L"alarmCustomFile")
+                g_alarmCustomFile = SessDecode(val);
             else if (key == L"sessionAsk") g_sessionAsk = std::stoi(val) != 0;
             else if (key == L"sessionActive") activeName = SessDecode(val);
             else if (key == L"session") {
@@ -1015,8 +1065,10 @@ struct Layout {
     RectF helpBtn, helpCard, helpCloseBtn, langBtn;
     RectF ring;
     RectF lapBtn, mainBtn, restartBtn, skipBtn;
-    RectF resetLink, exportLink, copyLink;
-    RectF lapsCard, clearLapsBtn;
+    RectF chipLink[2]; // stopwatch: Reset/Export; timer/pomo: Alarm/Sound
+    RectF lapsCard, clearLapsBtn, lapsCopyBtn;
+    RectF soundCard, soundCloseBtn, soundAlarmBtn;
+    RectF soundRow[5], soundPlay[5], soundChooseBtn;
 };
 static Layout ComputeLayout(float w, float h) {
     float s = g_scale;
@@ -1079,21 +1131,26 @@ static Layout ComputeLayout(float w, float h) {
     }
 
     float linksY = btnsY + bh + 8 * s, linkH = 28 * s, linkGap = 8 * s;
-    float linkW[3];
-    if (g_mode == MODE_STOPWATCH) { linkW[0] = 86; linkW[1] = 114; linkW[2] = 120; }
-    else { linkW[0] = 138; linkW[1] = 106; linkW[2] = 114; }
-    float linksTotal = (linkW[0] + linkW[1] + linkW[2]) * s + linkGap * 2;
+    float linkW[2];
+    if (g_mode == MODE_STOPWATCH) { linkW[0] = 92; linkW[1] = 122; }
+    else { linkW[0] = 108; linkW[1] = 92; } // Alarm (bell+label+state), Sound
+    float linksTotal = (linkW[0] + linkW[1]) * s + linkGap;
     float lx = (w - linksTotal) / 2.0f;
-    L.resetLink = RectF(lx, linksY, linkW[0] * s, linkH);
-    L.copyLink = RectF(L.resetLink.GetRight() + linkGap, linksY, linkW[1] * s, linkH);
-    L.exportLink = RectF(L.copyLink.GetRight() + linkGap, linksY, linkW[2] * s, linkH);
+    L.chipLink[0] = RectF(lx, linksY, linkW[0] * s, linkH);
+    L.chipLink[1] = RectF(L.chipLink[0].GetRight() + linkGap, linksY,
+                          linkW[1] * s, linkH);
 
     float cardTop = linksY + linkH + 10 * s;
     float cardBottom = h - 48 * s;
     float cardW = std::min(w - L.pad * 2, 612 * s);
     L.lapsCard = RectF((w - cardW) / 2.0f, cardTop, cardW,
                        std::max(cardBottom - cardTop, 60 * s));
-    L.clearLapsBtn = RectF(L.lapsCard.GetRight() - 76 * s, cardTop + 8 * s, 64 * s, 24 * s);
+    // clear (trash) over copy, both icon-only and right-aligned with
+    // the lap total-time column (its right edge is card right - 16s)
+    L.clearLapsBtn = RectF(L.lapsCard.GetRight() - 48 * s, cardTop + 6 * s,
+                           32 * s, 28 * s);
+    L.lapsCopyBtn = RectF(L.lapsCard.GetRight() - 48 * s, cardTop + 38 * s,
+                          32 * s, 28 * s);
     L.githubLink = RectF(w - L.pad - 112 * s, h - 34 * s, 112 * s, 24 * s);
     {
         float fieldW = 76 * s, fieldH = 54 * s, colonW = 18 * s;
@@ -1121,6 +1178,27 @@ static Layout ComputeLayout(float w, float h) {
         L.helpCard = RectF((w - helpW) / 2.0f, (h - helpH) / 2.0f, helpW, helpH);
         L.helpCloseBtn = RectF(L.helpCard.GetRight() - 44 * s, L.helpCard.Y + 10 * s,
                                34 * s, 30 * s);
+        // sound picker: compact like the session modals (capped scale
+        // so it stays small maximized / fullscreen)
+        float ms = SessModalScale(s);
+        float soundH = 372.0f + (SoundNoteVisible() ? 24.0f : 0.0f);
+        L.soundCard = SessCardRectScaled(380, soundH, ms, s);
+        L.soundCloseBtn = RectF(L.soundCard.GetRight() - 46 * ms,
+                                L.soundCard.Y + 10 * ms, 28 * ms, 28 * ms);
+        float sx = L.soundCard.X + 18 * ms;
+        float sw = L.soundCard.Width - 36 * ms;
+        L.soundAlarmBtn = RectF(sx, L.soundCard.Y + 48 * ms, sw, 42 * ms);
+        float rowY = L.soundCard.Y + 100 * ms;
+        for (int i = 0; i < 5; ++i) {
+            float rowH = (i == 4 ? 56.0f : 44.0f) * ms;
+            L.soundRow[i] = RectF(sx, rowY, sw, rowH);
+            L.soundPlay[i] = RectF(sx + sw - 46 * ms,
+                                   rowY + (rowH - 34 * ms) / 2,
+                                   34 * ms, 34 * ms);
+            rowY += rowH + 6 * ms;
+        }
+        L.soundChooseBtn = RectF(L.soundPlay[4].X - 84 * ms,
+                                 L.soundPlay[4].Y, 76 * ms, 34 * ms);
     }
     return L;
 }
@@ -1144,6 +1222,16 @@ static int HitButton(const Layout& L, float x, float y) {
         if (Inside(L.pomoInfoCloseBtn, x, y)) return BTN_POMO_INFO_CLOSE;
         return BTN_NONE;
     }
+    if (g_soundOpen) {
+        if (Inside(L.soundCloseBtn, x, y)) return BTN_SOUND_CLOSE;
+        if (Inside(L.soundAlarmBtn, x, y)) return BTN_ALARM_TOGGLE;
+        for (int i = 0; i < 5; ++i)
+            if (Inside(L.soundPlay[i], x, y)) return BTN_SOUND_PLAY0 + i;
+        if (Inside(L.soundChooseBtn, x, y)) return BTN_SOUND_CHOOSE;
+        for (int i = 0; i < 5; ++i)
+            if (Inside(L.soundRow[i], x, y)) return BTN_SOUND_ROW0 + i;
+        return BTN_NONE;
+    }
     if (Inside(L.closeBtn, x, y)) return BTN_CLOSE;
     if (Inside(L.helpBtn, x, y)) return BTN_HELP;
     if (Inside(L.langBtn, x, y)) return BTN_LANG;
@@ -1163,22 +1251,20 @@ static int HitButton(const Layout& L, float x, float y) {
         if (Inside(L.skipBtn, x, y)) return BTN_SKIP;
         for (int i = 0; i < 2; ++i)
             if (Inside(L.pomoFieldRect[i], x, y)) return BTN_POMO_FIELD_FOCUS + i;
-        if (Inside(L.resetLink, x, y)) return BTN_ALARM_TOGGLE;
-        if (Inside(L.copyLink, x, y)) return BTN_TEST_SOUND;
-        if (Inside(L.exportLink, x, y)) return BTN_COPY;
+        if (Inside(L.chipLink[0], x, y)) return BTN_ALARM_TOGGLE;
+        if (Inside(L.chipLink[1], x, y)) return BTN_SOUND;
         if (Inside(L.pomoInfoLink, x, y)) return BTN_POMO_INFO;
     } else if (g_mode == MODE_TIMER) {
         for (int i = 0; i < 3; ++i)
             if (Inside(L.fieldRect[i], x, y)) return BTN_FIELD_H + i;
-        if (Inside(L.resetLink, x, y)) return BTN_ALARM_TOGGLE;
-        if (Inside(L.copyLink, x, y)) return BTN_TEST_SOUND;
-        if (Inside(L.exportLink, x, y)) return BTN_COPY;
+        if (Inside(L.chipLink[0], x, y)) return BTN_ALARM_TOGGLE;
+        if (Inside(L.chipLink[1], x, y)) return BTN_SOUND;
     } else {
-        if (Inside(L.resetLink, x, y)) return BTN_RESET;
-        if (Inside(L.copyLink, x, y)) return BTN_COPY;
-        if (Inside(L.exportLink, x, y)) return BTN_EXPORT;
+        if (Inside(L.chipLink[0], x, y)) return BTN_RESET;
+        if (Inside(L.chipLink[1], x, y)) return BTN_EXPORT;
+        if (Inside(L.clearLapsBtn, x, y)) return BTN_CLEAR_LAPS;
+        if (Inside(L.lapsCopyBtn, x, y)) return BTN_COPY;
     }
-    if (!g_laps.empty() && Inside(L.clearLapsBtn, x, y)) return BTN_CLEAR_LAPS;
     if (Inside(L.githubLink, x, y)) return BTN_GITHUB;
     return BTN_NONE;
 }
@@ -1195,9 +1281,8 @@ static bool ButtonEnabled(int id) {
                        TimerRemainingMs() != g_timerDurationMs;
             return ElapsedMs() > 0 || !g_laps.empty();
         case BTN_EXPORT: return !g_laps.empty();
-        case BTN_COPY:
-            if (g_mode == MODE_POMODORO) return PomoRemainingMs() > 0;
-            return g_mode == MODE_TIMER ? TimerRemainingMs() > 0 : ElapsedMs() > 0;
+        case BTN_CLEAR_LAPS: return !g_laps.empty();
+        case BTN_COPY: return true; // laps-panel icon, copies stopwatch
         case BTN_FIELD_H: case BTN_FIELD_M: case BTN_FIELD_S:
             return !g_timerRunning && !g_alarmRinging;
         case BTN_POMO_FIELD_FOCUS: case BTN_POMO_FIELD_BREAK:
@@ -1379,6 +1464,81 @@ static void DrawPin(Graphics& g, float cx, float cy, float s, const Color& c, bo
         g.DrawPolygon(&pen, pts, 5);
     }
     g.DrawLine(&pen, cx, cy + 4 * s, cx, cy + 8 * s);
+}
+// line icons shared by the chips, the laps panel and the sound modal;
+// s is the caller's scale (window scale, or modal scale inside it)
+static void StyleIconPen(Pen& pen) {
+    pen.SetStartCap(LineCapRound);
+    pen.SetEndCap(LineCapRound);
+    pen.SetLineJoin(LineJoinRound);
+}
+static void DrawBellIcon(Graphics& g, float cx, float cy, float s,
+                         const Color& c) {
+    Pen pen(c, 1.4f * s); StyleIconPen(pen);
+    auto P = [&](float x, float y) { return PointF(cx + x * s, cy + y * s); };
+    GraphicsPath bell;
+    bell.AddBezier(P(-5, 4), P(-5, -1), P(-4, -6), P(0, -6));
+    bell.AddBezier(P(0, -6), P(4, -6), P(5, -1), P(5, 4));
+    bell.AddLine(P(5, 4), P(-5, 4));
+    g.DrawPath(&pen, &bell);
+    g.DrawArc(&pen, cx - 2 * s, cy + 4 * s, 4 * s, 4 * s, 0.0f, 180.0f);
+}
+static void DrawSpeakerIcon(Graphics& g, float cx, float cy, float s,
+                            const Color& c) {
+    Pen pen(c, 1.4f * s); StyleIconPen(pen);
+    auto P = [&](float x, float y) { return PointF(cx + x * s, cy + y * s); };
+    PointF sp[6] = {P(-6, -2), P(-2.5f, -2), P(2, -6),
+                    P(2, 6), P(-2.5f, 2), P(-6, 2)};
+    g.DrawPolygon(&pen, sp, 6);
+    g.DrawArc(&pen, cx + 1 * s, cy - 4.5f * s, 7 * s, 9 * s, -55.0f, 110.0f);
+}
+// alarm state with no words: green check = on, red x = off
+static void DrawAlarmStateIcon(Graphics& g, float cx, float cy, float s,
+                               const Palette& pal) {
+    Pen pen(g_alarmOn ? pal.green : pal.red, 2.0f * s); StyleIconPen(pen);
+    if (g_alarmOn) {
+        g.DrawLine(&pen, cx - 5 * s, cy + 0.5f * s, cx - 1.5f * s,
+                   cy + 4 * s);
+        g.DrawLine(&pen, cx - 1.5f * s, cy + 4 * s, cx + 5.5f * s,
+                   cy - 4.5f * s);
+    } else {
+        g.DrawLine(&pen, cx - 4.5f * s, cy - 4.5f * s, cx + 4.5f * s,
+                   cy + 4.5f * s);
+        g.DrawLine(&pen, cx + 4.5f * s, cy - 4.5f * s, cx - 4.5f * s,
+                   cy + 4.5f * s);
+    }
+}
+static void DrawCopyIcon(Graphics& g, float cx, float cy, float s,
+                         const Color& c) {
+    Pen pen(c, 1.4f * s); StyleIconPen(pen);
+    auto P = [&](float x, float y) { return PointF(cx + x * s, cy + y * s); };
+    RectF sq(cx - 6 * s, cy - 3 * s, 9 * s, 9 * s);
+    GraphicsPath path;
+    RoundRectPath(path, sq, 1.5f * s);
+    g.DrawPath(&pen, &path);
+    g.DrawLine(&pen, P(-3, -3), P(-3, -6));
+    g.DrawLine(&pen, P(-3, -6), P(6, -6));
+    g.DrawLine(&pen, P(6, -6), P(6, 3));
+    g.DrawLine(&pen, P(6, 3), P(3, 3));
+}
+static void DrawTrashIcon(Graphics& g, float cx, float cy, float s,
+                          const Color& c) {
+    Pen pen(c, 1.4f * s); StyleIconPen(pen);
+    auto P = [&](float x, float y) { return PointF(cx + x * s, cy + y * s); };
+    g.DrawLine(&pen, P(-6, -4), P(6, -4));
+    g.DrawLine(&pen, P(-2.5f, -4), P(-2.5f, -7));
+    g.DrawLine(&pen, P(2.5f, -4), P(2.5f, -7));
+    g.DrawLine(&pen, P(-2.5f, -7), P(2.5f, -7));
+    PointF bin[4] = {P(-4.5f, -4), P(-3.5f, 7), P(3.5f, 7), P(4.5f, -4)};
+    g.DrawPolygon(&pen, bin, 4);
+}
+static void DrawPlayIcon(Graphics& g, float cx, float cy, float s,
+                         const Color& c) {
+    SolidBrush brush(c);
+    PointF tri[3] = {PointF(cx - 4 * s, cy - 6 * s),
+                     PointF(cx - 4 * s, cy + 6 * s),
+                     PointF(cx + 6 * s, cy)};
+    g.FillPolygon(&brush, tri, 3);
 }
 
 // subtle pencil/book/notebook watermark, cached per size/theme/scale
@@ -2284,7 +2444,7 @@ static void Paint(HWND hwnd) {
     // transition fast path: blits only, no scene re-render
     if (g_transFromMode >= 0 && g_transNewReady && g_transOldBmp &&
         g_transOldW == w && g_transOldH == h && !g_helpOpen &&
-        !g_pomoInfoOpen && g_sessUi == SESS_NONE) {
+        !g_pomoInfoOpen && !g_soundOpen && g_sessUi == SESS_NONE) {
         ComposeTransitionFrame(w, h);
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(hwnd, &ps);
@@ -2581,7 +2741,7 @@ static void Paint(HWND hwnd) {
                 }
             } else if (!g_laps.empty()) {
                 long long currentLap = elapsed - g_laps.back();
-                sub = std::wstring(T(L"Current lap  ", L"Volta atual  ")) + FormatFull(currentLap);
+                sub = std::wstring(T(L"Current marker  ", L"Marcador atual  ")) + FormatFull(currentLap);
             }
             DrawTextIn(g, sub, fSmall, pal.secondary,
                        RectF(cx - 150 * s, cy + 36 * s, 300 * s, 20 * s));
@@ -2683,14 +2843,14 @@ static void Paint(HWND hwnd) {
             drawButton(L.mainBtn, BTN_MAIN, mainLabel, true);
             drawButton(L.restartBtn, BTN_RESTART, T(L"Restart", L"Reiniciar"), false);
         } else {
-            drawButton(L.lapBtn, BTN_LAP, T(L"Lap", L"Volta"), false);
+            drawButton(L.lapBtn, BTN_LAP, T(L"Mark", L"Marcar"), false);
             drawButton(L.mainBtn, BTN_MAIN,
                        g_running ? T(L"Pause", L"Pausar") : (elapsed > 0 ? T(L"Resume", L"Continuar") : T(L"Start", L"Iniciar")), true);
             drawButton(L.restartBtn, BTN_RESTART, T(L"Restart", L"Reiniciar"), false);
         }
         }
 
-        // ----- acoes secundarias: chips sutis com icone -----
+        // ----- acoes secundarias: dois chips sutis com icone -----
         auto drawLink = [&](const RectF& r0, int id, const std::wstring& label) {
             bool enabled = ButtonEnabled(id);
             bool hov = g_hoverBtn == id && enabled;
@@ -2703,13 +2863,13 @@ static void Paint(HWND hwnd) {
             if (!enabled) border = Color(120, border.GetR(), border.GetG(), border.GetB());
             StrokeRound(g, r, r.Height / 2, border);
             float lw = Measure(g, label, fSmall).Width;
-            float groupW = 15 * s + 6 * s + lw;
+            // alarm chip carries the state icon after the label
+            float stateW = id == BTN_ALARM_TOGGLE ? 18 * s : 0;
+            float groupW = 15 * s + 6 * s + lw + stateW;
             float gx = r.X + (r.Width - groupW) / 2;
             float icx = gx + 7.5f * s, icy = r.Y + r.Height / 2;
             Pen pen(fg, 1.4f * s);
-            pen.SetStartCap(LineCapRound);
-            pen.SetEndCap(LineCapRound);
-            pen.SetLineJoin(LineJoinRound);
+            StyleIconPen(pen);
             auto P = [&](float x, float y) {
                 return PointF(icx + x * s, icy + y * s);
             };
@@ -2718,15 +2878,6 @@ static void Paint(HWND hwnd) {
                           11 * s, 11 * s, -40.0f, 290.0f);
                 g.DrawLine(&pen, P(5.5f, -4.5f), P(2.2f, -5.2f));
                 g.DrawLine(&pen, P(5.5f, -4.5f), P(5.0f, -1.2f));
-            } else if (id == BTN_COPY) {  // two squares
-                RectF sq(icx - 6 * s, icy - 3 * s, 9 * s, 9 * s);
-                GraphicsPath path;
-                RoundRectPath(path, sq, 1.5f * s);
-                g.DrawPath(&pen, &path);
-                g.DrawLine(&pen, P(-3, -3), P(-3, -6));
-                g.DrawLine(&pen, P(-3, -6), P(6, -6));
-                g.DrawLine(&pen, P(6, -6), P(6, 3));
-                g.DrawLine(&pen, P(6, 3), P(3, 3));
             } else if (id == BTN_EXPORT) {  // arrow down to tray
                 g.DrawLine(&pen, P(0, -6), P(0, 3));
                 g.DrawLine(&pen, P(-3.5f, 0), P(0, 3.5f));
@@ -2734,34 +2885,24 @@ static void Paint(HWND hwnd) {
                 g.DrawLine(&pen, P(-6, 3), P(-6, 6));
                 g.DrawLine(&pen, P(-6, 6), P(6, 6));
                 g.DrawLine(&pen, P(6, 6), P(6, 3));
-            } else if (id == BTN_ALARM_TOGGLE) {  // bell
-                GraphicsPath bell;
-                bell.AddBezier(P(-5, 4), P(-5, -1), P(-4, -6), P(0, -6));
-                bell.AddBezier(P(0, -6), P(4, -6), P(5, -1), P(5, 4));
-                bell.AddLine(P(5, 4), P(-5, 4));
-                g.DrawPath(&pen, &bell);
-                g.DrawArc(&pen, icx - 2 * s, icy + 4 * s, 4 * s, 4 * s,
-                          0.0f, 180.0f);
-            } else {  // speaker (test sound)
-                PointF sp[6] = {P(-6, -2), P(-2.5f, -2), P(2, -6),
-                                P(2, 6), P(-2.5f, 2), P(-6, 2)};
-                g.DrawPolygon(&pen, sp, 6);
-                g.DrawArc(&pen, icx + 1 * s, icy - 4.5f * s, 7 * s, 9 * s,
-                          -55.0f, 110.0f);
+            } else if (id == BTN_ALARM_TOGGLE) {
+                DrawBellIcon(g, icx, icy, s, fg);
+            } else {  // speaker (sound picker)
+                DrawSpeakerIcon(g, icx, icy, s, fg);
             }
             DrawTextIn(g, label, fSmall, fg,
                        RectF(gx + 21 * s, r.Y, lw + 4, r.Height),
                        StringAlignmentNear);
+            if (id == BTN_ALARM_TOGGLE)
+                DrawAlarmStateIcon(g, gx + 21 * s + lw + 12 * s, icy, s,
+                                   pal);
         };
         if (g_mode == MODE_TIMER || g_mode == MODE_POMODORO) {
-            drawLink(L.resetLink, BTN_ALARM_TOGGLE,
-                     g_alarmOn ? T(L"Alarm: on", L"Alarme: ligado") : T(L"Alarm: off", L"Alarme: desligado"));
-            drawLink(L.copyLink, BTN_TEST_SOUND, T(L"Test sound", L"Testar som"));
-            drawLink(L.exportLink, BTN_COPY, T(L"Copy time", L"Copiar tempo"));
+            drawLink(L.chipLink[0], BTN_ALARM_TOGGLE, T(L"Alarm", L"Alarme"));
+            drawLink(L.chipLink[1], BTN_SOUND, T(L"Sound", L"Som"));
         } else {
-            drawLink(L.resetLink, BTN_RESET, T(L"Reset", L"Zerar"));
-            drawLink(L.copyLink, BTN_COPY, T(L"Copy time", L"Copiar tempo"));
-            drawLink(L.exportLink, BTN_EXPORT, T(L"Export CSV", L"Exportar CSV"));
+            drawLink(L.chipLink[0], BTN_RESET, T(L"Reset", L"Zerar"));
+            drawLink(L.chipLink[1], BTN_EXPORT, T(L"Export CSV", L"Exportar CSV"));
         }
 
         // ----- cartao inferior -----
@@ -2836,20 +2977,45 @@ static void Paint(HWND hwnd) {
         } else {
             FillRound(g, L.lapsCard, 12 * s, pal.surface);
             StrokeRound(g, L.lapsCard, 12 * s, pal.border);
-            float headerH = 40 * s;
-            DrawTextIn(g, T(L"LAPS", L"VOLTAS"), fSmallSemi, pal.secondary,
-                       RectF(L.lapsCard.X + 16 * s, L.lapsCard.Y, 90 * s, headerH),
+            // taller header: clear (trash) icon over copy icon at the
+            // right, clear of the lap rows below the divider
+            float headerH = 72 * s;
+            std::wstring markersTitle = T(L"MARKERS", L"MARCADORES");
+            float markersTitleW = Measure(g, markersTitle, fSmallSemi).Width;
+            DrawTextIn(g, markersTitle, fSmallSemi, pal.secondary,
+                       RectF(L.lapsCard.X + 16 * s, L.lapsCard.Y,
+                             markersTitleW + 4, 40 * s),
                        StringAlignmentNear);
             if (!g_laps.empty()) {
                 wchar_t count[16];
                 swprintf(count, 16, L"%d", (int)g_laps.size());
-                RectF pill(L.lapsCard.X + 76 * s, L.lapsCard.Y + 10 * s, 30 * s, 20 * s);
+                RectF pill(L.lapsCard.X + 24 * s + markersTitleW,
+                           L.lapsCard.Y + 10 * s, 30 * s, 20 * s);
                 FillRound(g, pill, 10 * s, pal.hoverBg);
                 StrokeRound(g, pill, 10 * s, pal.border);
                 DrawTextIn(g, count, fSmallSemi, pal.secondary, pill);
-                bool hov = g_hoverBtn == BTN_CLEAR_LAPS;
-                DrawTextIn(g, T(L"Clear", L"Limpar"), fSmall, hov ? pal.text : pal.secondary,
-                           L.clearLapsBtn, StringAlignmentFar);
+            }
+            {
+                bool clearEnabled = ButtonEnabled(BTN_CLEAR_LAPS);
+                bool hov = clearEnabled && g_hoverBtn == BTN_CLEAR_LAPS;
+                RectF r = L.clearLapsBtn;
+                if (g_pressedBtn == BTN_CLEAR_LAPS && clearEnabled)
+                    r.Y += 1 * s;
+                if (hov) FillRound(g, r, 7 * s, pal.hoverBg);
+                Color trash = pal.red;
+                if (!hov)
+                    trash = Color(clearEnabled ? 175 : 80, trash.GetR(),
+                                  trash.GetG(), trash.GetB());
+                DrawTrashIcon(g, r.X + r.Width / 2, r.Y + r.Height / 2, s,
+                              trash);
+            }
+            {
+                bool hov = g_hoverBtn == BTN_COPY;
+                RectF r = L.lapsCopyBtn;
+                if (g_pressedBtn == BTN_COPY) r.Y += 1 * s;
+                if (hov) FillRound(g, r, 7 * s, pal.hoverBg);
+                DrawCopyIcon(g, r.X + r.Width / 2, r.Y + r.Height / 2, s,
+                             hov ? pal.text : pal.secondary);
             }
             Pen divPen(pal.border, 1.0f);
             g.DrawLine(&divPen, L.lapsCard.X + 1, L.lapsCard.Y + headerH,
@@ -2859,7 +3025,7 @@ static void Paint(HWND hwnd) {
             float rowsH = L.lapsCard.Height - headerH;
             float rowH = 38 * s;
             if (g_laps.empty()) {
-                DrawTextIn(g, T(L"No laps recorded yet.", L"Nenhuma volta registrada ainda."), fRow, pal.tertiary,
+                DrawTextIn(g, T(L"No markers recorded yet.", L"Nenhum marcador registrado ainda."), fRow, pal.tertiary,
                            RectF(L.lapsCard.X, rowsTop, L.lapsCard.Width, rowsH));
             } else {
                 // melhor / pior volta
@@ -2963,7 +3129,7 @@ static void Paint(HWND hwnd) {
             const HelpSection sections[5] = {
                 {T(L"STOPWATCH", L"CRONÔMETRO"), {
                     {T(L"Space", L"Espaço"), T(L"Start / pause", L"Iniciar / pausar")},
-                    {L"L", T(L"Record lap", L"Marcar volta")},
+                    {L"L", T(L"Mark a marker", L"Marcar marcador")},
                     {L"R", T(L"Restart", L"Reiniciar")},
                     {L"Delete", T(L"Reset", L"Zerar")},
                     {L"Ctrl + C", T(L"Copy the time", L"Copiar o tempo")},
@@ -3079,6 +3245,129 @@ static void Paint(HWND hwnd) {
                      L"não regra."));
         }
 
+        if (g_soundOpen) {
+            float ms = SessModalScale(s), ratio = ms / s;
+            Font* fTitleM = MakeFont(16 * ratio, true, true); // Chakra
+            Font* fRowM = MakeFont(13.5f * ratio, false);     // Poppins
+            Font* fRowSemiM = MakeFont(13.5f * ratio, true);
+            Font* fSmallM = MakeFont(11 * ratio, false);
+            SolidBrush dim(Color(165, 0, 0, 0));
+            g.FillRectangle(&dim, 0, 0, w, h);
+            RectF card = L.soundCard;
+            FillRound(g, card, 16 * ms, pal.surface);
+            StrokeRound(g, card, 16 * ms, pal.border);
+            float hx = card.X + 18 * ms;
+            DrawTextIn(g, T(L"Alarm sound", L"Som do alarme"), fTitleM,
+                       pal.text,
+                       RectF(hx, card.Y + 10 * ms, card.Width - 76 * ms,
+                             28 * ms),
+                       StringAlignmentNear);
+            {
+                bool hov = g_hoverBtn == BTN_SOUND_CLOSE;
+                if (hov) FillRound(g, L.soundCloseBtn, 7 * ms, pal.hoverBg);
+                float cx = L.soundCloseBtn.X + L.soundCloseBtn.Width / 2;
+                float cy = L.soundCloseBtn.Y + L.soundCloseBtn.Height / 2;
+                Pen pen(pal.secondary, 1.6f * ms);
+                StyleIconPen(pen);
+                g.DrawLine(&pen, cx - 5 * ms, cy - 5 * ms, cx + 5 * ms,
+                           cy + 5 * ms);
+                g.DrawLine(&pen, cx + 5 * ms, cy - 5 * ms, cx - 5 * ms,
+                           cy + 5 * ms);
+            }
+            // alarm on/off, same bell + green check / red x as the chip
+            {
+                RectF r = L.soundAlarmBtn;
+                bool hov = g_hoverBtn == BTN_ALARM_TOGGLE;
+                FillRound(g, r, 10 * ms, hov ? pal.hoverBg : pal.bg);
+                StrokeRound(g, r, 10 * ms, pal.border);
+                float cy = r.Y + r.Height / 2;
+                DrawBellIcon(g, r.X + 22 * ms, cy, ms,
+                             hov ? pal.text : pal.secondary);
+                DrawTextIn(g, T(L"Alarm", L"Alarme"), fRowSemiM, pal.text,
+                           RectF(r.X + 40 * ms, r.Y, r.Width - 84 * ms,
+                                 r.Height),
+                           StringAlignmentNear);
+                DrawAlarmStateIcon(g, r.GetRight() - 24 * ms, cy, ms, pal);
+            }
+            const wchar_t* names[5] = {
+                T(L"Classic", L"Clássico"), T(L"Dawn", L"Amanhecer"),
+                T(L"Playful", L"Divertido"), T(L"Calm", L"Calmo"),
+                T(L"Custom sound", L"Som personalizado")};
+            for (int i = 0; i < 5; ++i) {
+                RectF r = L.soundRow[i];
+                bool selected = g_alarmSound == i;
+                bool hov = g_hoverBtn == BTN_SOUND_ROW0 + i;
+                if (selected || hov) FillRound(g, r, 10 * ms, pal.hoverBg);
+                if (selected) StrokeRound(g, r, 10 * ms, pal.border);
+                float cy = r.Y + r.Height / 2;
+                float radioCx = r.X + 20 * ms;
+                Pen radioPen(selected ? pal.text : pal.tertiary,
+                             1.6f * ms);
+                g.DrawEllipse(&radioPen, radioCx - 8 * ms, cy - 8 * ms,
+                              16 * ms, 16 * ms);
+                if (selected) {
+                    SolidBrush dot(pal.green);
+                    g.FillEllipse(&dot, radioCx - 4 * ms, cy - 4 * ms,
+                                  8 * ms, 8 * ms);
+                }
+                float textX = r.X + 40 * ms;
+                float textRight = (i == 4 ? L.soundChooseBtn.X
+                                          : L.soundPlay[i].X) - 8 * ms;
+                if (i == 4) {
+                    DrawTextIn(g, names[i], fRowSemiM, pal.text,
+                               RectF(textX, r.Y + 7 * ms,
+                                     textRight - textX, 22 * ms),
+                               StringAlignmentNear);
+                    std::wstring file = g_alarmCustomFile.empty()
+                        ? T(L"No file chosen yet",
+                            L"Nenhum arquivo escolhido ainda")
+                        : g_alarmCustomFile;
+                    DrawTextIn(g, file, fSmallM, pal.tertiary,
+                               RectF(textX, r.Y + 30 * ms,
+                                     textRight - textX, 18 * ms),
+                               StringAlignmentNear);
+                } else {
+                    DrawTextIn(g, names[i],
+                               selected ? fRowSemiM : fRowM, pal.text,
+                               RectF(textX, r.Y, textRight - textX,
+                                     r.Height),
+                               StringAlignmentNear);
+                }
+                if (i == 4) {
+                    RectF cr = L.soundChooseBtn;
+                    bool chov = g_hoverBtn == BTN_SOUND_CHOOSE;
+                    if (g_pressedBtn == BTN_SOUND_CHOOSE) cr.Y += 1 * ms;
+                    FillRound(g, cr, cr.Height / 2,
+                              chov ? pal.hoverBg : pal.bg);
+                    StrokeRound(g, cr, cr.Height / 2, pal.border);
+                    DrawTextIn(g, T(L"Choose", L"Escolher"), fSmallM,
+                               chov ? pal.text : pal.secondary, cr);
+                }
+                RectF pr = L.soundPlay[i];
+                bool phov = g_hoverBtn == BTN_SOUND_PLAY0 + i;
+                if (g_pressedBtn == BTN_SOUND_PLAY0 + i) pr.Y += 1 * ms;
+                FillRound(g, pr, pr.Height / 2,
+                          phov ? pal.hoverBg : pal.bg);
+                StrokeRound(g, pr, pr.Height / 2, pal.border);
+                DrawPlayIcon(g, pr.X + pr.Width / 2 + 1 * ms,
+                             pr.Y + pr.Height / 2, ms,
+                             phov ? pal.text : pal.secondary);
+            }
+            if (SoundNoteVisible()) {
+                std::wstring note = AlarmCustomExists()
+                    ? T(L"Couldn't play that file — Classic will play.",
+                        L"Não consegui tocar esse arquivo — o Clássico "
+                        L"vai tocar.")
+                    : T(L"Custom file not found — Classic will play.",
+                        L"Arquivo personalizado não encontrado — o "
+                        L"Clássico vai tocar.");
+                DrawTextIn(g, note, fSmallM, pal.secondary,
+                           RectF(hx, L.soundRow[4].GetBottom() + 4 * ms,
+                                 card.Width - 36 * ms, 20 * ms),
+                           StringAlignmentNear);
+            }
+        }
+
         if (g_sessUi != SESS_NONE)
             PaintSessionUi(g, L, pal, s, (float)w, (float)h, fBtn, fSmall,
                            fRow, fRowSemi);
@@ -3111,44 +3400,68 @@ static void Paint(HWND hwnd) {
 }
 
 // ------------------------------------------------------- som do alarme ---
-// Melodia original criada para este programa e sintetizada na hora
-// (senoides com harmonicos e envelope de sino). Nenhum arquivo de audio,
-// nenhum som de terceiros: e 100% autoral.
-static std::vector<short> BuildAlarmMelody() {
+// Built-in melodies are original, synthesized on the spot (sines with
+// harmonics and a bell envelope, pause baked in after every note):
+// no audio files, no third-party sounds. A custom file chosen by the
+// user plays through MCI instead, with the same stop conditions.
+static std::vector<short> BuildAlarmMelody(int soundId) {
     struct Note { double freq; double seconds; };
-    // motivo original: sobe, respira e resolve
-    const Note notes[] = {
-        {659.25, 0.16},  // Mi5
-        {783.99, 0.16},  // Sol5
-        {987.77, 0.34},  // Si5
-        {880.00, 0.16},  // La5
-        {783.99, 0.16},  // Sol5
-        {659.25, 0.46},  // Mi5
-        {587.33, 0.16},  // Re5
-        {659.25, 0.72},  // Mi5 (resolucao)
+    struct Melody {
+        Note notes[8];
+        int count;
+        double gap, decay, harm2, harm3, amp, attack;
     };
+    static const Melody kMelodies[4] = {
+        // 0 Classic: the original motif, rises, breathes, resolves
+        {{{659.25, 0.16}, {783.99, 0.16}, {987.77, 0.34}, {880.00, 0.16},
+          {783.99, 0.16}, {659.25, 0.46}, {587.33, 0.16}, {659.25, 0.72}},
+         8, 0.045, 3.2, 0.45, 0.18, 0.52, 0.008},
+        // 1 Dawn: gentle ascending, softer harmonics, slower decay
+        {{{523.25, 0.18}, {659.25, 0.18}, {783.99, 0.18}, {1046.50, 0.50},
+          {783.99, 0.18}, {659.25, 0.18}, {1046.50, 0.65}, {0, 0}},
+         7, 0.045, 1.8, 0.25, 0.06, 0.48, 0.020},
+        // 2 Playful: marimba-like, sharper decay
+        {{{440.00, 0.12}, {523.25, 0.12}, {659.25, 0.12}, {880.00, 0.20},
+          {783.99, 0.12}, {659.25, 0.12}, {587.33, 0.12}, {659.25, 0.38}},
+         8, 0.030, 5.5, 0.30, 0.10, 0.55, 0.004},
+        // 3 Calm: low soft bell
+        {{{329.63, 0.40}, {493.88, 0.40}, {659.25, 0.60}, {587.33, 0.40},
+          {493.88, 0.85}, {0, 0}, {0, 0}, {0, 0}},
+         5, 0.060, 2.0, 0.35, 0.08, 0.50, 0.015},
+    };
+    const Melody& melody = kMelodies[std::max(0, std::min(3, soundId))];
     const int sampleRate = 44100;
-    const double gap = 0.045;
     std::vector<short> samples;
-    for (const Note& note : notes) {
+    for (int n = 0; n < melody.count; ++n) {
+        const Note& note = melody.notes[n];
         int count = (int)(note.seconds * sampleRate);
         for (int i = 0; i < count; ++i) {
             double t = (double)i / sampleRate;
-            double attack = std::min(1.0, t / 0.008);
-            double envelope = attack * exp(-3.2 * t / note.seconds);
+            double attack = std::min(1.0, t / melody.attack);
+            double envelope = attack * exp(-melody.decay * t / note.seconds);
             double wave = sin(2 * 3.14159265358979 * note.freq * t)
-                        + 0.45 * sin(4 * 3.14159265358979 * note.freq * t)
-                        + 0.18 * sin(6 * 3.14159265358979 * note.freq * t);
-            double value = 0.52 * envelope * wave / 1.63;
+                        + melody.harm2 *
+                              sin(4 * 3.14159265358979 * note.freq * t)
+                        + melody.harm3 *
+                              sin(6 * 3.14159265358979 * note.freq * t);
+            double value = melody.amp * envelope * wave /
+                           (1.0 + melody.harm2 + melody.harm3);
             samples.push_back((short)(value * 32767));
         }
-        int gapCount = (int)(gap * sampleRate);
-        samples.insert(samples.end(), gapCount, 0);
+        int gapCount = (int)(melody.gap * sampleRate);
+        samples.insert(samples.end(), gapCount, 0); // pause baked in
     }
     return samples;
 }
-static void AlarmThreadMain(int repeats) { // repeats < 0: loop ate 5 min
-    std::vector<short> samples = BuildAlarmMelody();
+static bool AlarmShouldStop(int gen) {
+    return g_alarmStop.load() || gen != g_alarmGen.load();
+}
+static void AlarmSleep(int ms, int gen) {
+    for (int done = 0; done < ms && !AlarmShouldStop(gen); done += 50)
+        Sleep(50);
+}
+static void PlayBuiltInAlarm(int soundId, int repeats, int gen) {
+    std::vector<short> samples = BuildAlarmMelody(soundId);
     WAVEFORMATEX fmt = {};
     fmt.wFormatTag = WAVE_FORMAT_PCM;
     fmt.nChannels = 1;
@@ -3157,40 +3470,248 @@ static void AlarmThreadMain(int repeats) { // repeats < 0: loop ate 5 min
     fmt.nBlockAlign = 2;
     fmt.nAvgBytesPerSec = 44100 * 2;
     HWAVEOUT waveOut = nullptr;
-    if (waveOutOpen(&waveOut, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
-        g_alarmPlaying = false;
+    if (waveOutOpen(&waveOut, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) !=
+        MMSYSERR_NOERROR)
         return;
-    }
     long long startedAt = EpochMs();
-    while (!g_alarmStop) {
+    int left = repeats; // repeats < 0: loop up to 5 min
+    while (!AlarmShouldStop(gen)) {
         WAVEHDR header = {};
         header.lpData = (LPSTR)samples.data();
         header.dwBufferLength = (DWORD)(samples.size() * sizeof(short));
-        if (waveOutPrepareHeader(waveOut, &header, sizeof(header)) != MMSYSERR_NOERROR) break;
+        if (waveOutPrepareHeader(waveOut, &header, sizeof(header)) !=
+            MMSYSERR_NOERROR)
+            break;
         waveOutWrite(waveOut, &header, sizeof(header));
-        while (!(header.dwFlags & WHDR_DONE) && !g_alarmStop) Sleep(40);
-        if (g_alarmStop) waveOutReset(waveOut);
+        while (!(header.dwFlags & WHDR_DONE) && !AlarmShouldStop(gen))
+            Sleep(40);
+        if (AlarmShouldStop(gen)) waveOutReset(waveOut);
         waveOutUnprepareHeader(waveOut, &header, sizeof(header));
-        if (repeats > 0 && --repeats <= 0) break;
-        if (repeats < 0 && EpochMs() - startedAt > 5LL * 60 * 1000) break;
-        for (int i = 0; i < 12 && !g_alarmStop; ++i) Sleep(50); // pausa entre repeticoes
+        if (left > 0 && --left <= 0) break;
+        if (left < 0 && EpochMs() - startedAt > 5LL * 60 * 1000) break;
+        AlarmSleep(600, gen); // pause between repeats
     }
     waveOutClose(waveOut);
-    g_alarmPlaying = false;
+}
+static bool Mci(const std::wstring& cmd) {
+    return mciSendStringW(cmd.c_str(), nullptr, 0, nullptr) == 0;
+}
+static std::wstring MciStatus(const std::wstring& alias,
+                              const wchar_t* what) {
+    wchar_t buf[128] = {0};
+    std::wstring cmd = L"status " + alias + L" " + what;
+    if (mciSendStringW(cmd.c_str(), buf, 128, nullptr) != 0) return L"";
+    return buf;
+}
+// Custom file through MCI. Returns false when it cannot be opened or
+// played at all, so the caller can fall back to Classic.
+static bool PlayCustomAlarm(const std::wstring& path, int repeats,
+                            int gen) {
+    std::wstring alias = L"StudyTimerAlarm" + std::to_wstring(gen);
+    // path is our own copy (custom-alarm.<ext>), never contains quotes
+    if (!Mci(L"open \"" + path + L"\" alias " + alias)) return false;
+    bool ok = true;
+    Mci(L"set " + alias + L" time format milliseconds");
+    long long lengthMs = 0;
+    std::wstring lenText = MciStatus(alias, L"length");
+    if (!lenText.empty()) {
+        try { lengthMs = std::stoll(lenText); } catch (...) { lengthMs = 0; }
+    }
+    if (repeats < 0) { // timer loop, same 5-minute cap as built-in
+        long long startedAt = EpochMs();
+        long long lastPlayAt = startedAt;
+        bool repeatOk = Mci(L"play " + alias + L" repeat");
+        while (repeatOk && !AlarmShouldStop(gen) &&
+               EpochMs() - startedAt <= 5LL * 60 * 1000) {
+            // some drivers accept "repeat" but still stop at the end:
+            // replay then, so the loop holds either way
+            if (EpochMs() - lastPlayAt > 300 &&
+                MciStatus(alias, L"mode") == L"stopped") {
+                AlarmSleep(600, gen);
+                if (AlarmShouldStop(gen)) break;
+                lastPlayAt = EpochMs();
+                repeatOk = Mci(L"play " + alias + L" repeat");
+            }
+            Sleep(50);
+        }
+        if (!repeatOk && !AlarmShouldStop(gen) &&
+            EpochMs() - startedAt <= 5LL * 60 * 1000) {
+            // driver rejected "repeat": loop manually instead
+            ok = false;
+            while (!AlarmShouldStop(gen) &&
+                   EpochMs() - startedAt <= 5LL * 60 * 1000) {
+                if (!Mci(L"play " + alias + L" from 0")) break;
+                ok = true;
+                long long playAt = EpochMs();
+                while (!AlarmShouldStop(gen)) {
+                    std::wstring mode = MciStatus(alias, L"mode");
+                    if (mode == L"stopped" &&
+                        EpochMs() - playAt > 250)
+                        break;
+                    if (mode.empty() && lengthMs == 0 &&
+                        EpochMs() - playAt > 1000)
+                        break;
+                    if (lengthMs > 0 &&
+                        EpochMs() - playAt > lengthMs + 2000)
+                        break;
+                    Sleep(50);
+                }
+                AlarmSleep(600, gen);
+            }
+        }
+    } else {
+        for (int rep = 0; rep < repeats && ok; ++rep) {
+            if (AlarmShouldStop(gen)) break;
+            if (!Mci(L"play " + alias + L" from 0")) { ok = false; break; }
+            long long startedAt = EpochMs();
+            while (!AlarmShouldStop(gen)) {
+                std::wstring mode = MciStatus(alias, L"mode");
+                if (mode == L"stopped" &&
+                    EpochMs() - startedAt > 250)
+                    break;
+                if (mode.empty() && lengthMs == 0 && rep == 0 &&
+                    EpochMs() - startedAt > 1000) {
+                    ok = false; // no status at all: treat as invalid
+                    break;
+                }
+                if (lengthMs > 0 &&
+                    EpochMs() - startedAt > lengthMs + 2000)
+                    break; // some drivers never report "stopped"
+                Sleep(50);
+            }
+            if (rep + 1 < repeats) AlarmSleep(600, gen);
+        }
+    }
+    Mci(L"stop " + alias);
+    Mci(L"close " + alias);
+    return ok;
+}
+static void AlarmThreadMain(int repeats, int soundId, int gen,
+                            std::wstring customPath) {
+    if (soundId == 4) {
+        DWORD attrs = customPath.empty()
+                          ? INVALID_FILE_ATTRIBUTES
+                          : GetFileAttributesW(customPath.c_str());
+        bool played = attrs != INVALID_FILE_ATTRIBUTES &&
+                      !(attrs & FILE_ATTRIBUTE_DIRECTORY) &&
+                      PlayCustomAlarm(customPath, repeats, gen);
+        if (played) {
+            g_alarmCustomInvalid = false;
+        } else if (!AlarmShouldStop(gen)) {
+            // missing/invalid custom file: gentle note in the modal,
+            // and Classic plays instead so the alarm is never silent
+            g_alarmCustomInvalid = true;
+            if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+            PlayBuiltInAlarm(0, repeats, gen);
+        }
+    } else {
+        PlayBuiltInAlarm(soundId, repeats, gen);
+    }
+    if (gen == g_alarmGen.load()) {
+        g_alarmPlaying = false;
+        g_alarmPreview = false;
+    }
+}
+static void StartAlarmSoundFor(int soundId, int repeats, bool preview) {
+    // newest start wins: an older thread sees the generation change
+    // and stops, so previews/alarms never overlap for long
+    int gen = ++g_alarmGen;
+    g_alarmStop = false;
+    g_alarmPlaying = true;
+    g_alarmPreview = preview;
+    std::wstring customPath = soundId == 4 ? AlarmCustomPath() : L"";
+    std::thread(AlarmThreadMain, repeats, soundId, gen, customPath)
+        .detach();
 }
 static void StartAlarmSound(bool loop) {
-    if (g_alarmPlaying) return;
-    g_alarmStop = false;
-    g_alarmPlaying = true;
-    std::thread(AlarmThreadMain, loop ? -1 : 1).detach();
+    StartAlarmSoundFor(g_alarmSound, loop ? -1 : 1, false);
 }
 static void StartAlarmSoundTimes(int times) {
-    g_alarmStop = true;
-    g_alarmStop = false;
-    g_alarmPlaying = true;
-    std::thread(AlarmThreadMain, times).detach();
+    StartAlarmSoundFor(g_alarmSound, times, false);
 }
-static void StopAlarmSound() { g_alarmStop = true; }
+static void TestAlarmSound(int soundId) {
+    // while the timer alarm is ringing, testing a sound switches the
+    // ringing loop to it instead of silencing the alarm after a preview
+    if (g_alarmRinging) StartAlarmSoundFor(soundId, -1, false);
+    else StartAlarmSoundFor(soundId, 1, true);
+}
+static void StopAlarmSound() {
+    g_alarmStop = true; // stops built-in and custom (both poll this)
+    g_alarmPreview = false;
+}
+static void CloseSoundPicker() {
+    if (g_alarmPreview.load()) StopAlarmSound();
+    g_soundOpen = false;
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+static void SelectAlarmSound(int soundId, bool play) {
+    if (!play && soundId != g_alarmSound && g_alarmPreview.load())
+        StopAlarmSound(); // selection changed: old preview no longer fits
+    g_alarmSound = soundId;
+    SaveState();
+    if (play) TestAlarmSound(soundId);
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+static void ChooseCustomAlarmFile() {
+    wchar_t file[4096] = {0};
+    OPENFILENAMEW ofn = {};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_hwnd;
+    ofn.lpstrFilter =
+        g_pt ? L"Arquivos de áudio\0*.wav;*.mp3;*.ogg;*.wma;*.m4a\0"
+             : L"Audio files\0*.wav;*.mp3;*.ogg;*.wma;*.m4a\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = 4096;
+    ofn.lpstrTitle = T(L"Choose alarm sound", L"Escolher som do alarme");
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+    if (!GetOpenFileNameW(&ofn)) return; // cancelled: nothing changes
+    std::wstring src = file;
+    size_t slash = src.find_last_of(L"\\/");
+    std::wstring base = slash == std::wstring::npos
+                            ? src : src.substr(slash + 1);
+    std::wstring ext = AlarmCustomExt(base);
+    bool wasRinging = g_alarmRinging;
+    StopAlarmSound(); // release the old copy before replacing it
+    Sleep(150);       // playback threads poll every 40-50 ms
+    bool copied = false;
+    if (!ext.empty()) {
+        std::wstring dir = StateDir();
+        std::wstring tmp = dir + L"\\custom-alarm.tmp." + ext;
+        std::wstring dst = dir + L"\\custom-alarm." + ext;
+        WIN32_FILE_ATTRIBUTE_DATA info = {};
+        if (CopyFileW(src.c_str(), tmp.c_str(), FALSE) &&
+            GetFileAttributesExW(tmp.c_str(), GetFileExInfoStandard,
+                                 &info) &&
+            (info.nFileSizeHigh > 0 || info.nFileSizeLow > 0) &&
+            MoveFileExW(tmp.c_str(), dst.c_str(),
+                        MOVEFILE_REPLACE_EXISTING |
+                            MOVEFILE_WRITE_THROUGH)) {
+            copied = true;
+            // drop a previous copy with a different extension
+            const wchar_t* exts[5] = {L"wav", L"mp3", L"ogg", L"wma",
+                                      L"m4a"};
+            for (const wchar_t* other : exts)
+                if (ext != other)
+                    DeleteFileW((dir + L"\\custom-alarm." + other).c_str());
+        } else {
+            DeleteFileW(tmp.c_str());
+        }
+    }
+    if (!copied) {
+        g_alarmCustomInvalid = true;
+        g_alarmSound = 4; // note in the modal explains the fallback
+        SaveState();
+        if (wasRinging) StartAlarmSound(true); // alarm keeps ringing
+        if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
+    g_alarmCustomFile = base;
+    g_alarmSound = 4;
+    g_alarmCustomInvalid = false;
+    SaveState();
+    TestAlarmSound(4); // select it and test it right away
+    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
 
 // ---------------------------------------------------------------- acoes ----
 static void RefreshTimer() {
@@ -3506,8 +4027,8 @@ static std::string WideToUtf8(const std::wstring& w) {
 }
 static void ExportCsv() {
     if (g_laps.empty()) return;
-    wchar_t file[MAX_PATH] = L"laps.csv";
-    if (g_pt) wcscpy_s(file, L"voltas.csv");
+    wchar_t file[MAX_PATH] = L"markers.csv";
+    if (g_pt) wcscpy_s(file, L"marcadores.csv");
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = g_hwnd;
@@ -3521,7 +4042,7 @@ static void ExportCsv() {
     std::ofstream f(file, std::ios::binary | std::ios::trunc);
     if (!f) return;
     f << "\xEF\xBB\xBF"; // BOM para o Excel abrir com acentos certos
-    f << (g_pt ? "Volta;Tempo da volta;Tempo total\n" : "Lap;Lap time;Total time\n");
+    f << (g_pt ? "Marcador;Tempo do marcador;Tempo total\n" : "Marker;Marker time;Total time\n");
     for (size_t i = 0; i < g_laps.size(); ++i) {
         long long lapMs = g_laps[i] - (i ? g_laps[i - 1] : 0);
         f << (i + 1) << ";" << WideToUtf8(FormatFull(lapMs)) << ";"
@@ -3649,7 +4170,25 @@ static void DoButton(int id) {
             SaveState();
             InvalidateRect(g_hwnd, nullptr, FALSE);
             break;
-        case BTN_TEST_SOUND: StartAlarmSound(false); break;
+        case BTN_SOUND:
+            g_soundOpen = true;
+            InvalidateRect(g_hwnd, nullptr, FALSE);
+            break;
+        case BTN_SOUND_CLOSE: CloseSoundPicker(); break;
+        case BTN_SOUND_CHOOSE: ChooseCustomAlarmFile(); break;
+        case BTN_SOUND_ROW0: case BTN_SOUND_ROW1: case BTN_SOUND_ROW2:
+        case BTN_SOUND_ROW3: case BTN_SOUND_ROW4:
+            // custom row with no file yet goes straight to the picker
+            if (id == BTN_SOUND_ROW4 && !AlarmCustomExists())
+                ChooseCustomAlarmFile();
+            else
+                SelectAlarmSound(id - BTN_SOUND_ROW0, false);
+            break;
+        case BTN_SOUND_PLAY0: case BTN_SOUND_PLAY1: case BTN_SOUND_PLAY2:
+        case BTN_SOUND_PLAY3: case BTN_SOUND_PLAY4:
+            // play selects too: what you hear is what the alarm uses
+            SelectAlarmSound(id - BTN_SOUND_PLAY0, true);
+            break;
         case BTN_MAIN: ToggleStartPause(); break;
         case BTN_LAP: AddLap(); break;
         case BTN_RESTART: Restart(); break;
@@ -3859,6 +4398,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 SetFocus(hwnd);
                 return 0;
             }
+            if (g_soundOpen && !Inside(L.soundCard, x, y)) {
+                CloseSoundPicker();
+                return 0;
+            }
             if (g_helpOpen && !Inside(L.helpCard, x, y) && !Inside(L.helpBtn, x, y)) {
                 g_helpOpen = false;
                 InvalidateRect(hwnd, nullptr, FALSE);
@@ -3895,7 +4438,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_LBUTTONDBLCLK: {
-            if (g_sessUi != SESS_NONE) return 0;
+            if (g_sessUi != SESS_NONE || g_soundOpen || g_helpOpen ||
+                g_pomoInfoOpen)
+                return 0;
             float x = (float)GET_X_LPARAM(lp), y = (float)GET_Y_LPARAM(lp);
             RECT rc; GetClientRect(hwnd, &rc);
             Layout L = ComputeLayout((float)rc.right, (float)rc.bottom);
@@ -3903,7 +4448,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_MOUSEWHEEL: {
-            if (g_helpOpen || g_pomoInfoOpen) return 0;
+            if (g_helpOpen || g_pomoInfoOpen || g_soundOpen) return 0;
             int delta = GET_WHEEL_DELTA_WPARAM(wp);
             if (g_sessUi == SESS_RANKING) {
                 int maxScroll = std::max(
@@ -4002,6 +4547,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             if (lp & (1 << 30)) return 0; // ignora repeticao da tecla
+            if (g_soundOpen) {
+                if (wp == VK_ESCAPE) {
+                    CloseSoundPicker();
+                } else if (wp == VK_F11) {
+                    ToggleFullscreen();
+                }
+                return 0;
+            }
             if (g_helpOpen) {
                 if (wp == VK_ESCAPE) {
                     g_helpOpen = false;
