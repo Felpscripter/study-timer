@@ -1,6 +1,6 @@
 # Maintainer: Luiz Felipe Ribeiro <felpscripter@gmail.com>
 pkgname=study-timer
-pkgver=1.8.3
+pkgver=1.8.4
 pkgrel=1
 pkgdesc="Stopwatch and countdown timer for study sessions"
 arch=('x86_64')
