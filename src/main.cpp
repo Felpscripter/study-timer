@@ -1608,15 +1608,22 @@ static Layout ComputeLayout(float w, float h) {
     // pilula de sessao + "?" (explicacao) + botao de ranking, o
     // conjunto centralizado acima do seletor de modos; a pilula
     // encolhe primeiro em janela estreita (nome longo vira "...")
-    float rankW = 38 * s, infoW = 30 * s, rankGap = 8 * s;
-    float pillW = std::min(340 * s,
-                           w - 48 * s - infoW - rankW - rankGap * 2);
+    float rankW = 38 * s, infoW = 32 * s, rankGap = 8 * s;
+    // pill hugs icon chip + small label + divider + name + chevron
+    // zone; widths estimated per character (draw ellipsizes name)
+    float estW = (118.0f +
+                  6.4f * (float)wcslen(T(L"Study session:", L"Sessão de estudo:")) +
+                  7.6f * (float)ActiveSessionName().size()) * s;
+    float pillMax = std::max(200 * s,
+                             std::min(420 * s, w - 48 * s - infoW - rankW -
+                                                   rankGap * 2));
+    float pillW = std::clamp(estW, std::min(250 * s, pillMax), pillMax);
     float groupX = (w - (pillW + rankGap + infoW + rankGap + rankW)) / 2.0f;
-    L.sessionPill = RectF(groupX, L.titleH + 6 * s + extraY, pillW, 30 * s);
+    L.sessionPill = RectF(groupX, L.titleH + 5 * s + extraY, pillW, 32 * s);
     L.sessionInfoBtn = RectF(groupX + pillW + rankGap, L.sessionPill.Y,
-                             infoW, 30 * s);
+                             infoW, 32 * s);
     L.rankingBtn = RectF(L.sessionInfoBtn.GetRight() + rankGap,
-                         L.sessionPill.Y, rankW, 30 * s);
+                         L.sessionPill.Y, rankW, 32 * s);
     float segW = std::min(392 * s, w - 48 * s), segH = 36 * s;
     L.modeSeg = RectF((w - segW) / 2.0f, L.titleH + 44 * s + extraY, segW, segH);
     float segBtnW = (segW - 8 * s) / 3;
@@ -2366,32 +2373,47 @@ static void DrawSessionPill(Graphics& g, const Layout& L, const Palette& pal,
     RectF r = L.sessionPill;
     FillRound(g, r, r.Height / 2, hov ? pal.hoverBg : pal.surface);
     StrokeRound(g, r, r.Height / 2, pal.border);
-    DrawBookIcon(g, r.X + 22 * s, r.Y + r.Height / 2, s, pal.secondary);
-    // mixed weights on one line: the label is bold (Poppins
-    // SemiBold), the session type/name after it lighter (Poppins
-    // Medium). Each part is measured with its own font; only the
-    // name truncates with an ellipsis (full name in the dropdown).
-    Font* fLabel = MakeFont(12.5f, true);
-    Font* fName = MakeFont(12.5f, false, false, true);
+    float cy = r.Y + r.Height / 2;
+    // book icon in its own chip, clearly apart from the text
+    RectF chip(r.X + 4 * s, cy - 12 * s, 24 * s, 24 * s);
+    FillRound(g, chip, 12 * s, hov ? pal.surface : pal.hoverBg);
+    StrokeRound(g, chip, 12 * s, pal.border);
+    DrawBookIcon(g, chip.X + chip.Width / 2, cy, s * 0.72f, pal.secondary);
+    // small muted uppercase label, divider, then the session name
+    // strong: three distinct pieces instead of one sentence
     std::wstring label = T(L"Study session:", L"Sessão de estudo:");
-    Color fg = hov ? pal.text : pal.secondary;
+    while (!label.empty() && (label.back() == L':' || label.back() == L' '))
+        label.pop_back();
+    for (auto& c : label) c = (wchar_t)towupper(c);
+    Font* fLabel = MakeFont(10.5f, false, false, true);
+    Font* fName = MakeFont(13, true);
     float textX = r.X + 38 * s;
-    float textW = r.Width - 38 * s - 34 * s;
-    float labelW = Measure(g, label, fLabel).Width;
-    float gap = 4 * s; // the space after the colon, measured apart
-    if (labelW + gap >= textW) { // pathological narrow pill
-        DrawTextIn(g, label, fLabel, fg, RectF(textX, r.Y, textW, r.Height),
+    float chevZone = 34 * s;
+    float avail = r.Width - 38 * s - chevZone - 6 * s;
+    float labelW = Measure(g, label, fLabel).Width + 6 * s;
+    float divGap = 10 * s;
+    if (labelW + divGap + 40 * s > avail) { // squeeze: label yields
+        labelW = std::max(0.0f, avail - divGap - 40 * s);
+        DrawTextIn(g, label, fLabel, pal.tertiary,
+                   RectF(textX, r.Y, labelW, r.Height),
                    StringAlignmentNear, StringAlignmentCenter, true);
     } else {
-        DrawTextIn(g, label, fLabel, fg,
-                   RectF(textX, r.Y, labelW + gap, r.Height),
-                   StringAlignmentNear, StringAlignmentCenter, true);
-        DrawTextIn(g, ActiveSessionName(), fName, fg,
-                   RectF(textX + labelW + gap, r.Y,
-                         textW - labelW - gap, r.Height),
+        DrawTextIn(g, label, fLabel, pal.tertiary,
+                   RectF(textX, r.Y, labelW, r.Height),
                    StringAlignmentNear, StringAlignmentCenter, true);
     }
-    float cx = r.GetRight() - 20 * s, cy = r.Y + r.Height / 2;
+    float divX = textX + labelW + divGap / 2;
+    Pen divPen(pal.border, 1.0f * s);
+    g.DrawLine(&divPen, divX, cy - 8 * s, divX, cy + 8 * s);
+    float nameX = textX + labelW + divGap;
+    DrawTextIn(g, ActiveSessionName(), fName, pal.text,
+               RectF(nameX, r.Y, r.GetRight() - chevZone - 4 * s - nameX,
+                     r.Height),
+               StringAlignmentNear, StringAlignmentCenter, true);
+    // chevron in its own zone behind a divider
+    float chevDivX = r.GetRight() - chevZone;
+    g.DrawLine(&divPen, chevDivX, cy - 8 * s, chevDivX, cy + 8 * s);
+    float cx = r.GetRight() - 17 * s;
     Pen pen(pal.secondary, 1.6f * s);
     pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
     pen.SetLineJoin(LineJoinRound);

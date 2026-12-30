@@ -832,33 +832,32 @@ protected:
         // the card below absorbs the other half of the extra height
         qreal extraY = std::max(0.0, (h - 700 * s) / 2);
         // session pill + "?" + ranking button, centered as a group
-        // above modes.
-        // Pill hugs its label (icon + text + chevron), capped for long names.
-        // bold label + medium session name, measured separately so
-        // the pill hugs the mixed-weight text exactly
+        // above modes. Pill hugs icon chip + small label + divider
+        // + name + chevron zone, capped for long names.
+        QString pillLabel = T("Study session:", "Sessão de estudo:");
+        while (pillLabel.endsWith(':') || pillLabel.endsWith(' '))
+            pillLabel.chop(1);
         qreal labelW =
-            QFontMetricsF(font(12.5 * s, true))
-                .horizontalAdvance(
-                    T("Study session: ", "Sessão de estudo: ")) +
-            QFontMetricsF(fontMedium(12.5 * s))
+            QFontMetricsF(fontMedium(10.5 * s))
+                .horizontalAdvance(pillLabel.toUpper()) +
+            10 * s +
+            QFontMetricsF(font(13 * s, true))
                 .horizontalAdvance(activeSessionName());
-        qreal rankW = 36 * s, infoBtnW = 30 * s, pillGap = 8 * s;
-        // cap beside the "?" and trophy; book (36) + chevron (40)
-        // stay fixed, the label ellipsizes inside what remains
-        qreal pillMax = std::max(160 * s,
-                                 std::min(360 * s,
+        qreal rankW = 36 * s, infoBtnW = 32 * s, pillGap = 8 * s;
+        qreal pillMax = std::max(200 * s,
+                                 std::min(420 * s,
                                           w - 32 * s - infoBtnW - rankW -
                                               pillGap * 2));
-        qreal pillW = std::clamp(labelW + 92 * s,
-                                 std::min(220 * s, pillMax), pillMax);
+        qreal pillW = std::clamp(labelW + 90 * s,
+                                 std::min(250 * s, pillMax), pillMax);
         qreal groupW = pillW + pillGap + infoBtnW + pillGap + rankW;
         qreal groupX = (w - groupW) / 2;
-        qreal pillY = L.titleH + 6 * s + extraY;
-        L.sessionPill = QRectF(groupX, pillY, pillW, 30 * s);
+        qreal pillY = L.titleH + 5 * s + extraY;
+        L.sessionPill = QRectF(groupX, pillY, pillW, 32 * s);
         L.sessionInfoBtn = QRectF(groupX + pillW + pillGap, pillY,
-                                  infoBtnW, 30 * s);
+                                  infoBtnW, 32 * s);
         L.rankingBtn = QRectF(L.sessionInfoBtn.right() + pillGap, pillY,
-                              rankW, 30 * s);
+                              rankW, 32 * s);
         qreal segW = std::min(392 * s, w - 48 * s), segH = 36 * s;
         L.modeSeg = QRectF((w - segW) / 2, L.titleH + 44 * s + extraY, segW, segH);
         qreal segBtnW = (segW - 8 * s) / 3;
@@ -3254,40 +3253,46 @@ protected:
         QRectF r = L.sessionPill;
         fillRound(g, r, r.height() / 2, hov ? pal.hoverBg : pal.surface);
         strokeRound(g, r, r.height() / 2, pal.border);
-        drawBookIcon(g, QPointF(r.x() + 22 * s, r.center().y()), s,
-                     pal.secondary);
-        // "Study session:" bold (Poppins SemiBold), the session
-        // name after it lighter (Poppins Medium), so the label is
-        // visually stronger. One line; book and chevron keep their
-        // fixed slots and the name ellipsizes in what remains.
-        QString labelPart = T("Study session: ", "Sessão de estudo: ");
-        QString namePart = activeSessionName();
-        QFont fLabel = font(12.5 * s, true);
-        QFont fName = fontMedium(12.5 * s);
+        qreal cy = r.center().y();
+        // book icon in its own chip, clearly apart from the text
+        QRectF chip(r.x() + 4 * s, cy - 12 * s, 24 * s, 24 * s);
+        fillRound(g, chip, 12 * s, hov ? pal.surface : pal.hoverBg);
+        strokeRound(g, chip, 12 * s, pal.border);
+        drawBookIcon(g, chip.center(), s * 0.72, pal.secondary);
+        // small muted uppercase label, divider, then the session
+        // name strong: three pieces instead of one sentence
+        QString label = T("Study session:", "Sessão de estudo:");
+        while (label.endsWith(':') || label.endsWith(' ')) label.chop(1);
+        label = label.toUpper();
+        QFont fLabel = fontMedium(10.5 * s);
+        QFont fName = font(13 * s, true);
         QFontMetricsF fmLabel(fLabel, g.device());
         QFontMetricsF fmName(fName, g.device());
-        qreal availW = r.width() - 76 * s;
-        qreal labelPartW = fmLabel.horizontalAdvance(labelPart);
-        QColor fg = hov ? pal.text : pal.secondary;
-        if (labelPartW >= availW) { // extreme squeeze: label only
-            textIn(g, fmLabel.elidedText(labelPart, Qt::ElideRight,
-                                         int(availW)),
-                   fLabel, fg,
-                   QRectF(r.x() + 36 * s, r.y(), availW, r.height()),
-                   Qt::AlignLeft);
-        } else {
-            textIn(g, labelPart, fLabel, fg,
-                   QRectF(r.x() + 36 * s, r.y(), labelPartW, r.height()),
-                   Qt::AlignLeft);
-            QString elidedName = fmName.elidedText(
-                namePart, Qt::ElideRight, int(availW - labelPartW));
-            textIn(g, elidedName, fName, fg,
-                   QRectF(r.x() + 36 * s + labelPartW, r.y(),
-                          availW - labelPartW, r.height()),
-                   Qt::AlignLeft);
-        }
-        drawChevronDown(g, QPointF(r.right() - 20 * s, r.center().y()),
-                        s * 1.15, pal.secondary);
+        qreal textX = r.x() + 38 * s;
+        qreal chevZone = 34 * s;
+        qreal avail = r.width() - 38 * s - chevZone - 6 * s;
+        qreal labelW = fmLabel.horizontalAdvance(label) + 6 * s;
+        qreal divGap = 10 * s;
+        if (labelW + divGap + 40 * s > avail)
+            labelW = std::max(0.0, avail - divGap - 40 * s);
+        textIn(g, fmLabel.elidedText(label, Qt::ElideRight, int(labelW)),
+               fLabel, pal.tertiary,
+               QRectF(textX, r.y(), labelW, r.height()), Qt::AlignLeft);
+        g.setPen(QPen(pal.border, 1.0 * s));
+        qreal divX = textX + labelW + divGap / 2;
+        g.drawLine(QPointF(divX, cy - 8 * s), QPointF(divX, cy + 8 * s));
+        qreal nameX = textX + labelW + divGap;
+        qreal nameW = r.right() - chevZone - 4 * s - nameX;
+        textIn(g, fmName.elidedText(activeSessionName(), Qt::ElideRight,
+                                    int(nameW)),
+               fName, pal.text, QRectF(nameX, r.y(), nameW, r.height()),
+               Qt::AlignLeft);
+        // chevron in its own zone behind a divider
+        qreal chevDivX = r.right() - chevZone;
+        g.drawLine(QPointF(chevDivX, cy - 8 * s),
+                   QPointF(chevDivX, cy + 8 * s));
+        drawChevronDown(g, QPointF(r.right() - 17 * s, cy), s * 1.15,
+                        pal.secondary);
         drawSessionInfoButton(g, L, pal, s);
         drawRankingButton(g, L, pal, s);
     }
