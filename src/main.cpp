@@ -1234,13 +1234,13 @@ static Layout ComputeLayout(float w, float h) {
         }
         float pfx = (w - (fieldW * 2 + 28 * s)) / 2.0f;
         for (int i = 0; i < 2; ++i) {
-            L.pomoFieldRect[i] = RectF(pfx + i * (fieldW + 28 * s), fy - 22 * s,
+            L.pomoFieldRect[i] = RectF(pfx + i * (fieldW + 28 * s), fy - 14 * s,
                                        fieldW, fieldH);
         }
         // compact "?" chip (same style as the session "?"), centered
         // under the fields; opens the Pomodoro explanation modal
         L.pomoInfoLink = RectF((w - 30 * s) / 2.0f,
-                               L.pomoFieldRect[0].GetBottom() + 48 * s,
+                               L.pomoFieldRect[0].GetBottom() + 32 * s,
                                30 * s, 30 * s);
         float infoW = std::min(392 * s, w - 40 * s);
         float infoH = std::min(470 * s, h - 40 * s);
@@ -3028,11 +3028,6 @@ static void Paint(HWND hwnd) {
                            RectF(fr.X - 20 * s, fr.GetBottom() + 4 * s,
                                  fr.Width + 40 * s, 18 * s));
             }
-            DrawTextIn(g, T(L"Long break 15 min after 4 focus sessions",
-                            L"Pausa longa de 15 min após 4 focos"),
-                       fSmall, pal.tertiary,
-                       RectF(L.lapsCard.X, L.pomoFieldRect[0].GetBottom() + 28 * s,
-                             L.lapsCard.Width, 18 * s));
             {
                 bool hov = g_hoverBtn == BTN_POMO_INFO;
                 RectF r = L.pomoInfoLink;

@@ -766,12 +766,12 @@ protected:
             L.fieldRect[i] = QRectF(fx + i * (fieldW + colonW), fy, fieldW, fieldH);
         qreal pfx = (w - (fieldW * 2 + 28 * s)) / 2;
         for (int i = 0; i < 2; ++i)
-            L.pomoFieldRect[i] = QRectF(pfx + i * (fieldW + 28 * s), fy - 22 * s,
+            L.pomoFieldRect[i] = QRectF(pfx + i * (fieldW + 28 * s), fy - 14 * s,
                                         fieldW, fieldH);
         // compact "?" chip (same style as the session "?"), centered
         // under the fields; opens the Pomodoro explanation modal
         L.pomoInfoLink = QRectF((w - 30 * s) / 2,
-                                L.pomoFieldRect[0].bottom() + 48 * s,
+                                L.pomoFieldRect[0].bottom() + 32 * s,
                                 30 * s, 30 * s);
         qreal infoW = std::min(392 * s, w - 40 * s);
         qreal infoH = std::min(470 * s, h - 40 * s);
@@ -1645,11 +1645,6 @@ protected:
                        QRectF(fr.x() - 20 * s, fr.bottom() + 4 * s,
                               fr.width() + 40 * s, 18 * s));
             }
-            textIn(g, T("Long break 15 min after 4 focus sessions",
-                        "Pausa longa de 15 min após 4 focos"),
-                   fSmall, pal.tertiary,
-                   QRectF(L.lapsCard.x(), L.pomoFieldRect[0].bottom() + 28 * s,
-                          L.lapsCard.width(), 18 * s));
             {
                 bool hov = m_hover == BTN_POMO_INFO;
                 QRectF r = L.pomoInfoLink;
