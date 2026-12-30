@@ -16,7 +16,8 @@ Windows may show a SmartScreen warning because the app is not signed yet. Click 
 - Stopwatch with markers
 - Countdown timer
 - Pomodoro mode
-- Study sessions by subject, with ranking and chart (7 days to 1 year)
+- Study sessions by subject, with ranking, chart (7 days to 1 year) and CSV export
+- Always-on-top mini mode
 - Alarm with built-in melodies or your own sound
 - Light and dark themes
 - English, Portuguese, Spanish, French, German and Italian
