@@ -2440,20 +2440,20 @@ static void DrawRankingButton(Graphics& g, const Layout& L,
                               const Palette& pal, float s) {
     bool hov = g_hoverBtn == BTN_RANKING || g_sessUi == SESS_RANKING;
     RectF r = L.rankingBtn;
-    // faint green identity: ~14% green fill (pale in light theme),
-    // border and icon pulled toward the green accent but readable
+    // weak green tint only: white icon (black in light), subtle
+    // border, hover a touch stronger
     auto mix = [](const Color& a, const Color& b, float k) {
         return Color(255, (BYTE)(a.GetR() + (b.GetR() - a.GetR()) * k),
                      (BYTE)(a.GetG() + (b.GetG() - a.GetG()) * k),
                      (BYTE)(a.GetB() + (b.GetB() - a.GetB()) * k));
     };
-    Color fill((BYTE)(g_dark ? (hov ? 46 : 36) : (hov ? 42 : 32)),
+    Color fill((BYTE)(g_dark ? (hov ? 30 : 18) : (hov ? 26 : 16)),
                pal.green.GetR(), pal.green.GetG(), pal.green.GetB());
     FillRound(g, r, r.Height / 2, fill);
     StrokeRound(g, r, r.Height / 2,
-                mix(pal.border, pal.green, hov ? 0.45f : 0.32f));
+                mix(pal.border, pal.green, hov ? 0.28f : 0.16f));
     float cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2;
-    Pen pen(hov ? pal.text : mix(pal.secondary, pal.green, 0.35f),
+    Pen pen(pal.text,
             1.6f * s);
     pen.SetStartCap(LineCapRound); pen.SetEndCap(LineCapRound);
     pen.SetLineJoin(LineJoinRound);

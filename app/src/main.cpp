@@ -3313,12 +3313,12 @@ protected:
                            const Palette& pal, qreal s) {
         bool hov = m_hover == BTN_RANKING || m_sessUi == SESS_RANKING;
         QRectF r = L.rankingBtn;
-        // faint green fill (~15% alpha dark, pale green light),
-        // greener border, readable green icon
+        // weak green tint only: white icon (black in light),
+        // subtle border, hover a touch stronger
         QColor fill = pal.green;
-        fill.setAlpha(m_dark ? (hov ? 64 : 40) : (hov ? 58 : 36));
+        fill.setAlpha(m_dark ? (hov ? 34 : 20) : (hov ? 30 : 18));
         QColor border = pal.green;
-        border.setAlpha(hov ? 200 : 150);
+        border.setAlpha(hov ? 110 : 70);
         fillRound(g, r, r.height() / 2, pal.surface);
         fillRound(g, r, r.height() / 2, fill);
         strokeRound(g, r, r.height() / 2, border);
@@ -3326,8 +3326,7 @@ protected:
         g.save();
         g.translate(c);
         g.scale(s, s);
-        QColor icon = m_dark ? pal.green : QColor(0, 122, 88);
-        if (!hov && m_dark) icon.setAlpha(225);
+        QColor icon = pal.text; // white on dark, black on light
         g.setPen(QPen(icon, 1.4, Qt::SolidLine,
                       Qt::RoundCap, Qt::RoundJoin));
         g.setBrush(Qt::NoBrush);
