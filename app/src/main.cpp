@@ -455,6 +455,14 @@ public:
         }
         update();
     }
+    void setDemoRankingTip() { // ranking + chart tooltip forced
+        setDemoRanking();
+        m_chartTipBucket = 6;  // today (rightmost bar)
+        m_chartTipSession = 2; // Português (purple top segment)
+        m_chartTipPos = QPointF(-1, -1); // anchor to the segment
+        m_chartTipPinned = true;
+        update();
+    }
     void setDemoRankingMany() { // 10 sessions: scroll + wide list
         static const char* kNames[] = {
             "Matemática", "Biologia", "Português", "História",
@@ -793,6 +801,10 @@ protected:
     }
     void resizeEvent(QResizeEvent* e) override {
         QWidget::resizeEvent(e);
+        if (m_chartTipBucket >= 0) {
+            if (m_chartTipPinned) m_chartTipPos = QPointF(-1, -1);
+            else clearChartTip();
+        }
         update();
     }
 
@@ -3024,6 +3036,125 @@ protected:
     std::vector<std::vector<qint64>> sessWeekSegments() const {
         return sessChartSegments(0);
     }
+    // Shared chart plot geometry: drawRankingChart and the
+    // segment tooltip hit test both recompute from this, so
+    // hover/click always matches the painted bars (all periods).
+    struct SessChartPlot {
+        QRectF plot;
+        qreal baseY = 0, topY = 0, slotW = 0, barW = 0;
+        std::vector<QDate> starts;
+        std::vector<std::vector<qint64>> buckets; // [bucket][session]
+        std::vector<qint64> totals;
+        qint64 maxMs = 0;
+    };
+    SessChartPlot sessChartPlot(qreal s) const {
+        SessRankingGeom gm = sessRankingGeom(s);
+        qreal cs = gm.cs;
+        QRectF card = sessRankingCard(s);
+        QRectF right = sessRankingRightCol(card, s, cs);
+        SessChartPlot cp;
+        cp.plot = QRectF(right.x(),
+                         sessRankingChartTop(card, s, cs) + 48 * cs,
+                         right.width(), gm.plotH * cs);
+        cp.baseY = cp.plot.bottom() - 24 * cs; // room for x labels
+        cp.topY = cp.plot.y() + 24 * cs; // room for value labels
+        cp.buckets = sessChartSegments(m_chartPeriod, &cp.starts);
+        int n = int(cp.buckets.size());
+        cp.totals.assign(size_t(n), 0);
+        for (int d = 0; d < n; ++d) {
+            for (qint64 v : cp.buckets[size_t(d)])
+                cp.totals[size_t(d)] += v;
+            cp.maxMs = std::max(cp.maxMs, cp.totals[size_t(d)]);
+        }
+        cp.slotW = n > 0 ? cp.plot.width() / n : cp.plot.width();
+        // 30 daily bars stay thinner; weekly/monthly a bit wider
+        cp.barW = m_chartPeriod == 1
+                      ? cp.slotW * 0.62
+                      : std::min(44 * cs, cp.slotW * 0.62);
+        return cp;
+    }
+    // Painted rect + time of one stacked segment; false if the
+    // bucket/session has no segment in the current period.
+    bool sessChartSegmentRect(qreal s, int bucket, int session,
+                              QRectF& rect, qint64& ms) const {
+        SessChartPlot cp = sessChartPlot(s);
+        int n = int(cp.buckets.size());
+        if (bucket < 0 || bucket >= n || session < 0 ||
+            session >= int(m_sessions.size()) || cp.maxMs <= 0)
+            return false;
+        qint64 total = cp.totals[size_t(bucket)];
+        ms = cp.buckets[size_t(bucket)][size_t(session)];
+        if (total <= 0 || ms <= 0) return false;
+        qreal totalH = (cp.baseY - cp.topY) * qreal(total) / cp.maxMs;
+        qreal cx = cp.plot.x() + cp.slotW * (bucket + 0.5);
+        qreal y = cp.baseY;
+        for (int i = 0; i <= session; ++i) {
+            qint64 v = cp.buckets[size_t(bucket)][size_t(i)];
+            if (v <= 0) continue;
+            qreal segH = totalH * qreal(v) / qreal(total);
+            if (i == session) {
+                rect = QRectF(cx - cp.barW / 2, y - segH, cp.barW,
+                              segH);
+                return true;
+            }
+            y -= segH;
+        }
+        return false;
+    }
+    // Segment under a point. Exact bar first; then a forgiving
+    // pass (whole slot wide, a few px taller) so thin 30-day
+    // bars and short segments are still hoverable/tappable.
+    bool sessChartSegmentHit(qreal s, const QPointF& p, int& bucket,
+                             int& session) const {
+        SessChartPlot cp = sessChartPlot(s);
+        qreal cs = sessRankingScale(s);
+        int n = int(cp.buckets.size());
+        if (cp.maxMs <= 0 || m_sessions.empty()) return false;
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int d = 0; d < n; ++d) {
+                qint64 total = cp.totals[size_t(d)];
+                if (total <= 0) continue;
+                qreal totalH =
+                    (cp.baseY - cp.topY) * qreal(total) / cp.maxMs;
+                qreal cx = cp.plot.x() + cp.slotW * (d + 0.5);
+                qreal x = pass == 0 ? cx - cp.barW / 2
+                                    : cx - cp.slotW / 2;
+                qreal w = pass == 0 ? cp.barW : cp.slotW;
+                if (p.x() < x || p.x() > x + w) continue;
+                qreal y = cp.baseY;
+                for (size_t i = 0; i < m_sessions.size(); ++i) {
+                    qint64 v = cp.buckets[size_t(d)][i];
+                    if (v <= 0) continue;
+                    qreal segH = totalH * qreal(v) / qreal(total);
+                    qreal pad = pass == 0 ? 0 : 3 * cs;
+                    if (p.y() >= y - segH - pad && p.y() <= y + pad) {
+                        bucket = d;
+                        session = int(i);
+                        return true;
+                    }
+                    y -= segH;
+                }
+            }
+        }
+        return false;
+    }
+    QColor sessChartSegmentColor(int session,
+                                 const Palette& pal) const {
+        static const QColor kSeg[] = {
+            QColor(80, 227, 194), QColor(108, 178, 245),
+            QColor(177, 140, 255), QColor(255, 184, 107),
+            QColor(255, 126, 182), QColor(77, 208, 216),
+            QColor(245, 215, 110), QColor(156, 204, 101)};
+        if (session == 0) return pal.green;
+        QColor c = kSeg[session % 8];
+        if (!m_dark) c = c.darker(118);
+        return c;
+    }
+    void clearChartTip() {
+        m_chartTipBucket = -1;
+        m_chartTipSession = -1;
+        m_chartTipPinned = false;
+    }
     static QString sessChartFormatMs(qint64 ms) { // compact h/m label
         qint64 mins = ms / 60000;
         if (mins < 60) return QString::asprintf("%lldm", (long long)mins);
@@ -3308,6 +3439,62 @@ protected:
         textIn(g, label, fBtn, primary ? pal.primaryText : pal.text, r);
     }
 
+    // Opaque tooltip for the hovered/pinned chart segment:
+    // color dot + session name + that segment's time in the
+    // current period bucket. Follows the mouse (m_chartTipPos);
+    // a pinned tip with pos (-1,-1) anchors to the segment.
+    // Clamped inside the ranking card, flips below the cursor
+    // near the top so it never spills over the backdrop.
+    void drawChartTip(QPainter& g, const QRectF& card, qreal s,
+                      qreal cs, const Palette& pal) {
+        if (m_chartTipBucket < 0 || m_exportMenu || m_periodMenu)
+            return;
+        QRectF seg;
+        qint64 ms = 0;
+        if (!sessChartSegmentRect(s, m_chartTipBucket,
+                                  m_chartTipSession, seg, ms))
+            return;
+        QString name = m_sessions[size_t(m_chartTipSession)].name;
+        QString time = sessFormatMs(ms);
+        QFont fName = font(13.5 * cs, true);
+        QFont fTime = font(13 * cs, true);
+        qreal nameW = QFontMetricsF(fName, g.device())
+                          .horizontalAdvance(name);
+        qreal timeW = QFontMetricsF(fTime, g.device())
+                          .horizontalAdvance(time);
+        qreal tipW = std::min(card.width() - 16 * cs,
+                              std::max(nameW + 46 * cs,
+                                       timeW + 28 * cs));
+        qreal tipH = 58 * cs;
+        QPointF anchor = m_chartTipPos.x() >= 0 ? m_chartTipPos
+                                                : seg.center();
+        qreal x = anchor.x() + 14 * cs;
+        qreal y = anchor.y() - tipH - 12 * cs;
+        if (y < card.y() + 8 * cs) y = anchor.y() + 16 * cs;
+        x = std::clamp(x, card.x() + 8 * cs,
+                       card.right() - 8 * cs - tipW);
+        y = std::clamp(y, card.y() + 8 * cs,
+                       card.bottom() - 8 * cs - tipH);
+        QRectF tip(x, y, tipW, tipH);
+        fillRound(g, tip.translated(0, 4 * cs), 10 * cs,
+                  QColor(0, 0, 0, 110));
+        fillRound(g, tip, 10 * cs, pal.hoverBg); // opaque
+        strokeRound(g, tip, 10 * cs, pal.border);
+        QColor dot = sessChartSegmentColor(m_chartTipSession, pal);
+        fillRound(g, QRectF(tip.x() + 12 * cs, tip.y() + 13 * cs,
+                            10 * cs, 10 * cs),
+                  5 * cs, dot);
+        QString elided = QFontMetricsF(fName, g.device()).elidedText(
+            name, Qt::ElideRight, int(tipW - 42 * cs));
+        textIn(g, elided, fName, pal.text,
+               QRectF(tip.x() + 30 * cs, tip.y() + 6 * cs,
+                      tipW - 42 * cs, 24 * cs),
+               Qt::AlignLeft);
+        textIn(g, time, fTime, pal.secondary,
+               QRectF(tip.x() + 12 * cs, tip.y() + 30 * cs,
+                      tipW - 24 * cs, 22 * cs),
+               Qt::AlignLeft);
+    }
     // Stacked bars for the selected period + period select +
     // Export select, below the ranking.
     void drawRankingChart(QPainter& g, const QRectF& card, qreal s,
@@ -3348,19 +3535,15 @@ protected:
                 g, QPointF(periodBtn.right() - 15 * cs,
                            periodBtn.center().y()), cs, fg);
         }
-        std::vector<QDate> starts;
-        auto buckets = sessChartSegments(m_chartPeriod, &starts);
+        SessChartPlot cp = sessChartPlot(s);
+        const auto& starts = cp.starts;
+        const auto& buckets = cp.buckets;
+        const auto& totals = cp.totals;
         int n = int(buckets.size());
-        std::vector<qint64> totals(size_t(n), 0);
-        qint64 maxMs = 0;
-        for (int d = 0; d < n; ++d) {
-            for (qint64 v : buckets[size_t(d)]) totals[size_t(d)] += v;
-            maxMs = std::max(maxMs, totals[size_t(d)]);
-        }
-        QRectF plot(hx, sectionY + 48 * cs, right.width(),
-                    gm.plotH * cs);
-        qreal baseY = plot.bottom() - 24 * cs; // room for x labels
-        qreal topY = plot.y() + 24 * cs; // room for value labels
+        qint64 maxMs = cp.maxMs;
+        QRectF plot = cp.plot;
+        qreal baseY = cp.baseY;
+        qreal topY = cp.topY;
         // subtle gridline at the max + baseline
         QColor grid = pal.border;
         grid.setAlpha(m_dark ? 110 : 160);
@@ -3370,11 +3553,6 @@ protected:
         g.setPen(QPen(pal.border, 1 * cs));
         g.drawLine(QPointF(plot.x(), baseY),
                    QPointF(plot.right(), baseY));
-        static const QColor kSeg[] = {
-            QColor(80, 227, 194), QColor(108, 178, 245),
-            QColor(177, 140, 255), QColor(255, 184, 107),
-            QColor(255, 126, 182), QColor(77, 208, 216),
-            QColor(245, 215, 110), QColor(156, 204, 101)};
         int tallest = 0;
         for (int d = 1; d < n; ++d)
             if (totals[size_t(d)] > totals[size_t(tallest)]) tallest = d;
@@ -3394,11 +3572,10 @@ protected:
             {"J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"},
             {"J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"},
             {"G", "F", "M", "A", "M", "G", "L", "A", "S", "O", "N", "D"}};
-        qreal slotW = plot.width() / n;
-        // 30 daily bars stay thinner; weekly/monthly a bit wider
-        qreal barW = m_chartPeriod == 1
-                         ? slotW * 0.62
-                         : std::min(44 * cs, slotW * 0.62);
+        qreal slotW = cp.slotW;
+        qreal barW = cp.barW;
+        const bool tipActive = m_chartTipBucket >= 0 &&
+                               !m_exportMenu && !m_periodMenu;
         QFont fVal = font(11.5 * cs, true);
         QFont fDay = font(11.5 * cs, false);
         QFont fDaySemi = font(11.5 * cs, true);
@@ -3418,17 +3595,29 @@ protected:
                 clip.addRoundedRect(bar, 4 * cs, 4 * cs);
                 clip.addRect(QRectF(x, baseY - 4 * cs, barW, 4 * cs));
                 g.setClipPath(clip);
+                QRectF tipSeg;
                 for (size_t i = 0; i < m_sessions.size(); ++i) {
                     qint64 v = buckets[size_t(d)][i];
                     if (v <= 0) continue;
                     qreal segH = totalH * qreal(v) / qreal(total);
-                    QColor c = kSeg[i % 8];
-                    if (!m_dark) c = c.darker(118);
-                    if (i == 0) c = pal.green;
+                    QColor c = sessChartSegmentColor(int(i), pal);
+                    bool isTip = tipActive && d == m_chartTipBucket &&
+                                 int(i) == m_chartTipSession;
+                    if (isTip) {
+                        c = c.lighter(m_dark ? 128 : 112);
+                        tipSeg = QRectF(x, y - segH, barW, segH);
+                    } else if (tipActive) {
+                        c.setAlpha(145); // dim the rest
+                    }
                     g.fillRect(QRectF(x, y - segH, barW, segH + 1), c);
                     y -= segH;
                 }
                 g.restore();
+                if (!tipSeg.isNull()) // hovered segment outline
+                    strokeRound(g,
+                                tipSeg.adjusted(-1 * cs, -1 * cs,
+                                                1 * cs, 1 * cs),
+                                4 * cs, pal.text, 1.8 * cs);
                 if (isCurrent) { // current period: green outline
                     QPainterPath outline;
                     outline.addRoundedRect(bar, 4 * cs, 4 * cs);
@@ -3516,6 +3705,7 @@ protected:
                Qt::AlignLeft);
         drawChevronDown(g, QPointF(gx + 21 * cs + lw + 10 * cs,
                                    btn.center().y()), cs, fg);
+        drawChartTip(g, card, s, cs, pal);
     }
     void paintSessionUi(QPainter& g, const Layout& L, const Palette& pal,
                         qreal s, const QFont& fBtn, const QFont& fSmall,
@@ -4000,6 +4190,7 @@ protected:
                 if (kind == 12) m_sessUi = m_sessReturnUi;
                 break;
             case SESS_RANKING:
+                clearChartTip();
                 if (kind == 13) {
                     m_exportMenu = false; m_periodMenu = false;
                     m_sessUi = SESS_NONE;
@@ -4901,6 +5092,7 @@ protected:
             case BTN_RANKING:
                 m_langMenu = false;
                 m_exportMenu = false; m_periodMenu = false;
+                clearChartTip();
                 sessSync();
                 m_sessScroll = 0;
                 m_sessUi = SESS_RANKING;
@@ -4973,14 +5165,44 @@ protected:
         if (m_sessUi != SESS_NONE) {
             int kind, idx;
             sessHit(computeLayout(), scale(), e->position(), kind, idx);
-            if (kind != m_sessHoverKind || idx != m_sessHoverIdx) {
-                m_sessHoverKind = kind;
-                m_sessHoverIdx = idx;
-                update();
+            bool changed = kind != m_sessHoverKind ||
+                           idx != m_sessHoverIdx;
+            m_sessHoverKind = kind;
+            m_sessHoverIdx = idx;
+            bool tipHit = false;
+            if (m_sessUi == SESS_RANKING) {
+                int bucket, session;
+                if (!m_exportMenu && !m_periodMenu &&
+                    sessChartSegmentHit(scale(), e->position(),
+                                        bucket, session)) {
+                    tipHit = true;
+                    if (bucket != m_chartTipBucket ||
+                        session != m_chartTipSession ||
+                        m_chartTipPos != e->position()) {
+                        m_chartTipBucket = bucket;
+                        m_chartTipSession = session;
+                        m_chartTipPos = e->position();
+                        m_chartTipPinned = false; // hover follows
+                        changed = true;
+                    }
+                } else if (!m_chartTipPinned &&
+                           m_chartTipBucket >= 0) {
+                    clearChartTip();
+                    changed = true;
+                }
+            }
+            if (changed) {
+                if (m_sessUi == SESS_RANKING) // tooltip follows mouse
+                    update(sessRankingCard(scale())
+                               .adjusted(-4, -4, 4, 4)
+                               .toAlignedRect());
+                else
+                    update();
             }
             int hit = hitButton(computeLayout(), e->position());
-            setCursor(kind != 0 || hit != BTN_NONE ? Qt::PointingHandCursor
-                                                   : Qt::ArrowCursor);
+            setCursor(kind != 0 || tipHit || hit != BTN_NONE
+                          ? Qt::PointingHandCursor
+                          : Qt::ArrowCursor);
             return;
         }
         Layout L = computeLayout();
@@ -5002,6 +5224,10 @@ protected:
                       ? Qt::PointingHandCursor : Qt::ArrowCursor);
     }
     void leaveEvent(QEvent*) override {
+        if (m_chartTipBucket >= 0 && !m_chartTipPinned) {
+            clearChartTip();
+            update();
+        }
         if (m_copyHoverIdx != -1) { m_copyHoverIdx = -1; update(); }
         if (m_hover != BTN_NONE) {
             m_hover = BTN_NONE;
@@ -5050,6 +5276,22 @@ protected:
                 QRectF card = sessRankingCard(scale());
                 if (!card.contains(e->position()))
                     kind = 13;
+            }
+            if (m_sessUi == SESS_RANKING && kind == 0 &&
+                !m_exportMenu && !m_periodMenu) {
+                int bucket, session;
+                if (sessChartSegmentHit(scale(), e->position(),
+                                        bucket, session)) {
+                    m_chartTipBucket = bucket;
+                    m_chartTipSession = session;
+                    m_chartTipPos = e->position();
+                    m_chartTipPinned = true; // click/touch pins it
+                    update(sessRankingCard(scale())
+                               .adjusted(-4, -4, 4, 4)
+                               .toAlignedRect());
+                    setFocus();
+                    return;
+                }
             }
             sessHandleClick(kind, idx);
             setFocus();
@@ -5343,6 +5585,11 @@ private:
     bool m_exportMenu = false; // ranking Export dropdown open
     bool m_periodMenu = false; // ranking chart period dropdown open
     int m_chartPeriod = 0; // 0=7 days, 1=30 days, 2=3 months, 3=1 year
+    // chart segment tooltip: bucket/session + anchor (mouse pos,
+    // or (-1,-1) = segment center when pinned across a resize)
+    int m_chartTipBucket = -1, m_chartTipSession = -1;
+    QPointF m_chartTipPos{-1, -1};
+    bool m_chartTipPinned = false; // click/touch pinned it
     QSize m_savedSize, m_preFullSize;
     bool m_preFullMaximized = false;
     bool m_demoMaximized = false; // screenshot checks only
@@ -5445,6 +5692,9 @@ int main(int argc, char* argv[]) {
             if (args[shotIdx + 1].contains(QStringLiteral("-light")))
                 w.setDemoLight();
             w.setDemoRankingExport();
+        } else if (args[shotIdx + 1].startsWith(
+                       QStringLiteral("ranking-charttip"))) {
+            w.setDemoRankingTip();
         } else if (args[shotIdx + 1].startsWith(
                        QStringLiteral("ranking-many"))) {
             w.setDemoRankingMany();

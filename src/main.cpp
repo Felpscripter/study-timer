@@ -247,6 +247,12 @@ static long long g_markerCopiedUntilMs = 0;
 static bool g_rankingExportOpen = false; // Export select in ranking modal
 static int g_chartPeriod = 0; // ranking chart: 0=7d 1=30d 2=3mo 3=1y
 static bool g_chartPeriodOpen = false; // period select in ranking modal
+// Chart segment tooltip: bar/session under the mouse (or pinned by
+// a click, so a tap shows it too), following the mouse position.
+static int g_chartTipBar = -1, g_chartTipSess = -1;
+static float g_chartTipX = 0, g_chartTipY = 0;
+static bool g_chartTipPinned = false;
+static void SessChartTipClear(); // fwd, defined with the chart
 static float g_scale = 1.0f;                    // escala efetiva da interface
 static float g_baseScale = 1.0f;                // escala DPI do monitor
 static bool g_fullscreen = false;
@@ -1172,7 +1178,7 @@ static void SessHandleClick(int kind, int idx) {
             else if (kind == 3) SessOpenEdit(idx, SESS_DROPDOWN);
             else if (kind == 4) { g_deleteIdx = idx; g_sessUi = SESS_DELETE; }
             else if (kind == 5) SessOpenEdit(-1, SESS_DROPDOWN);
-            else if (kind == 13) { g_rankScroll = 0; g_rankingExportOpen = false; g_chartPeriodOpen = false; g_sessUi = SESS_RANKING; }
+            else if (kind == 13) { g_rankScroll = 0; g_rankingExportOpen = false; g_chartPeriodOpen = false; SessChartTipClear(); g_sessUi = SESS_RANKING; }
             else if (kind == 8) { g_sessReturnUi = SESS_DROPDOWN; g_sessUi = SESS_INFO; }
             else g_sessUi = SESS_NONE; // clique fora fecha
             break;
@@ -1190,22 +1196,28 @@ static void SessHandleClick(int kind, int idx) {
         case SESS_RANKING:
             if (kind == 15) { // CSV option of the Export select
                 g_rankingExportOpen = false;
+                SessChartTipClear();
                 ExportSessionsCsv();
             } else if (kind == 17) { // period option (idx = period)
                 g_chartPeriod = idx;
                 g_chartPeriodOpen = false;
+                SessChartTipClear();
                 SaveState();
             } else if (kind == 14) {
                 g_rankingExportOpen = !g_rankingExportOpen;
                 g_chartPeriodOpen = false;
+                SessChartTipClear();
             } else if (kind == 16) {
                 g_chartPeriodOpen = !g_chartPeriodOpen;
                 g_rankingExportOpen = false;
+                SessChartTipClear();
             } else if (g_rankingExportOpen || g_chartPeriodOpen) {
-                // click outside closes the open select only
+                // click outside closes the open select only; a
+                // segment click there pins its tooltip instead
+                // (set by the mouse handler before this runs)
                 g_rankingExportOpen = false;
                 g_chartPeriodOpen = false;
-            } else if (kind == 12) { g_sessUi = SESS_NONE; g_rankingExportOpen = false; g_chartPeriodOpen = false; } // X ou clique fora
+            } else if (kind == 12) { g_sessUi = SESS_NONE; g_rankingExportOpen = false; g_chartPeriodOpen = false; SessChartTipClear(); } // X ou clique fora
             break;
         default: break;
     }
@@ -2517,6 +2529,180 @@ static void DrawSessButton(Graphics& g, const RectF& r,
     DrawTextIn(g, label, fBtn, primary ? pal.primaryText : pal.text, r);
 }
 
+static void SessChartTipClear() {
+    g_chartTipBar = -1;
+    g_chartTipSess = -1;
+    g_chartTipPinned = false;
+}
+static Color SessChartSegColor(const Palette& pal, size_t i) {
+    static const Color kSeg[8] = {
+        Color(255, 80, 227, 194), Color(255, 108, 178, 245),
+        Color(255, 177, 140, 255), Color(255, 255, 184, 107),
+        Color(255, 255, 126, 182), Color(255, 77, 208, 216),
+        Color(255, 245, 215, 110), Color(255, 156, 204, 101)};
+    Color c = i == 0 ? pal.green : kSeg[i % 8];
+    if (!g_dark && i != 0)
+        c = Color(255, (BYTE)(c.GetR() * 0.82f),
+                  (BYTE)(c.GetG() * 0.82f), (BYTE)(c.GetB() * 0.82f));
+    return c;
+}
+// One stacked segment's exact on-screen rect, shared by painting
+// (fills + hover highlight) and hit-testing (tooltip), so the two
+// can never drift apart in any period or card size.
+struct SessChartSegRect {
+    int bar = -1;
+    int sess = -1;
+    long long value = 0;
+    RectF rect;
+};
+static std::vector<SessChartSegRect> SessChartSegmentRects(
+    const RectF& card, float s, const std::vector<SessChartBar>& bars) {
+    std::vector<SessChartSegRect> out;
+    int nb = (int)bars.size();
+    if (nb == 0) return out;
+    float ms = SessModalScale(s);
+    long long maxMs = 0;
+    for (const auto& b : bars) maxMs = std::max(maxMs, b.total);
+    if (maxMs <= 0) return out;
+    RectF plot = SessRankingPlotRect(card, s);
+    float baseY = plot.GetBottom() - 24 * ms;
+    float topY = plot.Y + 20 * ms;
+    float slotW = plot.Width / (float)nb;
+    float barW = std::min(42 * ms, slotW * 0.58f);
+    for (int d = 0; d < nb; ++d) {
+        if (bars[d].total <= 0) continue;
+        float x = plot.X + slotW * (d + 0.5f) - barW / 2;
+        float totalH =
+            (baseY - topY) * (float)bars[d].total / (float)maxMs;
+        float y = baseY;
+        for (size_t i = 0; i < g_sessions.size(); ++i) {
+            long long v = bars[d].segs[i];
+            if (v <= 0) continue;
+            float segH = totalH * (float)v / (float)bars[d].total;
+            out.push_back({d, (int)i, v,
+                           RectF(x, y - segH, barW, segH)});
+            y -= segH;
+        }
+    }
+    return out;
+}
+// Segment under a point, or false. Exact rect first; then a small
+// tolerance so a sliver segment (few minutes in a tall bar, thin
+// 30-day bars) is still hoverable.
+static bool SessChartSegmentAt(const RectF& card, float s, float x,
+                               float y, int& bar, int& sess) {
+    float ms = SessModalScale(s);
+    auto segs = SessChartSegmentRects(card, s, SessChartBars());
+    for (const auto& sg : segs)
+        if (Inside(sg.rect, x, y)) {
+            bar = sg.bar; sess = sg.sess; return true;
+        }
+    for (const auto& sg : segs) {
+        RectF r(sg.rect.X - 2 * ms, sg.rect.Y - 3 * ms,
+                sg.rect.Width + 4 * ms, sg.rect.Height + 6 * ms);
+        if (Inside(r, x, y)) {
+            bar = sg.bar; sess = sg.sess; return true;
+        }
+    }
+    return false;
+}
+// Hover/click update for the segment tooltip. Returns true when
+// the visible tooltip changed (caller repaints). A click pins the
+// tooltip at the segment (tap-friendly); moving then follows any
+// segment hovered and keeps the last one when leaving the bars,
+// until a click elsewhere, a menu, scroll, Esc or close clears it.
+// Points over the period/Export controls or their open menus
+// never show a segment tooltip.
+static bool SessChartTipUpdate(float s, float x, float y, bool click) {
+    RectF card = SessRankingCard(s);
+    bool overControl =
+        Inside(SessRankingPeriodRect(card, s), x, y) ||
+        Inside(SessRankingExportRect(card, s), x, y) ||
+        (g_chartPeriodOpen &&
+         Inside(SessRankingPeriodMenuRect(card, s), x, y)) ||
+        (g_rankingExportOpen &&
+         Inside(SessRankingExportMenuRect(card, s), x, y));
+    int bar = -1, sess = -1;
+    bool hit = !overControl && Inside(card, x, y) &&
+               SessChartSegmentAt(card, s, x, y, bar, sess);
+    if (click) {
+        if (!hit) {
+            bool had = g_chartTipBar >= 0;
+            SessChartTipClear();
+            return had;
+        }
+        g_chartTipBar = bar;
+        g_chartTipSess = sess;
+        g_chartTipX = x;
+        g_chartTipY = y;
+        g_chartTipPinned = true;
+        return true;
+    }
+    if (hit) {
+        bool changed = bar != g_chartTipBar || sess != g_chartTipSess ||
+                       x != g_chartTipX || y != g_chartTipY;
+        g_chartTipBar = bar;
+        g_chartTipSess = sess;
+        g_chartTipX = x;
+        g_chartTipY = y;
+        return changed;
+    }
+    if (g_chartTipPinned) return false; // sticky until dismissed
+    bool had = g_chartTipBar >= 0;
+    SessChartTipClear();
+    return had;
+}
+// Opaque tooltip following the mouse: color dot, session name and
+// that segment's time (live for the active session). Drawn after
+// the chart, before the dropdown menus so they stay on top.
+static void DrawRankingChartTooltip(Graphics& g, const RectF& card,
+                                    float s, const Palette& pal) {
+    if (g_chartTipBar < 0 || g_chartTipSess < 0 ||
+        g_chartTipSess >= (int)g_sessions.size())
+        return;
+    auto bars = SessChartBars();
+    if (g_chartTipBar >= (int)bars.size()) return;
+    long long value = bars[g_chartTipBar].segs[(size_t)g_chartTipSess];
+    if (value <= 0) return;
+    float ms = SessModalScale(s), ratio = ms / s;
+    Font* fName = MakeFont(13 * ratio, true);
+    Font* fTime = MakeFont(13 * ratio, false);
+    std::wstring name = g_sessions[g_chartTipSess].name;
+    std::wstring time = SessFormatMs(value);
+    float nameW = Measure(g, name, fName).Width;
+    float timeW = Measure(g, time, fTime).Width;
+    // dot + gaps + name + separator + time + padding
+    float w = 12 * ms + 10 * ms + 8 * ms + nameW + 8 * ms + timeW +
+              12 * ms;
+    w = std::min(w, card.Width - 16 * ms);
+    float h = 38 * ms;
+    float x = g_chartTipX + 14 * ms;
+    float y = g_chartTipY - h - 12 * ms; // above the cursor
+    if (y < card.Y + 8 * ms) y = g_chartTipY + 16 * ms; // flip below
+    x = std::max(card.X + 8 * ms,
+                 std::min(x, card.GetRight() - 8 * ms - w));
+    y = std::max(card.Y + 8 * ms,
+                 std::min(y, card.GetBottom() - 8 * ms - h));
+    RectF tip(x, y, w, h);
+    FillRound(g, RectF(tip.X, tip.Y + 4 * ms, tip.Width, tip.Height),
+              10 * ms, Color(90, 0, 0, 0));
+    FillRound(g, tip, 10 * ms, pal.hoverBg);
+    StrokeRound(g, tip, 10 * ms, pal.border);
+    float cy = tip.Y + tip.Height / 2;
+    FillRound(g, RectF(tip.X + 12 * ms, cy - 5 * ms, 10 * ms, 10 * ms),
+              5 * ms, SessChartSegColor(pal, (size_t)g_chartTipSess));
+    float avail = w - 12 * ms - 10 * ms - 8 * ms - 8 * ms - timeW -
+                  12 * ms;
+    DrawTextIn(g, name, fName, pal.text,
+               RectF(tip.X + 30 * ms, tip.Y, std::max(avail, 0.0f),
+                     tip.Height),
+               StringAlignmentNear);
+    DrawTextIn(g, time, fTime, pal.secondary,
+               RectF(tip.GetRight() - 12 * ms - timeW, tip.Y, timeW,
+                     tip.Height),
+               StringAlignmentFar);
+}
+
 // Grafico do periodo selecionado (barras empilhadas por sessao),
 // select de periodo no titulo e select Exportar abaixo do ranking.
 static void DrawRankingChart(Graphics& g, const RectF& card, float s,
@@ -2561,11 +2747,9 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
         Pen base(pal.border, 1.0f * ms);
         g.DrawLine(&base, plot.X, baseY, plot.GetRight(), baseY);
     }
-    static const Color kSeg[8] = {
-        Color(255, 80, 227, 194), Color(255, 108, 178, 245),
-        Color(255, 177, 140, 255), Color(255, 255, 184, 107),
-        Color(255, 255, 126, 182), Color(255, 77, 208, 216),
-        Color(255, 245, 215, 110), Color(255, 156, 204, 101)};
+    // exact segment rects, shared with tooltip hit-testing
+    auto segRects = SessChartSegmentRects(card, s, bars);
+    size_t segIdx = 0;
     int tallest = 0;
     for (int d = 1; d < nb; ++d)
         if (bars[d].total > bars[tallest].total) tallest = d;
@@ -2591,19 +2775,28 @@ static void DrawRankingChart(Graphics& g, const RectF& card, float s,
             RoundRectPath(clip, bar, barR);
             clip.AddRectangle(RectF(x, baseY - barR, barW, barR));
             g.SetClip(&clip);
-            float y = baseY;
-            for (size_t i = 0; i < g_sessions.size(); ++i) {
-                long long v = bars[d].segs[i];
-                if (v <= 0) continue;
-                float segH = totalH * (float)v / (float)bars[d].total;
-                Color c = i == 0 ? pal.green : kSeg[i % 8];
-                if (!g_dark && i != 0)
-                    c = Color(255, (BYTE)(c.GetR() * 0.82f),
-                              (BYTE)(c.GetG() * 0.82f),
-                              (BYTE)(c.GetB() * 0.82f));
-                SolidBrush brush(c);
-                g.FillRectangle(&brush, x, y - segH, barW, segH + 1);
-                y -= segH;
+            while (segIdx < segRects.size() &&
+                   segRects[segIdx].bar == d) {
+                const SessChartSegRect& sg = segRects[segIdx++];
+                SolidBrush brush(
+                    SessChartSegColor(pal, (size_t)sg.sess));
+                g.FillRectangle(&brush, sg.rect.X, sg.rect.Y,
+                                sg.rect.Width, sg.rect.Height + 1);
+                if (sg.bar == g_chartTipBar &&
+                    sg.sess == g_chartTipSess) {
+                    // hovered/pinned segment: brighten + outline
+                    Color glow = g_dark ? Color(80, 255, 255, 255)
+                                        : Color(70, 0, 0, 0);
+                    SolidBrush glowBrush(glow);
+                    g.FillRectangle(&glowBrush, sg.rect.X, sg.rect.Y,
+                                    sg.rect.Width, sg.rect.Height);
+                    Pen pen(pal.text, 1.6f * ms);
+                    float inset = 0.8f * ms;
+                    g.DrawRectangle(
+                        &pen, sg.rect.X + inset, sg.rect.Y + inset,
+                        sg.rect.Width - 2 * inset,
+                        std::max(sg.rect.Height - 2 * inset, 1.0f));
+                }
             }
             g.Restore(st);
             if (isToday) { // periodo atual destacado com contorno verde
@@ -2837,6 +3030,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
                              left.Width - 24 * ms, 96 * ms),
                        StringAlignmentCenter, StringAlignmentNear);
             DrawRankingChart(g, card, s, pal);
+            DrawRankingChartTooltip(g, card, s, pal);
             DrawRankingExportMenu(g, card, s, pal);
             DrawRankingPeriodMenu(g, card, s, pal);
             return;
@@ -2934,6 +3128,7 @@ static void PaintSessionUi(Graphics& g, const Layout& L, const Palette& pal,
                        StringAlignmentNear);
         }
         DrawRankingChart(g, card, s, pal);
+        DrawRankingChartTooltip(g, card, s, pal);
         DrawRankingExportMenu(g, card, s, pal);
         DrawRankingPeriodMenu(g, card, s, pal);
         return;
@@ -4979,6 +5174,7 @@ static void DoButton(int id) {
             g_rankScroll = 0;
             g_rankingExportOpen = false;
             g_chartPeriodOpen = false;
+            SessChartTipClear();
             g_sessUi = SESS_RANKING;
             InvalidateRect(g_hwnd, nullptr, FALSE);
             break;
@@ -5194,15 +5390,21 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 int kind, idx;
                 SessHit(L, g_scale, x, y, kind, idx);
                 int winHit = HitButton(L, x, y);
+                // chart segment tooltip follows the mouse
+                bool tipChanged = g_sessUi == SESS_RANKING &&
+                                  SessChartTipUpdate(g_scale, x, y,
+                                                     false);
                 if (kind != g_sessHoverKind || idx != g_sessHoverIdx ||
-                    winHit != g_hoverBtn) {
+                    winHit != g_hoverBtn || tipChanged) {
                     g_sessHoverKind = kind;
                     g_sessHoverIdx = idx;
                     g_hoverBtn = winHit;
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
                 SetCursor(LoadCursorW(nullptr,
-                    (kind != 0 || winHit != BTN_NONE) ? IDC_HAND : IDC_ARROW));
+                    (kind != 0 || winHit != BTN_NONE ||
+                     (g_sessUi == SESS_RANKING && g_chartTipBar >= 0))
+                        ? IDC_HAND : IDC_ARROW));
                 if (!g_trackingMouse) {
                     TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
                     TrackMouseEvent(&tme);
@@ -5255,6 +5457,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_langHover = -1;
             g_sessHoverKind = 0;
             g_sessHoverIdx = -2;
+            if (g_chartTipBar >= 0) {
+                SessChartTipClear();
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
             if (g_hoverBtn != BTN_NONE) {
                 g_hoverBtn = BTN_NONE;
                 KickHoverAnim();
@@ -5280,6 +5486,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (g_sessUi == SESS_INFO && kind == 0 &&
                     !Inside(SessCardRect(400, 392, g_scale), x, y))
                     kind = 12; // clique fora volta
+                if (g_sessUi == SESS_RANKING && kind == 0)
+                    // click also shows/pins the segment tooltip;
+                    // a click elsewhere in the card dismisses it.
+                    // Control clicks (kind != 0) clear it in
+                    // SessHandleClick.
+                    SessChartTipUpdate(g_scale, x, y, true);
                 SessHandleClick(kind, idx);
                 SetFocus(hwnd);
                 return 0;
@@ -5401,6 +5613,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_sessUi == SESS_RANKING) {
                 g_rankingExportOpen = false;
                 g_chartPeriodOpen = false;
+                SessChartTipClear();
                 int maxScroll = std::max(
                     0, (int)g_sessions.size() -
                            SessRankingVisible(g_scale));
@@ -5478,6 +5691,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (g_sessUi != SESS_NONE) {
                 if (wp == VK_ESCAPE) {
+                    if (g_sessUi == SESS_RANKING)
+                        SessChartTipClear();
                     if (g_sessUi == SESS_RANKING &&
                         (g_rankingExportOpen || g_chartPeriodOpen)) {
                         g_rankingExportOpen = false;
@@ -5664,6 +5879,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_SIZE:
             UpdateEffectiveScale(LOWORD(lp), HIWORD(lp));
+            SessChartTipClear(); // segment geometry moved
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         case WM_EXITSIZEMOVE:
