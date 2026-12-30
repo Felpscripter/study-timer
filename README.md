@@ -24,7 +24,7 @@ Windows may show a SmartScreen warning because the app is not signed yet. Click 
 - Fullscreen
 - Your time is saved when you close the app
 
-Shortcuts are in the app, under **Help**.
+Shortcuts are in the app, under **Help**. Your data stays on your device: see [Privacy](PRIVACY.md).
 
 ## License
 
