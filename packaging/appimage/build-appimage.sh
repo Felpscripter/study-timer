@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Builds StudyTimer-x86_64.AppImage (runs on any Linux distro).
-# Requirements: cmake, a C++ compiler, Qt 6 dev packages, curl.
-# Usage: ./packaging/appimage/build-appimage.sh [output-dir]
 set -euo pipefail
-umask 022 # AppImage contents must be readable by other users
+umask 022
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="${1:-$ROOT/dist}"
@@ -12,14 +9,12 @@ APPDIR="$WORK/AppDir"
 TOOLS="$WORK/tools"
 mkdir -p "$OUT" "$TOOLS"
 
-# 1. Build and install into the AppDir
-cmake -S "$ROOT/app" -B "$WORK/build" \
+cmake -S "$ROOT/apps/linux" -B "$WORK/build" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build "$WORK/build" -j"$(nproc)"
 rm -rf "$APPDIR"
 DESTDIR="$APPDIR" cmake --install "$WORK/build"
 
-# linuxdeploy expects the desktop file and icon at the AppDir root too
 cp "$APPDIR/usr/share/applications/study-timer.desktop" "$APPDIR/"
 python3 - "$APPDIR/study-timer.png" <<'PYEOF'
 import sys
@@ -34,8 +29,6 @@ d.ellipse([230, 262, 282, 314], fill=(237, 237, 237, 255))
 img.save(sys.argv[1])
 PYEOF
 
-# 2. Fetch linuxdeploy + Qt plugin (AppImages, run via extract-and-run
-#    so no FUSE is needed on the build machine)
 fetch() {
   local url="$1" file="$2"
   if [ ! -x "$TOOLS/$file" ]; then
@@ -50,7 +43,6 @@ fetch "https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/co
 
 chmod -R a+rX "$APPDIR"
 
-# 3. Bundle Qt and produce the AppImage
 export APPIMAGE_EXTRACT_AND_RUN=1
 export QMAKE="${QMAKE:-$(command -v qmake6 || command -v qmake || true)}"
 export EXTRA_PLATFORM_PLUGINS="libqwayland-generic.so"
