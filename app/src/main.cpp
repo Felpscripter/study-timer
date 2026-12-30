@@ -2172,12 +2172,25 @@ protected:
                             fSess.setItalic(true);
                             qreal totalW =
                                 textWidth(g, FormatFull(m_laps[i]), fRow);
-                            qreal sessX = L.lapsCard.x() + 84 * s +
+                            qreal durW =
                                 textWidth(g, FormatFull(lapMs), fRowSemi);
+                            qreal barX = L.lapsCard.x() + 70 * s + durW +
+                                         11 * s;
+                            qreal sessX = barX + 12 * s;
                             qreal sessRight = L.lapsCard.right() -
                                               52 * s - totalW - 18 * s;
                             qreal sessW = sessRight - sessX;
                             if (sessW > 24 * s) {
+                                // subtle divider between duration and
+                                // session name (only when a session
+                                // label is actually shown)
+                                QColor barCol = pal.tertiary;
+                                barCol.setAlpha(150);
+                                g.setPen(QPen(barCol, 1));
+                                qreal barH = 15 * s;
+                                qreal barY = y + (rowH - barH) / 2;
+                                g.drawLine(QPointF(barX, barY),
+                                           QPointF(barX, barY + barH));
                                 QString shown =
                                     QFontMetricsF(fSess, g.device())
                                         .elidedText(sess, Qt::ElideRight,

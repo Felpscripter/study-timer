@@ -4013,17 +4013,32 @@ static void Paint(HWND hwnd) {
                             float totalW =
                                 Measure(g, FormatFull(g_laps[i]), fRow)
                                     .Width;
-                            float sessX = L.lapsCard.X + 84 * s +
+                            float durW =
                                 Measure(g, FormatFull(lapMs), fRowSemi)
                                     .Width;
+                            float barX = L.lapsCard.X + 70 * s + durW +
+                                         11 * s;
+                            float sessX = barX + 12 * s;
                             float sessRight = L.lapsCard.GetRight() -
                                               54 * s - totalW - 18 * s;
                             float sessW = sessRight - sessX;
-                            if (sessW > 24 * s)
+                            if (sessW > 24 * s) {
+                                // subtle divider between duration and
+                                // session name (only when a session
+                                // label is actually shown)
+                                Color barCol(150, pal.tertiary.GetR(),
+                                             pal.tertiary.GetG(),
+                                             pal.tertiary.GetB());
+                                Pen barPen(barCol, 1.0f);
+                                float barH = 15 * s;
+                                float barY = y + (rowH - barH) / 2;
+                                g.DrawLine(&barPen, barX, barY, barX,
+                                           barY + barH);
                                 DrawTextIn(g, sess, fSess, pal.secondary,
                                            RectF(sessX, y, sessW, rowH),
                                            StringAlignmentNear,
                                            StringAlignmentCenter, true);
+                            }
                         }
                     }
                     DrawTextIn(g, FormatFull(g_laps[i]), fRow, pal.secondary,
