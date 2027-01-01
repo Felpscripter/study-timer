@@ -653,7 +653,9 @@ static int SessFind(const std::wstring& name) {
     return -1;
 }
 static std::wstring ActiveSessionName() {
-    return g_activeSession >= 0 ? g_sessions[g_activeSession].name
+    return g_activeSession >= 0 &&
+                   g_activeSession < (int)g_sessions.size()
+               ? g_sessions[g_activeSession].name
                                 : T(L"Free", L"Livre");
 }
 
@@ -1116,6 +1118,7 @@ static std::wstring EditClipboardText() {
     return out;
 }
 static void SessOpenEdit(int idx, int returnUi) {
+    if (idx >= (int)g_sessions.size()) idx = -1;
     g_editIdx = idx;
     g_editText = idx >= 0 ? g_sessions[idx].name : L"";
     g_editCaret = g_editAnchor = (int)g_editText.size();
@@ -1145,7 +1148,7 @@ static void SessConfirmEdit() {
         SessInvalidate();
         return;
     }
-    if (g_editIdx >= 0) {
+    if (g_editIdx >= 0 && g_editIdx < (int)g_sessions.size()) {
         g_sessions[g_editIdx].name = name;
         SaveState();
         g_sessUi = g_sessReturnUi;
@@ -1320,7 +1323,9 @@ static void SaveState() {
     f << L"sessionAsk=" << (g_sessionAsk ? 1 : 0) << L"\n";
     f << L"chartPeriod=" << g_chartPeriod << L"\n";
     f << L"sessionActive="
-      << (g_activeSession >= 0 ? SessEncode(g_sessions[g_activeSession].name)
+      << (g_activeSession >= 0 &&
+                  g_activeSession < (int)g_sessions.size()
+              ? SessEncode(g_sessions[g_activeSession].name)
                                : std::wstring())
       << L"\n";
     for (const Session& se : g_sessions) {
@@ -1979,7 +1984,7 @@ static Font* MakeFont(float size, bool semibold, bool title = false,
 
     struct FontEntry { float px; bool semi; bool title; bool medium;
                        bool italic; Font* font; };
-    static FontEntry cache[96];
+    static FontEntry cache[512];
     static int cacheCount = 0;
     float keyPx = floorf(px * 2.0f + 0.5f) / 2.0f;
     for (int i = 0; i < cacheCount; ++i)
@@ -1987,13 +1992,12 @@ static Font* MakeFont(float size, bool semibold, bool title = false,
             cache[i].title == title && cache[i].medium == medium &&
             cache[i].italic == italic)
             return cache[i].font;
-    if (cacheCount >= 96) {
-        for (int i = 0; i < cacheCount; ++i) delete cache[i].font;
-        cacheCount = 0;
-    }
+    bool cacheFull = cacheCount >= 512;
     Font* made = nullptr;
     auto finish = [&]() {
-        cache[cacheCount++] = {keyPx, semibold, title, medium, italic, made};
+        if (!cacheFull)
+            cache[cacheCount++] = {keyPx, semibold, title, medium, italic,
+                                   made};
         return made;
     };
     px = keyPx;
@@ -2072,7 +2076,6 @@ static int EditPosAt(float x) {
         float d = fabsf(w - rel);
         if (d < bestDist) { bestDist = d; best = i; }
     }
-    delete f;
     return best;
 }
 static float MeasureWrappedHeight(Graphics& g, const std::wstring& text,
